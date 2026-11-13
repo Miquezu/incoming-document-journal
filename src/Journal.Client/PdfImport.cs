@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows;
 using System.Windows.Media.Imaging;
 using Microsoft.ML.OnnxRuntime;
 using RapidOcrNet;
@@ -76,10 +77,9 @@ internal static class PdfImport
                 var block = new PdfTextLine(line.Text, 0, 0, 0, confidence);
                 if (line.BoxPoints.Count() == 4)
                 {
-                    var left = line.BoxPoints.Min(p => p.X); var top = line.BoxPoints.Min(p => p.Y);
-                    var right = line.BoxPoints.Max(p => p.X); var bottom = line.BoxPoints.Max(p => p.Y);
-                    block = new(line.Text, (double)left / image.Width, (double)top / image.Height,
-                        (double)(bottom - top) / image.Height, confidence, (double)(right - left) / image.Width);
+                    var points = line.BoxPoints.Select(p => new Point((double)p.X / image.Width, (double)p.Y / image.Height)).ToArray();
+                    var bounds = new Rect(new Point(points.Min(p => p.X), points.Min(p => p.Y)), new Point(points.Max(p => p.X), points.Max(p => p.Y)));
+                    block = new(line.Text, bounds.Left, bounds.Top, bounds.Height, confidence, bounds.Width) { Outline = points };
                 }
                 reliableOcrCoordinates &= PdfTextSelection.HasBounds(block);
                 ocrLines.Add(block);

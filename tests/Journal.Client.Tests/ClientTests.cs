@@ -434,13 +434,14 @@ public class ClientTests(ITestOutputHelper output)
     private static void VerifyPdfSelection(LocalJournal api, Window owner)
     {
         PdfTextLine[] lines = [new("Первая строка", .1, .1, .03, Width: .45), new("Вторая строка", .1, .15, .03, Width: .4),
-            new("Тема со страницы", .1, .35, .03, Width: .6), new(new string('Ж', 501), .1, .7, .03, Width: .7),
-            new("11.11.2026 № 04-04/151", .1, .5, .03, Width: .5)];
+            .. PdfImportTests.FourLineSubject(), new("Соседний адресат", .65, .30, .025, Width: .25),
+            new(new string('Ж', 501), .1, .7, .03, Width: .7), new("11.11.2026 № 04-04/151", .1, .5, .03, Width: .5),
+            new("12.11.2026 № 111; 13.11.2026 № 222", .1, .58, .03, Width: .7), new("ИСХ-12/3", .1, .64, .025, Width: .25)];
         var visual = new DrawingVisual();
         using (var drawing = visual.RenderOpen())
         {
             drawing.DrawRectangle(Brushes.White, null, new Rect(0, 0, 600, 800));
-            foreach (var line in lines.Take(3))
+            foreach (var line in lines.Where(l => l.Text.Length < 100))
                 drawing.DrawText(new FormattedText(line.Text, System.Globalization.CultureInfo.GetCultureInfo("ru-RU"), FlowDirection.LeftToRight,
                     new Typeface("Arial"), 16, Brushes.Black, 1), new Point(line.Left * 600, line.Top * 800));
         }
@@ -474,8 +475,13 @@ public class ClientTests(ITestOutputHelper output)
                 Click(selectSender); preview.SelectRegion(new(.08, .08, .5, .13));
                 Assert.Equal("Первая строка Вторая строка", sender.Text);
                 Assert.Equal("Автоподсказка темы", title.Text);
-                Click(selectTitle); preview.SelectRegion(new(.08, .33, .65, .08));
-                Assert.Equal("Тема со страницы", title.Text);
+                Click(selectTitle); preview.SelectRegion(new(.08, .28, .64, .21));
+                Assert.Equal(PdfImportTests.FourLineSubjectText, title.Text);
+                title.Text = "Прежняя ручная тема";
+                Click(selectTitle); preview.SelectRegion(new(.08, .28, .85, .21));
+                Assert.Equal("Прежняя ручная тема", title.Text); Assert.Contains("Прежний текст сохранён", status.Text);
+                Click(selectTitle); preview.SelectRegion(new(.08, .33, .5, .16));
+                Assert.Equal(PdfImportTests.FourLineSubjectText, title.Text);
                 sender.Text = "Исправленный отправитель";
                 Click(selectSender); preview.SelectRegion(new(.8, .8, .1, .1));
                 Assert.Equal("Исправленный отправитель", sender.Text);
@@ -483,13 +489,19 @@ public class ClientTests(ITestOutputHelper output)
                 Click(selectSender); preview.SelectRegion(new(1.1, .1, .2, .1));
                 Assert.Equal("Исправленный отправитель", sender.Text);
                 Click(selectTitle); preview.SelectRegion(new(.08, .68, .75, .08));
-                Assert.Equal("Тема со страницы", title.Text); Assert.Contains("500", status.Text);
+                Assert.Equal(PdfImportTests.FourLineSubjectText, title.Text); Assert.Contains("500", status.Text);
                 var date = (TextBox)preview.FindName("DateValue"); var number = (TextBox)preview.FindName("NumberValue");
                 date.Text = "12112026"; Assert.Equal("12.11.2026", date.Text);
                 Click((Button)preview.FindName("SelectDate")); preview.SelectRegion(new(.08, .48, .6, .08));
                 Assert.Equal("11.11.2026", date.Text);
                 Click((Button)preview.FindName("SelectNumber")); preview.SelectRegion(new(.08, .48, .6, .08));
                 Assert.Equal("04-04/151", number.Text);
+                Click((Button)preview.FindName("SelectDate")); preview.SelectRegion(new(.08, .56, .75, .06));
+                Assert.Equal("11.11.2026", date.Text); Assert.Contains("Прежний текст сохранён", status.Text);
+                Click((Button)preview.FindName("SelectNumber")); preview.SelectRegion(new(.08, .56, .75, .06));
+                Assert.Equal("04-04/151", number.Text); Assert.Contains("Прежний текст сохранён", status.Text);
+                Click((Button)preview.FindName("SelectNumber")); preview.SelectRegion(new(.08, .63, .3, .04));
+                Assert.Equal("ИСХ-12/3", number.Text);
                 date.Clear(); number.Clear();
 
                 var layer = (Canvas)preview.FindName("SelectionLayer"); var page = (Image)preview.FindName("PageImage");
@@ -519,6 +531,10 @@ public class ClientTests(ITestOutputHelper output)
                         var area = PdfTextSelection.Normalize(scroll.TranslatePoint(last, layer), scroll.TranslatePoint(first, layer), layer.RenderSize);
                         Assert.Equal(.1, area.Left, 8); Assert.Equal(.1, area.Top, 8);
                         Assert.Equal(.5, area.Width, 8); Assert.Equal(.1, area.Height, 8);
+                        first = layer.TranslatePoint(new(layer.ActualWidth * .08, layer.ActualHeight * .33), scroll);
+                        last = layer.TranslatePoint(new(layer.ActualWidth * .58, layer.ActualHeight * .49), scroll);
+                        Click(selectTitle); preview.SelectRegion(PdfTextSelection.Normalize(scroll.TranslatePoint(last, layer), scroll.TranslatePoint(first, layer), layer.RenderSize));
+                        Assert.Equal(PdfImportTests.FourLineSubjectText, title.Text);
                         Assert.True(PdfTextSelection.Normalize(new(-30, 20), new(-1, 80), layer.RenderSize).IsEmpty);
                         if (scale > 1) { Assert.True(scroll.HorizontalOffset > 0); Assert.True(scroll.VerticalOffset > 0); }
                     }

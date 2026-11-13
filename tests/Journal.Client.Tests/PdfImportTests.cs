@@ -55,6 +55,23 @@ public class PdfImportTests
 
     private static PdfTextLine Line(string text, double top, double left = .1, double confidence = 1) => new(text, left, top, .02, confidence, .3);
 
+    internal const string FourLineSubjectText = "О состоянии работы по рассмотрению обращений граждан за первый квартал текущего года";
+    internal static PdfTextLine[] FourLineSubject() =>
+    [
+        OcrStrip("О состоянии работы по", .1, .35, .30),
+        OcrStrip("рассмотрению обращений", .098, .372, .34),
+        OcrStrip("граждан за первый квартал", .096, .394, .35),
+        OcrStrip("текущего года", .094, .416, .18)
+    ];
+
+    private static PdfTextLine OcrStrip(string text, double left, double top, double width, double skew = .06)
+    {
+        Point[] points = [new(left, top), new(left + width, top + width * skew),
+            new(left + width, top + width * skew + .024), new(left, top + .024)];
+        var bounds = new Rect(new Point(points.Min(p => p.X), points.Min(p => p.Y)), new Point(points.Max(p => p.X), points.Max(p => p.Y)));
+        return new(text, bounds.Left, bounds.Top, bounds.Height, Width: bounds.Width) { Outline = points };
+    }
+
     [Theory]
     [InlineData(600, 800)] [InlineData(300, 400)] [InlineData(1800, 2400)]
     public void Selection_normalizes_reverse_drag_at_any_display_scale_and_clips_to_the_page(double width, double height)
@@ -81,6 +98,77 @@ public class PdfImportTests
         Assert.Empty(PdfTextSelection.Read(lines, new(1.1, .1, .2, .2)));
         Assert.Empty(PdfTextSelection.Read(lines, Rect.Empty));
         Assert.Empty(PdfTextSelection.Read(lines, new(0, 0, 1, .3)));
+    }
+
+    [Theory]
+    [InlineData(300, 400)] [InlineData(600, 800)] [InlineData(1800, 2400)]
+    public void Selection_reads_skewed_multiline_subject_at_any_scale_and_drag_direction_without_the_neighbouring_column(double width, double height)
+    {
+        var subject = FourLineSubject();
+        PdfTextLine[] lines = [subject[3], new("Соседний адресат", .65, .30, .025, Width: .25), subject[1], subject[0], subject[2]];
+        var frame = new Rect(.08, .28, .64, .21); // Touches the addressee's column, but does not contain its whole line.
+        foreach (var (start, end) in new[] { (frame.TopLeft, frame.BottomRight), (frame.BottomRight, frame.TopLeft),
+                     (frame.TopRight, frame.BottomLeft), (frame.BottomLeft, frame.TopRight) })
+        {
+            var area = PdfTextSelection.Normalize(new(start.X * width, start.Y * height), new(end.X * width, end.Y * height), new(width, height));
+            Assert.Equal(FourLineSubjectText, PdfTextSelection.Read(lines, area));
+        }
+        Assert.Empty(PdfTextSelection.Read(lines, new(.08, .28, .85, .21)));
+        Assert.Empty(PdfTextSelection.Read(lines, new(.15, .35, .06, .03)));
+        Assert.Empty(PdfTextSelection.Read(subject.Select(l => l with { Outline = null }), frame));
+        Assert.Empty(PdfTextSelection.Read(subject.Select((l, i) => i == 3 ? l with { Outline = null } : l), frame));
+        Assert.Equal(FourLineSubjectText, PdfTextSelection.Read(subject.Select(l => l with { Outline = l.Outline!.Reverse().ToArray() }), frame));
+    }
+
+    [Fact]
+    public void Selection_keeps_rejecting_overlapping_ocr_rows_and_side_by_side_columns()
+    {
+        var row = OcrStrip("Первая строка", .1, .35, .3);
+        var overlap = OcrStrip("Перекрывающаяся строка", .1, .36, .3);
+        var column = OcrStrip("Соседняя колонка", .39, .3674, .3);
+        Assert.Empty(PdfTextSelection.Read([row, overlap], new(0, 0, 1, 1)));
+        Assert.Empty(PdfTextSelection.Read([row, column], new(0, 0, 1, 1)));
+        Assert.Empty(PdfTextSelection.Read([row, OcrStrip("Другая колонка выше", .65, .30, .25)], new(0, 0, 1, 1)));
+        var wide = OcrStrip("Длинная первая строка", .1, .35, .6, skew: .12);
+        var next = OcrStrip("Следующая строка", .1, .38, .4, skew: .12);
+        var duplicate = OcrStrip("Перекрывающийся блок", .4, .386, .2, skew: .12);
+        Assert.Equal("Длинная первая строка Следующая строка", PdfTextSelection.Read([wide, next], new(0, 0, 1, 1)));
+        // Top-sorting puts 'next' between the overlapping blocks: checking only adjacent boxes would miss the ambiguity.
+        Assert.Empty(PdfTextSelection.Read([wide, next, duplicate], new(0, 0, 1, 1)));
+    }
+
+    [Fact]
+    public void Selection_orders_skewed_rows_at_the_shared_column_not_by_the_highest_corner_of_a_long_line()
+    {
+        var upper = OcrStrip("Верхняя", .1, .35, .08, skew: -.12);
+        var lower = OcrStrip("Нижняя длинная строка", .1, .375, .6, skew: -.12);
+        Assert.True(lower.Top < upper.Top);
+        Assert.Equal("Верхняя Нижняя длинная строка", PdfTextSelection.Read([lower, upper], new(0, 0, 1, 1)));
+    }
+
+    [Fact]
+    public void Selection_rejects_invalid_ocr_quadrilaterals_even_when_the_rectangular_bounds_are_valid()
+    {
+        var valid = OcrStrip("Строка", .1, .35, .3);
+        Assert.True(PdfTextSelection.HasBounds(valid));
+        var points = valid.Outline!;
+        Point[][] invalid = [[], points[..3], [.. points, points[0]],
+            [points[0], points[2], points[1], points[3]],
+            [points[0], points[1], points[2], points[2]],
+            [points[0], points[1], points[2], new(.3, .372)],
+            [points[0], points[1], points[2], new(double.NaN, .37)],
+            [points[0], points[1], points[2], new(.1, double.PositiveInfinity)],
+            [points[0], points[1], points[2], new(-.1, .37)]];
+        foreach (var outline in invalid)
+        {
+            var line = valid with { Outline = outline };
+            Assert.False(PdfTextSelection.HasBounds(line));
+            Assert.Empty(PdfTextSelection.Read([line], new(0, 0, 1, 1)));
+        }
+        Assert.False(PdfTextSelection.HasBounds(valid with { Width = valid.Width / 2 }));
+        var collinear = new PdfTextLine("Вырожденная рамка", 0, 0, 1, Width: 1)
+            { Outline = [new(0, 0), new(.25, .25), new(.5, .5), new(1, 1)] };
+        Assert.False(PdfTextSelection.HasBounds(collinear));
     }
 
     [Fact]
@@ -249,6 +337,26 @@ public class PdfImportTests
     }
 
     [Theory]
+    [InlineData(0)] [InlineData(5)]
+    public async Task Local_ocr_selects_a_four_line_subject_beside_an_addressee(double subjectAngle)
+    {
+        var path = await RasterPdf(multilineSubject: true, subjectAngle: subjectAngle);
+        var original = await File.ReadAllBytesAsync(path);
+        var result = await PdfImport.ReadFirstPageAsync(path);
+        Assert.Contains("RapidOCR", result.Source); Assert.True(result.CanSelectText);
+        Assert.Null(result.Suggestions.IncomingDate); Assert.Null(result.Suggestions.IncomingNumber);
+        // The frame comes from the drawn fixture, including the scan's slight skew, not OCR bounds.
+        var selected = PdfTextSelection.Read(result.Lines, new(80d / 1200, 570d / 1700, 550d / 1200, 220d / 1700));
+        Assert.Contains("О состоянии работы по", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("рассмотрению обращений", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("граждан за первый квартал", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("текущего года", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Директору", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("АДРЕСАТ", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
     [InlineData(true, false)] [InlineData(false, true)] [InlineData(true, true)]
     public async Task Local_ocr_selects_the_rendered_scan_with_cropbox_or_rotation_independently_of_pdfpig(bool cropped, bool rotated)
     {
@@ -406,7 +514,7 @@ public class PdfImportTests
         var path = NewPath(); File.WriteAllBytes(path, pdf.ToArray()); return path;
     }
 
-    private static Task<string> RasterPdf(bool cropped = false, bool rotated = false)
+    private static Task<string> RasterPdf(bool cropped = false, bool rotated = false, bool multilineSubject = false, double subjectAngle = 0)
     {
         var complete = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -417,10 +525,24 @@ public class PdfImportTests
                 using (var context = visual.RenderOpen())
                 {
                     context.DrawRectangle(Brushes.White, null, new Rect(0, 0, 1200, 1700));
-                    var texts = new[] { ("ООО «ПРИМЕР»", 90), ("12.11.2026 № 104/2", 360), ("О согласовании", 600), ("проекта договора", 638), ("Просим рассмотреть направленные материалы.", 760) };
+                    var texts = multilineSubject
+                        ? new[] { ("ООО «ПРИМЕР»", 90), ("12.11.2026 № 104/2", 360), ("Просим рассмотреть направленные материалы.", 920) }
+                        : new[] { ("ООО «ПРИМЕР»", 90), ("12.11.2026 № 104/2", 360), ("О согласовании", 600), ("проекта договора", 638), ("Просим рассмотреть направленные материалы.", 760) };
                     foreach (var (text, y) in texts)
                         context.DrawText(new FormattedText(text, CultureInfo.GetCultureInfo("ru-RU"), FlowDirection.LeftToRight,
                             new Typeface("Arial"), 32, Brushes.Black, 1), new Point(100, y));
+                    if (multilineSubject)
+                    {
+                        foreach (var (text, y) in new[] { ("Директору", 480), ("ООО «АДРЕСАТ»", 518) })
+                            context.DrawText(new FormattedText(text, CultureInfo.GetCultureInfo("ru-RU"), FlowDirection.LeftToRight,
+                                new Typeface("Arial"), 32, Brushes.Black, 1), new Point(720, y));
+                        context.PushTransform(new RotateTransform(subjectAngle, 100, 600));
+                        var subject = new[] { "О состоянии работы по", "рассмотрению обращений", "граждан за первый квартал", "текущего года" };
+                        for (var i = 0; i < subject.Length; i++)
+                            context.DrawText(new FormattedText(subject[i], CultureInfo.GetCultureInfo("ru-RU"), FlowDirection.LeftToRight,
+                                new Typeface("Arial"), 32, Brushes.Black, 1), new Point(100, 600 + i * 38));
+                        context.Pop();
+                    }
                 }
                 var bitmap = new RenderTargetBitmap(1200, 1700, 96, 96, PixelFormats.Pbgra32); bitmap.Render(visual);
                 // Pre-rotate the scan so /Rotate 90 renders upright; do not depend on OCR's orientation classifier.

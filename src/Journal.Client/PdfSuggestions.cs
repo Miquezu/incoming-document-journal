@@ -5,7 +5,10 @@ using System.Windows.Media.Imaging;
 
 namespace Journal.Client;
 
-internal sealed record PdfTextLine(string Text, double Left, double Top, double Height, double Confidence = 1, double Width = 0);
+internal sealed record PdfTextLine(string Text, double Left, double Top, double Height, double Confidence = 1, double Width = 0)
+{
+    internal Point[]? Outline { get; init; }
+}
 internal sealed record PdfSuggestions(string? Sender = null, string? Title = null, DateOnly? IncomingDate = null, string? IncomingNumber = null);
 internal sealed record PdfImportResult(string Text, string Source, PdfSuggestions Suggestions, string Notice)
 {
@@ -28,7 +31,18 @@ internal static class PdfTextSelection
 
     internal static bool HasBounds(PdfTextLine line) =>
         double.IsFinite(line.Left + line.Top + line.Width + line.Height) && line.Left >= 0 && line.Top >= 0 &&
-        line.Width > 0 && line.Height > 0 && line.Left + line.Width <= 1 && line.Top + line.Height <= 1;
+        line.Width > 0 && line.Height > 0 && line.Left + line.Width <= 1 && line.Top + line.Height <= 1 &&
+        (line.Outline is null || HasOutline(line));
+
+    private static bool HasOutline(PdfTextLine line)
+    {
+        var points = line.Outline!;
+        if (points.Length != 4 || points.Any(p => !double.IsFinite(p.X + p.Y))) return false;
+        var bounds = new Rect(new Point(points.Min(p => p.X), points.Min(p => p.Y)), new Point(points.Max(p => p.X), points.Max(p => p.Y)));
+        if (bounds != new Rect(line.Left, line.Top, line.Width, line.Height)) return false;
+        var turns = Enumerable.Range(0, 4).Select(i => Vector.CrossProduct(points[(i + 1) % 4] - points[i], points[(i + 2) % 4] - points[(i + 1) % 4])).ToArray();
+        return turns.All(t => t > 0) || turns.All(t => t < 0);
+    }
 
     internal static string Read(IEnumerable<PdfTextLine> input, Rect area)
     {
@@ -37,11 +51,47 @@ internal static class PdfTextSelection
         var lines = input.Where(l => HasBounds(l) && !string.IsNullOrWhiteSpace(l.Text) &&
                 area.Contains(new Rect(l.Left, l.Top, l.Width, l.Height)))
             .OrderBy(l => l.Top).ThenBy(l => l.Left).ToArray();
-        if (lines.Length == 0 || lines.Max(l => l.Left) >= lines.Min(l => l.Left + l.Width)) return "";
-        for (var i = 1; i < lines.Length; i++)
-            if (lines[i - 1].Top + lines[i - 1].Height - lines[i].Top > Math.Min(lines[i - 1].Height, lines[i].Height) * .5)
-                return "";
-        return string.Join(" ", lines.Select(l => l.Text.Trim()));
+        if (lines.Length == 0) return "";
+        var left = lines.Max(l => l.Left); var right = lines.Min(l => l.Left + l.Width);
+        if (left >= right) return "";
+        for (var i = 0; i < lines.Length; i++)
+            for (var j = i + 1; j < lines.Length && lines[j].Top < lines[i].Top + lines[i].Height; j++)
+                if (lines[i].Top + lines[i].Height - lines[j].Top > Math.Min(lines[i].Height, lines[j].Height) * .5 &&
+                    !SeparateOcrRows(lines[i], lines[j])) return "";
+        return string.Join(" ", lines.OrderBy(l => RowPosition(l, (left + right) / 2)).Select(l => l.Text.Trim()));
+    }
+
+    private static Vector TextDirection(Point[] points) => Enumerable.Range(0, 4)
+        .Select(i => points[(i + 1) % 4] - points[i]).MaxBy(v => Math.Abs(v.X));
+
+    private static double RowPosition(PdfTextLine line, double x)
+    {
+        if (line.Outline is not { } points) return line.Top;
+        var direction = TextDirection(points);
+        return Math.Abs(direction.X) <= Math.Abs(direction.Y) ? line.Top
+            : points.Average(p => p.Y + (x - p.X) * direction.Y / direction.X);
+    }
+
+    private static bool SeparateOcrRows(PdfTextLine first, PdfTextLine second)
+    {
+        if (first.Outline is not { } a || second.Outline is not { } b) return false;
+        // A skewed OCR strip has a tall bounding box: apply the same overlap limit in both text directions.
+        foreach (var points in new[] { a, b })
+        {
+            var direction = TextDirection(points);
+            if (Math.Abs(direction.X) <= Math.Abs(direction.Y)) return false;
+            var matrix = new System.Windows.Media.Matrix(direction.X, -direction.Y, direction.Y, direction.X, 0, 0);
+            Rect Project(Point[] outline)
+            {
+                var bounds = Rect.Empty;
+                foreach (var point in outline) bounds.Union(matrix.Transform(point));
+                return bounds;
+            }
+            var left = Project(a); var right = Project(b);
+            if (Math.Max(left.Left, right.Left) >= Math.Min(left.Right, right.Right) ||
+                Math.Min(left.Bottom, right.Bottom) - Math.Max(left.Top, right.Top) > Math.Min(left.Height, right.Height) * .5) return false;
+        }
+        return true;
     }
 }
 
