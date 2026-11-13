@@ -48,25 +48,89 @@ internal static class PdfTextSelection
     {
         if (area.IsEmpty || area.Width <= 0 || area.Height <= 0 || !double.IsFinite(area.X + area.Y + area.Width + area.Height)) return "";
         // Only whole lines: touching another column or a single word must not import its entire line.
-        var lines = input.Where(l => HasBounds(l) && !string.IsNullOrWhiteSpace(l.Text) &&
-                area.Contains(new Rect(l.Left, l.Top, l.Width, l.Height)))
-            .OrderBy(l => l.Top).ThenBy(l => l.Left).ToArray();
+        var blocks = input.Where(l => HasBounds(l) && !string.IsNullOrWhiteSpace(l.Text)).ToArray();
+        var lines = blocks.Where(l => area.Contains(new Rect(l.Left, l.Top, l.Width, l.Height)))
+            .OrderBy(l => l.Left).ThenBy(l => l.Top).ToArray();
         if (lines.Length == 0) return "";
-        var left = lines.Max(l => l.Left); var right = lines.Min(l => l.Left + l.Width);
+        var rows = new List<List<PdfTextLine>>();
+        foreach (var line in lines)
+        {
+            var matches = rows.Where(row => row.Any(part => JoinFragments(part, line, blocks))).ToArray();
+            if (matches.Length > 1) return "";
+            if (matches.Length == 0) rows.Add([line]);
+            else
+            {
+                if (!matches[0].All(part => SameRow(part, line, out _))) return "";
+                matches[0].Add(line);
+            }
+        }
+        if (blocks.Except(lines).Any(part => lines.Any(line => JoinFragments(line, part, blocks) ||
+            Math.Max(line.Left, part.Left) < Math.Min(line.Left + line.Width, part.Left + part.Width) && OverlappingRows(line, part)))) return "";
+        var left = rows.Max(row => row.Min(l => l.Left)); var right = rows.Min(row => row.Max(l => l.Left + l.Width));
         if (left >= right) return "";
-        for (var i = 0; i < lines.Length; i++)
-            for (var j = i + 1; j < lines.Length && lines[j].Top < lines[i].Top + lines[i].Height; j++)
-                if (lines[i].Top + lines[i].Height - lines[j].Top > Math.Min(lines[i].Height, lines[j].Height) * .5 &&
-                    !SeparateOcrRows(lines[i], lines[j])) return "";
-        return string.Join(" ", lines.OrderBy(l => RowPosition(l, (left + right) / 2)).Select(l => l.Text.Trim()));
+        for (var i = 0; i < rows.Count; i++)
+            for (var j = i + 1; j < rows.Count; j++)
+                foreach (var first in rows[i])
+                    foreach (var second in rows[j])
+                        if (OverlappingRows(first, second)) return "";
+        return string.Join(" ", rows.OrderBy(row => row.Average(l => RowPosition(l, (left + right) / 2)))
+            .SelectMany(row => row.OrderBy(l => l.Left)).Select(l => l.Text.Trim()));
     }
 
     private static Vector TextDirection(Point[] points) => Enumerable.Range(0, 4)
         .Select(i => points[(i + 1) % 4] - points[i]).MaxBy(v => Math.Abs(v.X));
 
+    private static Rect Project(PdfTextLine line, Vector direction)
+    {
+        var matrix = new System.Windows.Media.Matrix(direction.X, -direction.Y, direction.Y, direction.X, 0, 0);
+        if (line.Outline is not { } points) return Rect.Transform(new Rect(line.Left, line.Top, line.Width, line.Height), matrix);
+        var bounds = Rect.Empty;
+        foreach (var point in points) bounds.Union(matrix.Transform(point));
+        return bounds;
+    }
+
+    private static bool SameRow(PdfTextLine first, PdfTextLine second, out bool adjacent)
+    {
+        adjacent = true;
+        foreach (var line in new[] { first, second })
+        {
+            var direction = line.Outline is { } points ? TextDirection(points) : new Vector(1, 0);
+            if (Math.Abs(direction.X) <= Math.Abs(direction.Y)) return false;
+            var a = Project(first, direction); var b = Project(second, direction);
+            var height = Math.Min(a.Height, b.Height);
+            var gap = Math.Max(a.Left, b.Left) - Math.Min(a.Right, b.Right);
+            if (gap < 0 || Math.Max(a.Height, b.Height) > height * 2 ||
+                Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top) <= height * .5) return false;
+            adjacent &= gap <= height * .5;
+        }
+        return true;
+    }
+
+    private static bool JoinFragments(PdfTextLine first, PdfTextLine second, PdfTextLine[] blocks)
+    {
+        if (!SameRow(first, second, out var adjacent)) return false;
+        if (adjacent) return true;
+        // shortcut: wide word gaps need a nearby spanning row; ambiguous standalone layouts stay manual.
+        var direction = first.Outline is { } points ? TextDirection(points) : new Vector(1, 0);
+        var a = Project(first, direction); var b = Project(second, direction);
+        var left = Math.Min(a.Left + a.Width / 2, b.Left + b.Width / 2);
+        var right = Math.Max(a.Left + a.Width / 2, b.Left + b.Width / 2);
+        return blocks.Any(line =>
+        {
+            var support = Project(line, direction);
+            return support.Left <= left && support.Right >= right &&
+                Math.Abs(support.Top + support.Height / 2 - a.Top - a.Height / 2) <= Math.Min(a.Height, b.Height) * 2 &&
+                !OverlappingRows(first, line) && !OverlappingRows(second, line);
+        });
+    }
+
+    private static bool OverlappingRows(PdfTextLine first, PdfTextLine second) =>
+        Math.Min(first.Top + first.Height, second.Top + second.Height) - Math.Max(first.Top, second.Top) > Math.Min(first.Height, second.Height) * .5 &&
+        !SeparateOcrRows(first, second);
+
     private static double RowPosition(PdfTextLine line, double x)
     {
-        if (line.Outline is not { } points) return line.Top;
+        if (line.Outline is not { } points) return line.Top + line.Height / 2;
         var direction = TextDirection(points);
         return Math.Abs(direction.X) <= Math.Abs(direction.Y) ? line.Top
             : points.Average(p => p.Y + (x - p.X) * direction.Y / direction.X);
@@ -75,21 +139,13 @@ internal static class PdfTextSelection
     private static bool SeparateOcrRows(PdfTextLine first, PdfTextLine second)
     {
         if (first.Outline is not { } a || second.Outline is not { } b) return false;
-        // A skewed OCR strip has a tall bounding box: apply the same overlap limit in both text directions.
+        // Check skewed row spacing in both text directions; column overlap is checked on whole row spans.
         foreach (var points in new[] { a, b })
         {
             var direction = TextDirection(points);
             if (Math.Abs(direction.X) <= Math.Abs(direction.Y)) return false;
-            var matrix = new System.Windows.Media.Matrix(direction.X, -direction.Y, direction.Y, direction.X, 0, 0);
-            Rect Project(Point[] outline)
-            {
-                var bounds = Rect.Empty;
-                foreach (var point in outline) bounds.Union(matrix.Transform(point));
-                return bounds;
-            }
-            var left = Project(a); var right = Project(b);
-            if (Math.Max(left.Left, right.Left) >= Math.Min(left.Right, right.Right) ||
-                Math.Min(left.Bottom, right.Bottom) - Math.Max(left.Top, right.Top) > Math.Min(left.Height, right.Height) * .5) return false;
+            var left = Project(first, direction); var right = Project(second, direction);
+            if (Math.Min(left.Bottom, right.Bottom) - Math.Max(left.Top, right.Top) > Math.Min(left.Height, right.Height) * .5) return false;
         }
         return true;
     }
