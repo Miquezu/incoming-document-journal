@@ -1,0 +1,58 @@
+using Journal.Contracts;
+
+namespace Journal.Data;
+
+public static class DocumentQuery
+{
+    public static IOrderedQueryable<Document> Build(IQueryable<Document> documents, DocumentFilter f)
+    {
+        if (Rules.Validate(f) is { } error) throw new ApiError(400, error);
+        var q = documents;
+        if (f.Year.HasValue) q = q.Where(d => d.RegistrationYear == f.Year);
+        if (f.Number.HasValue) q = q.Where(d => d.RegistrationNumber == f.Number);
+        if (f.DateFrom.HasValue) q = q.Where(d => d.RegistrationDate >= f.DateFrom);
+        if (f.DateTo.HasValue) q = q.Where(d => d.RegistrationDate <= f.DateTo);
+        if (f.IncomingFrom.HasValue) q = q.Where(d => d.IncomingDate >= f.IncomingFrom);
+        if (f.IncomingTo.HasValue) q = q.Where(d => d.IncomingDate <= f.IncomingTo);
+        if (!string.IsNullOrWhiteSpace(f.IncomingNumber))
+        {
+            var text = f.IncomingNumber.Trim().ToLowerInvariant();
+            q = q.Where(d => d.IncomingNumber.ToLower().Contains(text));
+        }
+        if (!string.IsNullOrWhiteSpace(f.Sender))
+        {
+            var text = f.Sender.Trim().ToLowerInvariant();
+            q = q.Where(d => d.Sender.ToLower().Contains(text));
+        }
+        if (!string.IsNullOrWhiteSpace(f.Title))
+        {
+            var text = f.Title.Trim().ToLowerInvariant();
+            q = q.Where(d => d.Title.ToLower().Contains(text));
+        }
+        if (!string.IsNullOrWhiteSpace(f.Content))
+        {
+            var text = f.Content.Trim().ToLowerInvariant();
+            q = q.Where(d => d.Content.ToLower().Contains(text));
+        }
+        if (!string.IsNullOrWhiteSpace(f.Text))
+        {
+            var text = f.Text.Trim().ToLowerInvariant();
+            q = q.Where(d => (d.Sender + " " + d.Title + " " + d.Content + " " + d.IncomingNumber + " " + d.RegistrationNumber).ToLower().Contains(text));
+        }
+        if (f.EmployeeId.HasValue || f.TransferFrom.HasValue || f.TransferTo.HasValue)
+            q = q.Where(d => d.Assignments.Any(a => (!f.EmployeeId.HasValue || a.EmployeeId == f.EmployeeId) &&
+                (!f.TransferFrom.HasValue || a.TransferDate >= f.TransferFrom) && (!f.TransferTo.HasValue || a.TransferDate <= f.TransferTo)));
+        if (f.Archive != "all") q = q.Where(d => d.IsArchived == (f.Archive == "archived"));
+        var sorted = f.Sort switch
+        {
+            "number" => f.Descending ? q.OrderByDescending(d => d.RegistrationYear).ThenByDescending(d => d.RegistrationNumber) : q.OrderBy(d => d.RegistrationYear).ThenBy(d => d.RegistrationNumber),
+            "date" => f.Descending ? q.OrderByDescending(d => d.RegistrationDate) : q.OrderBy(d => d.RegistrationDate),
+            "incomingDate" => f.Descending ? q.OrderBy(d => d.IncomingDate == null).ThenByDescending(d => d.IncomingDate) : q.OrderBy(d => d.IncomingDate == null).ThenBy(d => d.IncomingDate),
+            "incomingNumber" => f.Descending ? q.OrderByDescending(d => d.IncomingNumber) : q.OrderBy(d => d.IncomingNumber),
+            "sender" => f.Descending ? q.OrderByDescending(d => d.Sender) : q.OrderBy(d => d.Sender),
+            "title" => f.Descending ? q.OrderByDescending(d => d.Title) : q.OrderBy(d => d.Title),
+            _ => throw new ApiError(400, "Неизвестная сортировка.")
+        };
+        return f.Descending ? sorted.ThenByDescending(d => d.Id) : sorted.ThenBy(d => d.Id);
+    }
+}

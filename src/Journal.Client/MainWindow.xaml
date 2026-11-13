@@ -1,0 +1,109 @@
+<Window x:Class="Journal.Client.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
+ Title="Журнал входящих документов" Style="{StaticResource AppWindow}"
+ Width="1360" Height="780" MinWidth="760" MinHeight="520" WindowStartupLocation="CenterScreen">
+ <Window.CommandBindings>
+  <CommandBinding Command="ApplicationCommands.Find" Executed="OnFocusSearch"/>
+  <CommandBinding Command="ApplicationCommands.New" Executed="OnNewDocument" CanExecute="CanCreateDocument"/>
+  <CommandBinding Command="ApplicationCommands.Open" Executed="OnOpenDocument" CanExecute="CanOpenDocument"/>
+ </Window.CommandBindings>
+ <Window.InputBindings><KeyBinding Key="F5" Command="{Binding RefreshCommand}"/></Window.InputBindings>
+ <ScrollViewer x:Name="MainScroll" Margin="8" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+ <DockPanel Height="{Binding ViewportHeight, ElementName=MainScroll}" MinHeight="420">
+  <ProgressBar DockPanel.Dock="Top" Height="3" IsIndeterminate="{Binding IsBusy}" Margin="4,0,4,4"/>
+  <Border Style="{StaticResource Surface}" Padding="8">
+   <TabControl x:Name="Tabs">
+   <TabItem Header="Журнал" Tag="FileDocumentMultipleOutline">
+    <Grid x:Name="JournalWorkspace" Margin="0,4,0,0">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="142"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <Grid IsEnabled="{Binding IsIdle}">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBox x:Name="SearchBox" Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Поиск по документам" ToolTip="Реквизиты и содержание · Ctrl+F">
+       <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding SearchCommand}"/></TextBox.InputBindings>
+      </TextBox>
+      <Button Grid.Column="1" Content="Найти" Tag="Magnify" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
+      <Button x:Name="FiltersAction" Grid.Column="2" Content="{Binding FilterButtonText}" Tag="FilterVariant" Click="OnFilters" VerticalAlignment="Center" AutomationProperties.Name="Фильтры и сортировка"/>
+     </Grid>
+     <StackPanel Grid.Row="1" Margin="4,0,4,2">
+      <TextBlock x:Name="AppliedFiltersStatus" Text="{Binding AppliedSearchSummary}" Foreground="{StaticResource MutedBrush}" FontSize="12"/>
+      <TextBlock x:Name="PendingFiltersStatus" Text="Изменения не применены — нажмите «Найти»" Foreground="#763D00" FontSize="12" TextWrapping="Wrap" Visibility="{Binding HasPendingFilters, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.LiveSetting="Polite"/>
+     </StackPanel>
+     <WrapPanel x:Name="DocumentActions" Grid.Row="2" Margin="0,0,0,4" IsEnabled="{Binding IsIdle}" AutomationProperties.Name="Действия с документами">
+      <Button Content="Создать" Tag="Plus" Command="ApplicationCommands.New" Style="{StaticResource PrimaryButton}" ToolTip="Создать документ · Ctrl+N"/>
+      <Button Content="Открыть" Tag="OpenInNew" Command="ApplicationCommands.Open" ToolTip="Открыть выбранный документ · Enter в таблице или Ctrl+O"/>
+      <Button Content="Обновить" Tag="Refresh" Command="{Binding RefreshCommand}" ToolTip="Повторить применённый поиск · F5"/>
+      <Button x:Name="MoreDocumentActions" Content="Ещё" Tag="ChevronDown" Style="{StaticResource MoreButton}" AutomationProperties.Name="Дополнительные действия журнала">
+       <Button.ContextMenu>
+        <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}" IsEnabled="{Binding IsIdle}">
+         <MenuItem Header="История документа" Click="OnDocumentHistory" Style="{StaticResource DocumentMenuAction}"/>
+         <MenuItem Header="В архив…" Command="{Binding ArchiveCommand}" Style="{StaticResource DocumentMenuAction}"/>
+         <MenuItem Header="Восстановить…" Command="{Binding RestoreCommand}" Style="{StaticResource DocumentMenuAction}"/>
+         <MenuItem Header="Удалить навсегда… (только из архива)" Command="{Binding DeleteCommand}" Foreground="{StaticResource DangerBrush}">
+          <MenuItem.Style><Style TargetType="MenuItem" BasedOn="{StaticResource DocumentMenuAction}"><Style.Triggers><DataTrigger Binding="{Binding SelectedDocument.IsArchived}" Value="False"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers></Style></MenuItem.Style>
+         </MenuItem>
+         <Separator/>
+         <MenuItem Header="Excel… (весь результат поиска)" Click="OnExport"/>
+         <MenuItem Header="Печать… (весь результат поиска)" Click="OnPrint"/>
+         <Separator/>
+         <MenuItem Header="Настройки общей папки…" Click="OnRegisteredMailSettings"/>
+        </ContextMenu>
+       </Button.ContextMenu>
+      </Button>
+     </WrapPanel>
+     <DataGrid x:Name="DocumentsGrid" Grid.Row="3" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" MouseDoubleClick="OnDocumentDoubleClick" AutomationProperties.Name="Журнал документов">
+      <DataGrid.InputBindings><KeyBinding Key="Enter" Command="ApplicationCommands.Open"/></DataGrid.InputBindings>
+      <DataGrid.Columns>
+       <DataGridTextColumn Header="№" Binding="{Binding Number}" Width="65" MinWidth="65"/>
+       <DataGridTextColumn Header="Год" Binding="{Binding Year}" Width="65" MinWidth="65"/>
+       <DataGridTextColumn Header="Регистрация" Binding="{Binding RegistrationDate, StringFormat=dd.MM.yyyy}" Width="110" MinWidth="110"/>
+       <DataGridTextColumn Header="Дата входящего" Binding="{Binding IncomingDate, StringFormat=dd.MM.yyyy}" Width="140" MinWidth="140"/>
+       <DataGridTextColumn Header="№ входящего" Binding="{Binding IncomingNumber}" Width="120" MinWidth="120"/>
+       <DataGridTextColumn Header="Отправитель" Binding="{Binding Sender}" Width="180" MinWidth="180"/>
+       <DataGridTextColumn Header="Название" Binding="{Binding Title}" Width="*" MinWidth="240"/>
+       <DataGridTextColumn Header="Сотрудники / передача" Binding="{Binding Employees}" Width="240" MinWidth="240"/>
+       <DataGridCheckBoxColumn Header="Архив" Binding="{Binding IsArchived}" Width="70" MinWidth="70"/>
+      </DataGrid.Columns>
+     </DataGrid>
+     <DockPanel Grid.Row="4" Margin="0,4,0,0" IsEnabled="{Binding IsIdle}">
+      <StackPanel Orientation="Horizontal" DockPanel.Dock="Right"><Button Content="Назад" Tag="ChevronLeft" Command="{Binding PreviousCommand}"/><Button Content="Вперёд" Tag="ChevronRight" Command="{Binding NextCommand}"/></StackPanel>
+      <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="4"/>
+     </DockPanel>
+    </Grid>
+   </TabItem>
+    <TabItem Header="Сотрудники" Tag="BadgeAccountHorizontalOutline">
+    <DockPanel Margin="0,12,0,0">
+     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+      <WrapPanel IsEnabled="{Binding IsIdle}"><Button Content="Добавить сотрудника" Tag="AccountPlusOutline" Click="OnNewEmployee" Style="{StaticResource PrimaryButton}"/><Button Content="Изменить / отключить" Tag="AccountEditOutline" Click="OnEditEmployee"/><Button Content="Обновить справочники" Tag="Refresh" Click="OnDirectories"/></WrapPanel>
+     </StackPanel>
+     <DataGrid ItemsSource="{Binding Staff}" SelectedItem="{Binding SelectedStaff}" AutomationProperties.Name="Сотрудники"><DataGrid.Columns><DataGridTextColumn Header="ФИО" Binding="{Binding FullName}" Width="*" MinWidth="240"/><DataGridCheckBoxColumn Header="Активен" Binding="{Binding IsActive}" Width="160" MinWidth="160"/></DataGrid.Columns></DataGrid>
+    </DockPanel>
+   </TabItem>
+    <TabItem Header="История изменений" Tag="History">
+    <DockPanel Margin="0,12,0,0">
+     <Grid DockPanel.Dock="Top" IsEnabled="{Binding IsIdle}">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBox Text="{Binding AuditText, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Поиск в истории: номер, автор, действие">
+       <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding AuditSearchCommand}"/></TextBox.InputBindings>
+      </TextBox>
+      <Button Grid.Column="1" Content="Найти события" Tag="Magnify" Command="{Binding AuditSearchCommand}" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
+     </Grid>
+     <Expander DockPanel.Dock="Top" Header="{Binding AuditScope}" Margin="4,0,4,8">
+      <Expander.HeaderTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></Expander.HeaderTemplate>
+      <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><WrapPanel IsEnabled="{Binding IsIdle}">
+       <TextBox Text="{Binding AuditDocumentId, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="ID документа (необязательно)" Width="310"/>
+       <DatePicker SelectedDate="{Binding AuditFrom}" md:HintAssist.Hint="С (UTC)"/><DatePicker SelectedDate="{Binding AuditTo}" md:HintAssist.Hint="По (UTC)"/>
+      </WrapPanel></ScrollViewer>
+     </Expander>
+     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}"><StackPanel Orientation="Horizontal" DockPanel.Dock="Right"><Button Content="Назад" Tag="ChevronLeft" Command="{Binding AuditPreviousCommand}"/><Button Content="Вперёд" Tag="ChevronRight" Command="{Binding AuditNextCommand}"/></StackPanel><TextBlock Text="{Binding AuditStatus}" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="4"/></DockPanel>
+     <Grid><Grid.RowDefinitions><RowDefinition Height="2*"/><RowDefinition Height="5"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <DataGrid ItemsSource="{Binding History}" SelectedItem="{Binding SelectedAudit}" AutomationProperties.Name="История изменений"><DataGrid.Columns><DataGridTextColumn Header="Дата/время" Binding="{Binding At, StringFormat=dd.MM.yyyy HH:mm:ss zzz}" Width="200" MinWidth="200"/><DataGridTextColumn Header="Год" Binding="{Binding Year}" Width="65" MinWidth="65"/><DataGridTextColumn Header="№" Binding="{Binding Number}" Width="70" MinWidth="70"/><DataGridTextColumn Header="Автор" Binding="{Binding Actor}" Width="280" MinWidth="280"/><DataGridTextColumn Header="Действие" Binding="{Binding Action}" Width="*" MinWidth="160"/><DataGridTextColumn Header="ID документа" Binding="{Binding DocumentId}" Width="290" MinWidth="290"/></DataGrid.Columns></DataGrid>
+      <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch"/>
+      <TextBox Grid.Row="2" Text="{Binding SelectedAudit.Data, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" VerticalContentAlignment="Top" VerticalAlignment="Stretch" md:HintAssist.Hint="Снимки до и после (JSON)" ToolTip="Пароли и содержимое файлов не сохраняются в истории"/>
+     </Grid>
+    </DockPanel>
+   </TabItem>
+   </TabControl>
+  </Border>
+  </DockPanel>
+ </ScrollViewer>
+</Window>

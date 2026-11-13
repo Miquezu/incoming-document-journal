@@ -1,0 +1,193 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Journal.Contracts;
+using Journal.Data;
+
+namespace Journal.Client;
+
+public partial class AssignmentChoice : ObservableObject
+{
+    public required EmployeeInfo Employee { get; init; }
+    public string Label => Employee.FullName + (Employee.IsActive ? "" : " (отключён)");
+    [ObservableProperty] private bool isSelected;
+    [ObservableProperty] private DateTime? transferDate = DateTime.Today;
+}
+
+public partial class DocumentEditorViewModel : ObservableObject
+{
+    public LocalJournal Journal { get; }
+    public DocumentDetail? Current { get; private set; }
+    public string RegistrationIdentity => Current is null ? "Номер будет присвоен при сохранении" : $"№ {Current.Number}/{Current.Year} · версия {Current.Version}";
+    public string State => IsBusy ? "Выполняется операция — редактирование заблокировано" : Current?.IsArchived == true ? "Архив — доступно только чтение" : CanEdit ? "Редактирование" : "Только чтение";
+    public bool CanEdit => !IsBusy && Current?.IsArchived != true;
+    public bool CanEditRegistrationDate => CanEdit && Current is null;
+    public bool CanCorrectRegistration => CanEdit && !IsDirty && Current is not null && Current.SharedCopy?.MovePending != true && Rules.CanCorrectRegistration(Current.CreatedAt, DateTimeOffset.UtcNow);
+    public bool IsReadOnly => !CanEdit;
+    public bool CanSave => CanEdit && (IsDirty || Current is null);
+    public bool CanManageFiles => CanEdit && Current is not null && !IsDirty;
+    public bool CanAddFiles => CanEdit && (Current is null || !IsDirty);
+    public bool CanCopy => !IsBusy && Current is not null && !IsDirty && Current.SharedCopy?.RegistrationMismatch != true && Current.SharedCopy?.MovePending != true && (!Current.IsArchived || Current.SharedCopy is not null);
+    public bool CanMoveFolder => !IsBusy && !IsDirty && Current?.SharedCopy is { MoveTargetFolder: not null } copy && (copy.RegistrationMismatch || copy.MovePending);
+    public string MoveAction => Current?.SharedCopy?.MovePending == true ? "Повторить перенос папки…" : "Перенести папку…";
+    public string CopyAction => Current?.SharedCopy is null ? "Подтвердить регистрацию и копировать…" : "Повторить копирование";
+    public bool CopyNeedsAttention => Current?.SharedCopy is { } copy && (copy.NeedsRetry || copy.RegistrationMismatch || copy.MovePending);
+    public string CopyStatus => Current?.SharedCopy is not { } copy ? "Общая папка · только локально"
+        : copy.MovePending ? "Общая папка · перенос требует повтора, копирование остановлено"
+        : copy.RegistrationMismatch ? "Общая папка · номер исправлен, копирование остановлено"
+        : $"Общая папка · {(copy.NeedsRetry ? "требует внимания" : "копирование завершено")} · {copy.Copied}/{copy.Total}";
+    public string AttachmentHelp => Current is null
+        ? "Файлы сохранятся вместе с карточкой. До сохранения не перемещайте и не удаляйте исходники."
+        : IsDirty ? "Сначала сохраните изменения карточки, затем добавляйте или удаляйте файлы."
+        : "Исходники остаются на месте. Удаление локального вложения не удаляет общую копию.";
+    public bool CanReadAttachment => !IsBusy && Current is not null && SelectedAttachment is { } file && !pendingFiles.ContainsKey(file.Id);
+    public bool CanDeleteAttachment => CanEdit && SelectedAttachment is { } file && (pendingFiles.ContainsKey(file.Id) || CanManageFiles);
+    public string CopySummary => Current?.SharedCopy is { } copy
+        ? $"Общая папка (привязка): {copy.Folder}\n" + (copy.MovePending
+            ? $"Перенос не подтверждён: проверьте/повторите отдельным действием. Папка может уже быть по новому пути: {copy.MoveTargetFolder}. Копирование остановлено. Последняя попытка переноса: {copy.MoveAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.MoveError}\n"
+            : copy.RegistrationMismatch ? $"ВНИМАНИЕ: год/номер исправлены, папка осталась прежней. Дальнейшее копирование остановлено. Доступен отдельный подтверждаемый перенос в: {copy.MoveTargetFolder}. Локальные файлы доступны.\n" : "") +
+            $"{(copy.NeedsRetry ? "Общая копия требует внимания" : "Копирование завершено")}: {copy.Copied} из {copy.Total}. Последняя попытка: {copy.LastAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.LastError}"
+        : "Только локально. Сохраните карточку и подтвердите регистрацию/копирование. Корневая папка задаётся в настройках журнала.";
+    public ObservableCollection<AssignmentChoice> Employees { get; } = [];
+    public ObservableCollection<AttachmentInfo> Attachments { get; } = [];
+    private readonly Dictionary<Guid, string> pendingFiles = [];
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanEdit)), NotifyPropertyChangedFor(nameof(CanEditRegistrationDate)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyPropertyChangedFor(nameof(IsReadOnly)), NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isBusy;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(AttachmentHelp)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isDirty;
+    [ObservableProperty] private DateTime? registrationDate = DateTime.Today;
+    [ObservableProperty] private DateTime? incomingDate;
+    [ObservableProperty] private string incomingNumber = "";
+    [ObservableProperty] private string sender = "";
+    [ObservableProperty] private string title = "";
+    [ObservableProperty] private string content = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment))] private AttachmentInfo? selectedAttachment;
+
+    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff)
+    {
+        Journal = journal;
+        Current = document;
+        if (document is not null)
+        {
+            RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
+            IncomingDate = document.IncomingDate?.ToDateTime(TimeOnly.MinValue);
+            IncomingNumber = document.IncomingNumber; Sender = document.Sender; Title = document.Title;
+            Content = document.Content;
+            foreach (var file in document.Attachments) Attachments.Add(file);
+        }
+        foreach (var employee in staff.Where(e => e.IsActive || document?.Employees.Any(a => a.EmployeeId == e.Id) == true))
+        {
+            var assignment = document?.Employees.SingleOrDefault(a => a.EmployeeId == employee.Id);
+            var choice = new AssignmentChoice { Employee = employee, IsSelected = assignment is not null,
+                TransferDate = assignment is null ? DateTime.Today : assignment.TransferDate?.ToDateTime(TimeOnly.MinValue) };
+            choice.PropertyChanged += (_, _) => IsDirty = true;
+            Employees.Add(choice);
+        }
+        PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(RegistrationDate) or nameof(IncomingDate) or nameof(IncomingNumber) or nameof(Sender) or nameof(Title) or nameof(Content)) IsDirty = true;
+        };
+    }
+
+    public async Task Work(Func<Task> action)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try { await Ui.Run(action); }
+        finally { IsBusy = false; }
+    }
+
+    internal void StageFile(string path)
+    {
+        if (pendingFiles.Values.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
+        var info = new FileInfo(path);
+        var id = Guid.NewGuid();
+        pendingFiles.Add(id, path);
+        Attachments.Add(new AttachmentInfo(id, info.Name, info.Length, DateTimeOffset.Now));
+        IsDirty = true;
+    }
+
+    internal bool RemoveStagedFile(AttachmentInfo file)
+    {
+        if (!pendingFiles.Remove(file.Id)) return false;
+        Attachments.Remove(file);
+        return true;
+    }
+
+    internal void ApplyPdfSuggestions(PdfSuggestions suggestions, bool replaceFilled = false)
+    {
+        if (!CanEdit) return;
+        if (suggestions.Sender is not null && (replaceFilled || string.IsNullOrWhiteSpace(Sender))) Sender = suggestions.Sender;
+        if (suggestions.Title is not null && (replaceFilled || string.IsNullOrWhiteSpace(Title))) Title = suggestions.Title;
+        if (suggestions.IncomingDate.HasValue && (replaceFilled || IncomingDate is null)) IncomingDate = suggestions.IncomingDate.Value.ToDateTime(TimeOnly.MinValue);
+        if (suggestions.IncomingNumber is not null && (replaceFilled || string.IsNullOrWhiteSpace(IncomingNumber))) IncomingNumber = suggestions.IncomingNumber;
+    }
+
+    internal void ApplyPdfImport(string path, PdfSuggestions? selection, bool replaceFilled = false)
+    {
+        if (!CanEdit || selection is null) return;
+        if (Current is null) StageFile(path);
+        ApplyPdfSuggestions(selection, replaceFilled);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSave))]
+    private Task SaveAsync() => Work(async () =>
+    {
+        if (!RegistrationDate.HasValue) throw new ArgumentException("Укажите дату регистрации.");
+        var value = new DocumentWrite
+        {
+            RegistrationDate = DateOnly.FromDateTime(RegistrationDate.Value),
+            IncomingDate = IncomingDate.HasValue ? DateOnly.FromDateTime(IncomingDate.Value) : null,
+            IncomingNumber = IncomingNumber, Sender = Sender, Title = Title, Content = Content,
+            Employees = Employees.Where(e => e.IsSelected).Select(e => new Assignment(e.Employee.Id,
+                e.TransferDate.HasValue ? DateOnly.FromDateTime(e.TransferDate.Value) : null)).ToList(), Version = Current?.Version ?? 0
+        };
+        if (Rules.Validate(value, Current?.Year) is { } error) throw new ArgumentException(error);
+        Apply(await Journal.Save(Current?.Id, value));
+        IsDirty = pendingFiles.Count > 0;
+        foreach (var (id, path) in pendingFiles.ToArray())
+        {
+            try { await Journal.Upload(Current!.Id, Current.Version, path); }
+            catch (Exception uploadError)
+            {
+                throw new InvalidOperationException($"Карточка уже сохранена, но не удалось прикрепить «{Path.GetFileName(path)}». Не закрывайте окно: проверьте исходный файл и снова нажмите «Сохранить карточку». {uploadError.Message}", uploadError);
+            }
+            pendingFiles.Remove(id);
+            Apply(await Journal.GetDocument(Current.Id));
+        }
+        IsDirty = false;
+    });
+
+    public void Apply(DocumentDetail document)
+    {
+        // A GET after a file operation must not advance the edit version past somebody else's changed form fields.
+        if (Current is not null && (document.Id != Current.Id || document.Version != Current.Version + 1))
+            throw new InvalidOperationException("Во время операции документ изменён в другом экземпляре приложения. Операция могла сохраниться. Закройте и заново откройте карточку перед дальнейшим редактированием.");
+        Current = document;
+        var dirty = IsDirty;
+        RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
+        IsDirty = dirty;
+        Attachments.Clear();
+        foreach (var file in document.Attachments) Attachments.Add(file);
+        foreach (var (id, path) in pendingFiles)
+            Attachments.Add(new AttachmentInfo(id, Path.GetFileName(path), File.Exists(path) ? new FileInfo(path).Length : 0, DateTimeOffset.Now));
+        OnPropertyChanged(nameof(RegistrationIdentity)); OnPropertyChanged(nameof(State)); OnPropertyChanged(nameof(CanEdit)); OnPropertyChanged(nameof(IsReadOnly));
+        OnPropertyChanged(nameof(CanManageFiles)); OnPropertyChanged(nameof(CanSave)); SaveCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanAddFiles));
+        OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(CopySummary)); OnPropertyChanged(nameof(CopyAction));
+        OnPropertyChanged(nameof(CanMoveFolder)); OnPropertyChanged(nameof(MoveAction));
+        OnPropertyChanged(nameof(CanEditRegistrationDate)); OnPropertyChanged(nameof(CanCorrectRegistration));
+        OnPropertyChanged(nameof(CopyNeedsAttention)); OnPropertyChanged(nameof(CopyStatus)); OnPropertyChanged(nameof(AttachmentHelp));
+        OnPropertyChanged(nameof(CanReadAttachment)); OnPropertyChanged(nameof(CanDeleteAttachment));
+    }
+
+    public void ApplyCopyStatus(DocumentDetail document)
+    {
+        if (Current is null || document.Id != Current.Id || document.Version != Current.Version)
+            throw new InvalidOperationException("Карточка изменилась во время копирования. Локальные данные и готовые копии сохранены; закройте и откройте карточку заново.");
+        Current.SharedCopy = document.SharedCopy; Current.Attachments = document.Attachments;
+        Attachments.Clear(); foreach (var file in document.Attachments) Attachments.Add(file);
+        OnPropertyChanged(nameof(CopySummary)); OnPropertyChanged(nameof(CopyAction)); OnPropertyChanged(nameof(CanCopy));
+        OnPropertyChanged(nameof(CanMoveFolder)); OnPropertyChanged(nameof(MoveAction)); OnPropertyChanged(nameof(CanCorrectRegistration));
+        OnPropertyChanged(nameof(CopyNeedsAttention)); OnPropertyChanged(nameof(CopyStatus));
+    }
+}

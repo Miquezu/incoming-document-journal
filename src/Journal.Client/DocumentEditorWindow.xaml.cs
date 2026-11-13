@@ -1,0 +1,182 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using Journal.Contracts;
+using Microsoft.Win32;
+
+namespace Journal.Client;
+
+public partial class DocumentEditorWindow : Window
+{
+    private readonly DocumentEditorViewModel vm;
+    private bool needsInitialCopyConfirmation;
+    public DocumentEditorWindow(DocumentEditorViewModel vm)
+    {
+        this.vm = vm;
+        needsInitialCopyConfirmation = vm.Current is null;
+        InitializeComponent(); DataContext = vm;
+    }
+
+    private void OnClose(object sender, RoutedEventArgs e) => Close();
+    private void OnCanSave(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.CanSave;
+    private void OnCorrectRegistration(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanCorrectRegistration || vm.Current is null) return;
+        var dialog = new RegistrationCorrectionWindow(vm.Journal, vm.Current) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Result is null) return;
+        vm.Apply(dialog.Result);
+        vm.IsDirty = false;
+    }
+    private async void OnSave(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanSave) return;
+        await vm.SaveCommand.ExecuteAsync(null);
+        if (needsInitialCopyConfirmation && vm.Current is not null && !vm.IsDirty)
+        {
+            needsInitialCopyConfirmation = false;
+            await CopyShared();
+        }
+    }
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (vm.IsBusy) { e.Cancel = true; return; }
+        if (vm.IsDirty && !Ui.Confirm("Закрыть карточку без сохранения изменений? Ещё не сохранённые вложения не будут прикреплены.")) e.Cancel = true;
+    }
+
+    private async void OnAddFiles(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanAddFiles) return;
+        var dialog = new OpenFileDialog { Multiselect = true, Title = "Добавить файлы", Filter = "Все файлы|*.*" };
+        if (dialog.ShowDialog(this) != true) return;
+        await vm.Work(async () =>
+        {
+            if (vm.Current is null)
+            {
+                foreach (var path in dialog.FileNames) vm.StageFile(path);
+                return;
+            }
+            var warnings = new HashSet<string>();
+            foreach (var path in dialog.FileNames)
+            {
+                var warning = await vm.Journal.Upload(vm.Current.Id, vm.Current.Version, path);
+                vm.Apply(await vm.Journal.GetDocument(vm.Current.Id));
+                if (warning is not null) warnings.Add(warning);
+            }
+            if (warnings.Count > 0) CopyWarning(string.Join(Environment.NewLine, warnings));
+        });
+    }
+
+    private async void OnSuggestPdf(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanEdit) return;
+        var dialog = new OpenFileDialog { Title = "PDF для локальных подсказок", Filter = "PDF|*.pdf", Multiselect = false };
+        if (dialog.ShowDialog(this) != true) return;
+        await SuggestFromPdf(dialog.FileName);
+    }
+
+    private async Task SuggestFromPdf(string path)
+    {
+        if (!vm.CanEdit) return;
+        PdfImportResult? result = null;
+        await vm.Work(async () => result = await PdfImport.ReadFirstPageAsync(path));
+        if (result is null || !vm.CanEdit) return;
+        var preview = new PdfSuggestionsWindow(result, vm) { Owner = this, Title = "Проверка подсказок: " + Path.GetFileName(path) };
+        if (preview.ShowDialog() != true || preview.Selection is not { } selection) return;
+        var filled = new List<string>();
+        if (selection.Sender is not null && !string.IsNullOrWhiteSpace(vm.Sender)) filled.Add("отправитель");
+        if (selection.Title is not null && !string.IsNullOrWhiteSpace(vm.Title)) filled.Add("название");
+        if (selection.IncomingDate.HasValue && vm.IncomingDate.HasValue) filled.Add("дата входящего");
+        if (selection.IncomingNumber is not null && !string.IsNullOrWhiteSpace(vm.IncomingNumber)) filled.Add("№ входящего");
+        if (filled.Count > 0 && !Ui.Confirm("Заменить уже заполненные поля выбранными подсказками?\n\n" + string.Join(", ", filled))) return;
+        await Ui.Run(() => { vm.ApplyPdfImport(path, selection, replaceFilled: filled.Count > 0); return Task.CompletedTask; });
+    }
+
+    private async void OnSharedCopy(object sender, RoutedEventArgs e) => await CopyShared();
+    private Task CopyShared()
+    {
+        if (!vm.CanCopy || vm.Current is null) return Task.CompletedTask;
+        return vm.Work(async () =>
+        {
+            string? warning;
+            if (vm.Current.SharedCopy is null)
+            {
+                var root = await vm.Journal.RegisteredMailRoot();
+                if (string.IsNullOrWhiteSpace(root)) throw new InvalidOperationException("Карточка сохранена локально. Общая папка не настроена: выберите её в настройках журнала, затем нажмите «Подтвердить регистрацию и копировать» на вкладке «Файлы».");
+                if (!Ui.Confirm($"Карточка уже сохранена с номером № {vm.Current.Number}/{vm.Current.Year}. Подтвердить регистрацию и копирование всех её вложений?\n\nПапка: {Path.Combine(root, vm.Current.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), vm.Current.Number.ToString(System.Globalization.CultureInfo.InvariantCulture))}\nДобавляемые впоследствии файлы тоже будут копироваться. Исходники останутся на месте. Доступ к копиям определяется правами Windows. Отказ не отменяет сохранение номера.")) return;
+                warning = await vm.Journal.ConfirmSharedCopy(vm.Current.Id, vm.Current.Version, root);
+            }
+            else warning = await vm.Journal.RetrySharedCopy(vm.Current.Id);
+            if (warning is not null) CopyWarning(warning);
+            vm.ApplyCopyStatus(await vm.Journal.GetDocument(vm.Current.Id));
+        });
+    }
+    private void CopyWarning(string error) => MessageBox.Show(this, "Карточка и успешно добавленные вложения сохранены локально. Общая копия не завершена. Не добавляйте те же файлы повторно. " +
+        (vm.Current?.SharedCopy?.RegistrationMismatch == true
+            ? "После исправления года/номера копирование остановлено. Используйте отдельное действие «Перенести папку…»/«Повторить перенос папки…» с подтверждением обоих путей. Не переименовывайте папку вручную."
+            : "Используйте «Повторить копирование» на вкладке «Файлы».") + "\n\n" + error,
+        "Внимание: общая копия не завершена", MessageBoxButton.OK, MessageBoxImage.Warning);
+
+    private async void OnMoveSharedFolder(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanMoveFolder || vm.Current is null) return;
+        await vm.Work(async () =>
+        {
+            var document = vm.Current;
+            if (MessageBox.Show(this, MoveConfirmation(document), "Подтверждение переноса папки", MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            var warning = await vm.Journal.MoveSharedFolder(document.Id, new(document.Version, document.SharedCopy!.Folder, document.SharedCopy.MoveTargetFolder!));
+            vm.ApplyCopyStatus(await vm.Journal.GetDocument(document.Id));
+            MessageBox.Show(this, warning ?? "Перенос папки подтверждён. Локальные вложения и исходники не перемещались. Отложенные вложения не копировались — для них отдельно нажмите «Повторить копирование».",
+                warning is null ? "Папка перенесена" : "Перенос требует повтора", MessageBoxButton.OK, warning is null ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        });
+    }
+
+    internal static string MoveConfirmation(DocumentDetail document) =>
+        $"{(document.SharedCopy?.MovePending == true ? "Повторить/восстановить подтверждённый перенос" : "Перенести отдельную общую папку документа")} № {document.Number}/{document.Year}?\n\n" +
+        $"ИЗ: {document.SharedCopy!.Folder}\nВ: {document.SharedCopy.MoveTargetFolder}\n\n" +
+        "Поддерживается только локальная NTFS. Перенос по SMB/сетевому диску, на FAT/FAT32/exFAT и других ФС запрещён; сетевое копирование — отдельная операция.\n\n" +
+        "Перемещается весь принадлежащий карточке каталог вместе с содержимым, не корень общей папки. Занятое назначение не заменяется, папки не объединяются. Локальные вложения и исходники остаются на месте. Копирование — отдельное действие после переноса. " +
+        "После сбоя повтор может только подтвердить уже выполненное переименование. До завершения плана копирование, новое исправление регистрации и окончательное удаление карточки запрещены. Продолжить?";
+
+    private async void OnDeleteFile(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanEdit || vm.SelectedAttachment is not { } file) return;
+        if (vm.RemoveStagedFile(file)) return;
+        if (!vm.CanManageFiles || vm.Current is null || !Ui.Confirm($"Удалить локальное вложение «{file.FileName}»?\nЕго копия в общей папке, если есть, останется. Нескопированное вложение будет утрачено после локальной очистки.")) return;
+        await vm.Work(async () =>
+        {
+            await vm.Journal.DeleteFile(vm.Current.Id, file.Id, vm.Current.Version);
+            vm.Apply(await vm.Journal.GetDocument(vm.Current.Id));
+        });
+    }
+
+    private async void OnDownloadFile(object sender, RoutedEventArgs e)
+    {
+        if (vm.Current is null || vm.SelectedAttachment is not { } file) return;
+        var dialog = new SaveFileDialog { FileName = file.FileName, Filter = "Все файлы|*.*", Title = "Скачать файл", AddExtension = false };
+        if (dialog.ShowDialog(this) != true) return;
+        await vm.Work(() => vm.Journal.Download(vm.Current.Id, file.Id, dialog.FileName));
+    }
+
+    private async void OnOpenFile(object sender, RoutedEventArgs e)
+    {
+        if (vm.Current is null || vm.SelectedAttachment is not { } file ||
+            !Ui.Confirm($"Открыть «{file.FileName}» внешней программой?\nФайл может содержать вредоносный код. Продолжайте только если доверяете отправителю. Локальная копия останется в папке загрузок приложения.")) return;
+        await vm.Work(async () =>
+        {
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DocumentJournal", "Downloads", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            var destination = Path.Combine(directory, OpenFileName(file.FileName));
+            await vm.Journal.Download(vm.Current.Id, file.Id, destination);
+            Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true });
+        });
+    }
+
+    internal static string OpenFileName(string originalName)
+    {
+        var extension = Path.GetExtension(originalName);
+        return "file"[..Math.Min(4, 255 - extension.Length)] + extension;
+    }
+}

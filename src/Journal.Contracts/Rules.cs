@@ -1,0 +1,49 @@
+namespace Journal.Contracts;
+
+public static class Rules
+{
+    public static string? Validate(DocumentWrite value, int? existingYear = null)
+    {
+        if (value.Employees is null || value.Employees.Any(e => e is null))
+            return "Списки документа не могут быть null; используйте пустой список.";
+        if (new[] { value.Title, value.Sender, value.IncomingNumber, value.Content }.Any(s => s?.Contains('\0') == true))
+            return "Текстовые поля не могут содержать нулевой символ.";
+        if (value.RegistrationDate == default) return "Укажите дату регистрации.";
+        if (value.RegistrationDate.Year is < 1900 or > 9999) return "Год регистрации должен быть не ранее 1900.";
+        if (existingYear.HasValue && value.RegistrationDate.Year != existingYear)
+            return "Для изменения регистрации используйте отдельное действие «Исправить регистрацию».";
+        if (value.Title?.Length > 500 || value.Sender?.Length > 500 || value.IncomingNumber?.Length > 100 || value.Content?.Length > 100_000)
+            return "Превышена длина поля: название/отправитель — 500, входящий номер — 100, содержание — 100000 символов.";
+        if (value.Employees.Count > 500) return "Слишком много назначений.";
+        if (value.Employees.Select(e => e.EmployeeId).Distinct().Count() != value.Employees.Count)
+            return "Сотрудник указан несколько раз.";
+        return null;
+    }
+
+    public static string? Validate(RegistrationCorrection value)
+    {
+        if (value.RegistrationDate.Year < 1900 || value.Year is < 1900 or > 9999 || value.Year != value.RegistrationDate.Year)
+            return "Укажите дату не ранее 1900 года и совпадающий с ней год регистрации.";
+        if (value.Number < 1) return "Регистрационный номер должен быть положительным целым числом (до 9223372036854775807).";
+        if (string.IsNullOrWhiteSpace(value.Reason) || value.Reason.Length > 2000 || value.Reason.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
+            return "Укажите причину исправления (1–2000 символов, без управляющих символов).";
+        if (value.Version < 1) return "Не указана версия карточки. Откройте её заново.";
+        return null;
+    }
+
+    public static bool CanCorrectRegistration(DateTimeOffset createdAt, DateTimeOffset now) =>
+        now >= createdAt && DateOnly.FromDateTime(now.LocalDateTime).DayNumber - DateOnly.FromDateTime(createdAt.LocalDateTime).DayNumber is >= 0 and < 7;
+
+    public static string? Validate(DocumentFilter f)
+    {
+        if (f.Page < 1 || f.PageSize is < 1 or > 200) return "Недопустимый размер или номер страницы.";
+        if (f.Year is < 1900 or > 9999 || f.Number is < 1) return "Некорректный год или номер.";
+        if (f.DateFrom > f.DateTo || f.IncomingFrom > f.IncomingTo || f.TransferFrom > f.TransferTo)
+            return "Начало периода позже окончания.";
+        if (f.Archive is not ("active" or "archived" or "all")) return "Неизвестный режим архива.";
+        if (new[] { f.Text, f.Sender, f.Title, f.Content, f.IncomingNumber }.Any(s => s?.Length > 500 || s?.Contains('\0') == true))
+            return "Поисковая строка: максимум 500 символов, без нулевого символа.";
+        return null;
+    }
+
+}

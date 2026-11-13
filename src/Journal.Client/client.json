@@ -1,0 +1,4 @@
+{
+  "ConnectionStrings": { "Database": "" },
+  "Storage": { "Root": "", "MaxFileBytes": 536870912 }
+}

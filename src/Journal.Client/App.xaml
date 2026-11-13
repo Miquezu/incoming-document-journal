@@ -1,0 +1,134 @@
+<Application x:Class="Journal.Client.App"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+ ShutdownMode="OnExplicitShutdown">
+ <Application.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.MergedDictionaries>
+    <materialDesign:BundledTheme BaseTheme="Light" PrimaryColor="Indigo" SecondaryColor="Teal"/>
+    <ResourceDictionary Source="pack://application:,,,/MaterialDesignThemes.Wpf;component/Themes/MaterialDesign3.Defaults.xaml"/>
+   </ResourceDictionary.MergedDictionaries>
+    <SolidColorBrush x:Key="PageBrush" Color="#F3F5F9"/>
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="LineBrush" Color="#DCE3ED"/>
+    <SolidColorBrush x:Key="MutedBrush" Color="#526176"/>
+     <SolidColorBrush x:Key="DangerBrush" Color="#B42318"/>
+     <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
+    <Style x:Key="AppWindow" TargetType="Window">
+     <Setter Property="FontFamily" Value="Segoe UI"/>
+     <Setter Property="FontSize" Value="14"/>
+     <Setter Property="Foreground" Value="#1D2A3B"/>
+     <Setter Property="Background" Value="{StaticResource PageBrush}"/>
+     <Setter Property="WindowStyle" Value="SingleBorderWindow"/>
+     <Setter Property="ResizeMode" Value="CanResize"/>
+     <Setter Property="UseLayoutRounding" Value="True"/>
+     <Setter Property="SnapsToDevicePixels" Value="True"/>
+     <EventSetter Event="Loaded" Handler="OnWindowLoaded"/>
+    </Style>
+    <Style x:Key="Surface" TargetType="Border">
+     <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+     <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+     <Setter Property="BorderThickness" Value="1"/>
+     <Setter Property="CornerRadius" Value="8"/>
+     <Setter Property="Padding" Value="12"/>
+    </Style>
+     <Style x:Key="SectionTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+     </Style>
+     <Style x:Key="GroupTitle" TargetType="TextBlock">
+      <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="4,12,4,8"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+     </Style>
+     <Style x:Key="HelpText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="4,4,4,8"/>
+     </Style>
+     <Style x:Key="Warning" TargetType="Border" BasedOn="{StaticResource Surface}">
+      <Setter Property="Background" Value="#FFF4E5"/><Setter Property="BorderBrush" Value="#E8C899"/>
+      <Setter Property="Margin" Value="4,8"/>
+     </Style>
+    <Style TargetType="materialDesign:PackIcon">
+     <Setter Property="Width" Value="18"/><Setter Property="Height" Value="18"/>
+     <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Focusable" Value="False"/>
+     <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+     <DataTemplate x:Key="ButtonLabel">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+       <materialDesign:PackIcon Kind="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}" Margin="0,0,8,0"/>
+       <AccessText Grid.Column="1" Text="{Binding}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </Grid>
+    </DataTemplate>
+     <Style x:Key="AppButton" TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+      <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Height" Value="Auto"/>
+     <Setter Property="Padding" Value="12,6"/><Setter Property="ContentTemplate" Value="{StaticResource ButtonLabel}"/>
+     <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+    </Style>
+     <Style TargetType="Button" BasedOn="{StaticResource AppButton}"/>
+     <Style x:Key="MoreButton" TargetType="Button" BasedOn="{StaticResource AppButton}">
+      <EventSetter Event="Click" Handler="OnOpenActions"/>
+     </Style>
+     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+      <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Height" Value="Auto"/>
+     <Setter Property="Padding" Value="16,6"/><Setter Property="ContentTemplate" Value="{StaticResource ButtonLabel}"/>
+    </Style>
+     <Style x:Key="DocumentAction" TargetType="Button" BasedOn="{StaticResource AppButton}">
+     <Style.Triggers><DataTrigger Binding="{Binding SelectedDocument}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers>
+     </Style>
+     <Style x:Key="DocumentMenuAction" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+      <Style.Triggers><DataTrigger Binding="{Binding SelectedDocument}" Value="{x:Null}"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers>
+     </Style>
+    <Style TargetType="TextBox" BasedOn="{StaticResource MaterialDesignOutlinedTextBox}">
+      <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="44"/><Setter Property="Height" Value="48"/><Setter Property="Padding" Value="12,8"/>
+     <Setter Property="VerticalContentAlignment" Value="Center"/>
+     <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="materialDesign:TextFieldAssist.CharacterCounterVisibility" Value="Collapsed"/>
+      <Setter Property="AutomationProperties.Name" Value="{Binding RelativeSource={RelativeSource Self}, Path=(materialDesign:HintAssist.Hint)}"/>
+      <Style.Triggers><Trigger Property="AcceptsReturn" Value="True"><Setter Property="Height" Value="Auto"/></Trigger></Style.Triggers>
+    </Style>
+    <Style TargetType="DatePicker" BasedOn="{StaticResource MaterialDesignOutlinedDatePicker}">
+      <Setter Property="Margin" Value="4"/><Setter Property="MinWidth" Value="160"/><Setter Property="MinHeight" Value="44"/><Setter Property="Height" Value="48"/><Setter Property="Padding" Value="12,8"/>
+     <Setter Property="VerticalAlignment" Value="Center"/>
+     <Setter Property="VerticalContentAlignment" Value="Center"/>
+     <Setter Property="AutomationProperties.Name" Value="{Binding RelativeSource={RelativeSource Self}, Path=(materialDesign:HintAssist.Hint)}"/>
+    </Style>
+    <Style TargetType="ComboBox" BasedOn="{StaticResource MaterialDesignOutlinedComboBox}">
+      <Setter Property="Margin" Value="4"/><Setter Property="MinWidth" Value="120"/><Setter Property="MinHeight" Value="44"/><Setter Property="Height" Value="48"/><Setter Property="Padding" Value="12,8"/><Setter Property="VerticalAlignment" Value="Center"/>
+     <Setter Property="AutomationProperties.Name" Value="{Binding RelativeSource={RelativeSource Self}, Path=(materialDesign:HintAssist.Hint)}"/>
+    </Style>
+    <Style TargetType="CheckBox" BasedOn="{StaticResource MaterialDesignCheckBox}">
+     <Setter Property="Margin" Value="6"/><Setter Property="MinHeight" Value="28"/>
+     <Setter Property="VerticalContentAlignment" Value="Center"/>
+     <Setter Property="ContentTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="TabControl" BasedOn="{StaticResource MaterialDesignTabControl}">
+     <Setter Property="HorizontalContentAlignment" Value="Left"/>
+     <Setter Property="materialDesign:TabAssist.UseHeaderPadding" Value="False"/>
+     <Setter Property="materialDesign:TabAssist.UseNavigationPanel" Value="True"/>
+     <Setter Property="materialDesign:TabAssist.NavigationPanelPlacement" Value="Right"/>
+    </Style>
+    <Style TargetType="TabItem" BasedOn="{StaticResource MaterialDesignTabItem}">
+     <Setter Property="Height" Value="44"/><Setter Property="Padding" Value="12,8"/>
+     <Setter Property="HeaderTemplate"><Setter.Value><DataTemplate>
+      <StackPanel Orientation="Horizontal"><materialDesign:PackIcon Kind="{Binding Tag, RelativeSource={RelativeSource AncestorType=TabItem}}" Margin="0,0,8,0"/><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel>
+     </DataTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="DataGrid" BasedOn="{StaticResource MaterialDesignDataGrid}">
+     <Setter Property="AutoGenerateColumns" Value="False"/><Setter Property="IsReadOnly" Value="True"/>
+     <Setter Property="CanUserAddRows" Value="False"/><Setter Property="SelectionMode" Value="Single"/>
+     <Setter Property="SelectionUnit" Value="FullRow"/><Setter Property="EnableRowVirtualization" Value="True"/>
+     <Setter Property="CanUserSortColumns" Value="False"/>
+     <Setter Property="RowHeaderWidth" Value="0"/><Setter Property="MinRowHeight" Value="40"/>
+     <Setter Property="ColumnHeaderHeight" Value="42"/><Setter Property="GridLinesVisibility" Value="Horizontal"/>
+     <Setter Property="HorizontalGridLinesBrush" Value="#EDF0F5"/><Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+     <Setter Property="BorderThickness" Value="1"/><Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+     <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/>
+     <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+    </Style>
+  </ResourceDictionary>
+ </Application.Resources>
+</Application>

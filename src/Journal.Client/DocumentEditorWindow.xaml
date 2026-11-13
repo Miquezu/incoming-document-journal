@@ -1,0 +1,98 @@
+<Window x:Class="Journal.Client.DocumentEditorWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
+ Title="Карточка документа" Style="{StaticResource AppWindow}" Width="1040" Height="760" MinWidth="620" MinHeight="440" WindowStartupLocation="CenterOwner" Closing="OnClosing">
+ <Window.CommandBindings><CommandBinding Command="ApplicationCommands.Save" Executed="OnSave" CanExecute="OnCanSave"/></Window.CommandBindings>
+ <DockPanel Margin="12">
+  <StackPanel DockPanel.Dock="Top" Margin="4,0,4,0">
+   <DockPanel><md:PackIcon Kind="FileDocumentEditOutline" Width="28" Height="28" Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Margin="0,0,12,0"/><TextBlock Text="{Binding RegistrationIdentity}" Style="{StaticResource SectionTitle}"/></DockPanel>
+   <TextBlock Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/><ProgressBar Height="3" IsIndeterminate="{Binding IsBusy}" Margin="0,8"/>
+  </StackPanel>
+  <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,4,0,0" Margin="0,8,0,0">
+    <WrapPanel HorizontalAlignment="Right">
+     <Button Content="Закрыть" Tag="Close" Click="OnClose" IsCancel="True"/>
+      <Button x:Name="SaveDocumentAction" Content="Сохранить карточку" Tag="ContentSaveOutline" Command="ApplicationCommands.Save" Style="{StaticResource PrimaryButton}" ToolTip="Сохранить карточку · Ctrl+S"/>
+    </WrapPanel>
+  </Border>
+  <TabControl x:Name="DocumentTabs" Background="{StaticResource SurfaceBrush}">
+   <TabItem Header="Реквизиты" Tag="TextBoxOutline">
+    <ScrollViewer x:Name="RequisitesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,8,4,0"><StackPanel>
+     <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
+     <WrapPanel x:Name="DocumentDates">
+      <StackPanel Width="184" Margin="4">
+       <Label x:Name="RegistrationDateLabel" Content="Дата регистрации *" Target="{Binding ElementName=RegistrationDatePicker}" Padding="0" Margin="0,0,0,6"/>
+       <DatePicker x:Name="RegistrationDatePicker" SelectedDate="{Binding RegistrationDate}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Дата регистрации *"/>
+      </StackPanel>
+      <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" VerticalAlignment="Bottom"/>
+     </WrapPanel>
+     <TextBlock Text="Номер присваивается автоматически. Остальные реквизиты необязательны." Style="{StaticResource HelpText}"/>
+     <Expander Header="Когда можно исправить дату и номер" Margin="4,0,4,8">
+      <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
+     </Expander>
+     <TextBlock Text="Реквизиты отправителя" Style="{StaticResource GroupTitle}"/>
+     <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Отправитель" MaxLength="500"/>
+     <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Название" MaxLength="500"/>
+     <WrapPanel>
+      <StackPanel Width="184" Margin="4">
+       <Label Content="Дата входящего" Target="{Binding ElementName=IncomingDatePicker}" Padding="0" Margin="0,0,0,6"/>
+       <DatePicker x:Name="IncomingDatePicker" SelectedDate="{Binding IncomingDate}" IsEnabled="{Binding CanEdit}" Margin="0" AutomationProperties.Name="Дата входящего"/>
+      </StackPanel>
+      <StackPanel Width="270" Margin="4">
+       <Label Content="№ входящего отправителя" Target="{Binding ElementName=IncomingNumberBox}" Padding="0" Margin="0,0,0,6"/>
+       <TextBox x:Name="IncomingNumberBox" Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" MaxLength="100" Margin="0" AutomationProperties.Name="№ входящего отправителя"/>
+      </StackPanel>
+     </WrapPanel>
+     <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left"/>
+     <TextBlock Text="Первая страница, локально. Проверка и выбор значений — перед применением." Style="{StaticResource HelpText}"/>
+     <TextBlock Text="Содержание" Style="{StaticResource GroupTitle}"/>
+     <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Содержание (необязательно)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="100000"/>
+    </StackPanel></ScrollViewer>
+   </TabItem>
+   <TabItem x:Name="AssignmentsTab" Header="Передача" Tag="AccountMultipleOutline">
+    <ScrollViewer x:Name="AssignmentsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><StackPanel>
+     <TextBlock Text="Сотрудники и даты передачи" Style="{StaticResource GroupTitle}"/>
+     <TextBlock Text="Назначения необязательны. Отметьте сотрудников; дату передачи можно очистить." Style="{StaticResource HelpText}"/>
+     <ItemsControl x:Name="Assignments" ItemsSource="{Binding Employees}" IsEnabled="{Binding CanEdit}"><ItemsControl.ItemTemplate><DataTemplate>
+      <DockPanel Margin="0,0,0,4"><DatePicker DockPanel.Dock="Right" SelectedDate="{Binding TransferDate}" IsEnabled="{Binding IsSelected}" md:HintAssist.Hint="Дата передачи"/>
+       <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected}" VerticalAlignment="Center"/>
+      </DockPanel>
+     </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+    </StackPanel></ScrollViewer>
+   </TabItem>
+   <TabItem x:Name="FilesTab" Header="Файлы" Tag="Paperclip">
+    <ScrollViewer x:Name="FilesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,12,4,0">
+      <Grid Height="{Binding ViewportHeight, ElementName=FilesScroll}" MinHeight="420">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="*" MinHeight="142"/></Grid.RowDefinitions>
+      <WrapPanel x:Name="FileActions" AutomationProperties.Name="Действия с файлами">
+       <Button Content="Добавить файлы…" Tag="PaperclipPlus" Click="OnAddFiles" IsEnabled="{Binding CanAddFiles}" Style="{StaticResource PrimaryButton}"/>
+      <Button Content="Открыть" Tag="OpenInNew" Click="OnOpenFile" IsEnabled="{Binding CanReadAttachment}"/>
+      <Button Content="Скачать…" Tag="DownloadOutline" Click="OnDownloadFile" IsEnabled="{Binding CanReadAttachment}"/>
+      <Button x:Name="MoreFileActions" Content="Ещё" Tag="ChevronDown" Style="{StaticResource MoreButton}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="Дополнительные действия с файлами">
+       <Button.ContextMenu><ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+        <MenuItem Header="Удалить локальное вложение…" Click="OnDeleteFile" IsEnabled="{Binding CanDeleteAttachment}" Foreground="{StaticResource DangerBrush}"/>
+       </ContextMenu></Button.ContextMenu>
+      </Button>
+      </WrapPanel>
+      <ScrollViewer x:Name="FileDetailsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="4,0,4,8">
+       <TextBlock Text="{Binding AttachmentHelp}" Style="{StaticResource HelpText}"/>
+       <Expander x:Name="SharedCopyDetails" Header="{Binding CopyStatus}" IsExpanded="{Binding CopyNeedsAttention, Mode=OneWay}">
+        <Expander.HeaderTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" FontWeight="SemiBold"/></DataTemplate></Expander.HeaderTemplate>
+        <StackPanel>
+         <TextBlock x:Name="SharedCopyStatus" Text="{Binding CopySummary}" TextWrapping="Wrap" Margin="4,8"/>
+         <WrapPanel>
+          <Button x:Name="SharedCopyAction" Content="{Binding CopyAction}" Tag="FolderSyncOutline" Click="OnSharedCopy" IsEnabled="{Binding CanCopy}"/>
+          <Button x:Name="MoveFolderAction" Content="{Binding MoveAction}" Tag="FolderMoveOutline" Click="OnMoveSharedFolder" IsEnabled="{Binding CanMoveFolder}"/>
+         </WrapPanel>
+         <TextBlock Text="Перенос папки — только локальная NTFS, не SMB. Оба пути и последствия показываются до подтверждения. Копирование выполняется отдельно." Style="{StaticResource HelpText}"/>
+        </StackPanel>
+       </Expander>
+      </StackPanel></ScrollViewer>
+      <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" MinHeight="142" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}" AutomationProperties.Name="Вложения документа"><DataGrid.Columns>
+       <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="240"/><DataGridTextColumn Header="Байт" Binding="{Binding Size, StringFormat=N0}" Width="130" MinWidth="130"/><DataGridTextColumn Header="Добавлен" Binding="{Binding AddedAt, StringFormat=dd.MM.yyyy HH:mm zzz}" Width="200" MinWidth="200"/>
+       <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="220" MinWidth="160"/><DataGridTextColumn Header="Имя общей копии" Binding="{Binding CopyName}" Width="220" MinWidth="160"/><DataGridTextColumn Header="Ошибка копирования" Binding="{Binding CopyError}" Width="300" MinWidth="160"/>
+     </DataGrid.Columns></DataGrid>
+     </Grid>
+    </ScrollViewer>
+   </TabItem>
+  </TabControl>
+ </DockPanel>
+</Window>

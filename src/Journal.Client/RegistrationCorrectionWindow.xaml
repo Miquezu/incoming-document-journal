@@ -1,0 +1,26 @@
+<Window x:Class="Journal.Client.RegistrationCorrectionWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Исправить регистрацию" Style="{StaticResource AppWindow}"
+ Width="680" Height="650" MinWidth="400" MinHeight="360" WindowStartupLocation="CenterOwner" Closing="OnClosing">
+ <DockPanel Margin="16">
+  <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,12,0,0">
+   <Button Content="Отмена" Tag="Close" IsCancel="True"/>
+   <Button x:Name="Save" Content="Исправить с записью в историю" Tag="Check" Click="OnSave" Style="{StaticResource PrimaryButton}"/>
+  </WrapPanel>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Fields">
+   <TextBlock x:Name="Original" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
+   <TextBlock x:Name="Deadline" Style="{StaticResource HelpText}"/>
+   <TextBlock Text="Новые регистрационные реквизиты" Style="{StaticResource GroupTitle}"/>
+   <WrapPanel>
+    <StackPanel Width="184"><Label Content="Дата регистрации *" Target="{Binding ElementName=RegistrationDate}"/><DatePicker x:Name="RegistrationDate" AutomationProperties.Name="Новая дата регистрации"/></StackPanel>
+    <StackPanel Width="130"><Label Content="Год *" Target="{Binding ElementName=Year}"/><TextBox x:Name="Year" MaxLength="4" AutomationProperties.Name="Новый год регистрации"/></StackPanel>
+    <StackPanel Width="220"><Label Content="Номер *" Target="{Binding ElementName=Number}"/><TextBox x:Name="Number" MaxLength="19" AutomationProperties.Name="Новый регистрационный номер"/></StackPanel>
+   </WrapPanel>
+   <TextBlock Text="Год должен совпадать с датой. Прежние номера нельзя использовать повторно, даже для этой карточки; счётчик не уменьшается." Style="{StaticResource HelpText}"/>
+   <Label Content="Причина исправления *" Target="{Binding ElementName=Reason}"/>
+   <TextBox x:Name="Reason" MaxLength="2000" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="72" MaxHeight="140" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Обязательная причина исправления"/>
+   <TextBlock Text="Другие поля и локальные вложения не изменяются." Style="{StaticResource HelpText}"/>
+   <Border Style="{StaticResource Warning}"><TextBlock x:Name="FolderNotice" TextWrapping="Wrap" Foreground="#763D00"/></Border>
+   <CheckBox x:Name="KeepFolder" Margin="4,12"><TextBlock Text="При смене года/номера оставить прежнюю папку и остановить дальнейшее копирование" TextWrapping="Wrap"/></CheckBox>
+  </StackPanel></ScrollViewer>
+ </DockPanel>
+</Window>

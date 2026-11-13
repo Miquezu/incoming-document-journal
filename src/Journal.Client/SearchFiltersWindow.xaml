@@ -1,0 +1,46 @@
+<Window x:Class="Journal.Client.SearchFiltersWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
+ Title="Фильтры и сортировка" Style="{StaticResource AppWindow}" Width="760" Height="740" MinWidth="400" MinHeight="340" WindowStartupLocation="CenterOwner" Closing="OnClosing">
+ <DockPanel Margin="16">
+   <Grid DockPanel.Dock="Bottom" Margin="0,8,0,0">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <ScrollViewer x:Name="AppliedFiltersScroll" MaxHeight="76" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" AutomationProperties.Name="Условия, применённые к таблице">
+     <TextBlock x:Name="AppliedFilters" Text="{Binding AppliedFilterSummary}" ToolTip="{Binding AppliedFilterSummary}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="4"/>
+    </ScrollViewer>
+    <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="{Binding IsIdle}">
+     <Button Content="Закрыть" Tag="Close" IsCancel="True"/>
+     <Button x:Name="ResetFilters" Content="Сбросить" Tag="FilterRemoveOutline" Click="OnReset"/>
+     <Button x:Name="ApplyFilters" Content="Найти" Tag="Magnify" Click="OnApply" Style="{StaticResource PrimaryButton}" IsDefault="True"/>
+    </WrapPanel>
+   </Grid>
+  <ScrollViewer x:Name="FiltersScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel IsEnabled="{Binding IsIdle}">
+   <TextBlock Text="Уточнить поиск" Style="{StaticResource SectionTitle}" Margin="4,0,4,4"/>
+   <TextBlock Text="«Найти» применяет условия. «Сбросить» сразу показывает текущие документы. Закрытие оставляет изменения неприменёнными." Style="{StaticResource HelpText}"/>
+   <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Поиск по документам"/>
+   <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}"/>
+   <WrapPanel>
+    <ComboBox ItemsSource="{Binding Archives}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding Archive}" md:HintAssist.Hint="Состояние" Width="200"/>
+    <TextBox Text="{Binding Year, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Год" Width="120"/>
+    <TextBox Text="{Binding Number, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ регистрации" Width="180"/>
+    <DatePicker SelectedDate="{Binding DateFrom}" md:HintAssist.Hint="Регистрация с"/><DatePicker SelectedDate="{Binding DateTo}" md:HintAssist.Hint="Регистрация по"/>
+   </WrapPanel>
+   <TextBlock Text="Реквизиты отправителя" Style="{StaticResource GroupTitle}"/>
+   <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Отправитель"/>
+   <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Название"/>
+   <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Содержание"/>
+   <WrapPanel>
+    <TextBox Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ входящего" Width="180"/>
+    <DatePicker SelectedDate="{Binding IncomingFrom}" md:HintAssist.Hint="Входящий с"/><DatePicker SelectedDate="{Binding IncomingTo}" md:HintAssist.Hint="Входящий по"/>
+   </WrapPanel>
+   <TextBlock Text="Передача" Style="{StaticResource GroupTitle}"/>
+   <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" md:HintAssist.Hint="Сотрудник"/>
+   <WrapPanel><DatePicker SelectedDate="{Binding TransferFrom}" md:HintAssist.Hint="Передача с"/><DatePicker SelectedDate="{Binding TransferTo}" md:HintAssist.Hint="Передача по"/></WrapPanel>
+   <TextBlock Text="Вид таблицы" Style="{StaticResource GroupTitle}"/>
+   <ComboBox ItemsSource="{Binding Sorts}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding Sort}" md:HintAssist.Hint="Сортировать по"/>
+   <WrapPanel>
+    <CheckBox Content="По убыванию" IsChecked="{Binding Descending}" VerticalAlignment="Center"/>
+    <ComboBox x:Name="PageSizeChoice" ItemsSource="{Binding PageSizes}" SelectedItem="{Binding PageSize}" md:HintAssist.Hint="Строк на странице" Width="190"/>
+   </WrapPanel>
+  </StackPanel></ScrollViewer>
+ </DockPanel>
+</Window>

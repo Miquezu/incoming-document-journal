@@ -1,0 +1,275 @@
+using System.Text;
+using Journal.Contracts;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace Journal.Data;
+
+public sealed class DocumentStore(Db source)
+{
+    public async Task<Page<DocumentRow>> Search(DocumentFilter filter, bool all = false)
+    {
+        await using var db = source.CreateDbContext();
+        var q = DocumentQuery.Build(db.Documents.AsNoTracking(), filter);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var count = await q.LongCountAsync();
+        if (all && count > 10000) throw new ApiError(422, "Для экспорта/печати выберите не более 10000 документов. Уточните фильтр.");
+        long chars = 0;
+        var documents = new List<Document>();
+        var offset = ((long)filter.Page - 1) * filter.PageSize;
+        // EF Skip takes int; a page beyond that range is empty, not an overflowing offset.
+        if (!all && offset > int.MaxValue) return new Page<DocumentRow>([], count, filter.Page, filter.PageSize);
+        await foreach (var document in q.Skip(all ? 0 : (int)offset).Take(all ? 10000 : filter.PageSize).AsAsyncEnumerable())
+        {
+            chars += document.Content.Length + document.Title.Length + document.Sender.Length;
+            if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
+            documents.Add(document);
+        }
+        var ids = documents.Select(d => d.Id).ToArray();
+        var employees = new Dictionary<Guid, StringBuilder>();
+        await foreach (var assignment in db.DocumentEmployees.AsNoTracking().Where(a => ids.Contains(a.DocumentId))
+            .OrderBy(a => a.Employee.FullName).ThenBy(a => a.EmployeeId)
+            .Select(a => new { a.DocumentId, a.Employee.FullName, a.TransferDate }).AsAsyncEnumerable())
+        {
+            if (!employees.TryGetValue(assignment.DocumentId, out var text)) employees[assignment.DocumentId] = text = new StringBuilder();
+            var entry = assignment.FullName + (assignment.TransferDate.HasValue ? " — " + assignment.TransferDate.Value.ToString("dd.MM.yyyy") : "");
+            chars += entry.Length + (text.Length > 0 ? 2 : 0);
+            if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
+            if (text.Length > 0) text.Append("; ");
+            text.Append(entry);
+        }
+        var rows = documents.Select(d => new DocumentRow(d.Id, d.RegistrationNumber, d.RegistrationYear, d.RegistrationDate,
+            d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)).ToList();
+        await tx.CommitAsync();
+        return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
+    }
+
+    internal static async Task<DocumentDetail> Read(JournalDbContext db, Guid id)
+    {
+        var d = await db.Documents.AsNoTracking().Include(d => d.Assignments)
+            .Include(d => d.Attachments).Include(d => d.CopyFolder).AsSplitQuery().SingleOrDefaultAsync(d => d.Id == id)
+            ?? throw new ApiError(404, "Документ не найден.");
+        return new DocumentDetail
+        {
+            Id = d.Id, Number = d.RegistrationNumber, Year = d.RegistrationYear, RegistrationDate = d.RegistrationDate,
+            IncomingDate = d.IncomingDate, IncomingNumber = d.IncomingNumber, Sender = d.Sender, Title = d.Title, Content = d.Content,
+            IsArchived = d.IsArchived, Version = d.Version, CreatedAt = d.CreatedAt,
+            Employees = d.Assignments.OrderBy(a => a.EmployeeId).Select(a => new Assignment(a.EmployeeId, a.TransferDate)).ToList(),
+            Attachments = d.Attachments.OrderBy(a => a.AddedAt).ThenBy(a => a.Id).Select(a => new AttachmentInfo(a.Id, a.FileName, a.Size, a.AddedAt)
+            {
+                CopyName = a.CopyName, CopyError = a.CopyError,
+                CopyStatus = a.CopyError is not null ? "Ошибка — повторите копирование" : a.CopiedAt.HasValue ? "Скопировано" : d.CopyFolder is not null ? "Ожидает копирования" : "Только локально"
+            }).ToList(),
+            SharedCopy = d.CopyFolder is { } folder ? new SharedCopyInfo(folder.Path, folder.FolderReady,
+                d.Attachments.Count(a => a.CopiedAt.HasValue && a.CopyError is null), d.Attachments.Count,
+                folder.LastError, folder.LastAttemptAt)
+                {
+                    RegistrationMismatch = folder.Year != d.RegistrationYear || folder.Number != d.RegistrationNumber,
+                    MoveTargetFolder = folder.PathFor(folder.MoveYear ?? d.RegistrationYear, folder.MoveNumber ?? d.RegistrationNumber),
+                    MovePending = folder.MoveYear.HasValue, MoveAttemptAt = folder.MoveAttemptAt,
+                    MoveError = folder.MoveError
+                } : null
+        };
+    }
+
+    public async Task<DocumentDetail> Get(Guid id)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var result = await Read(db, id);
+        await tx.CommitAsync();
+        return result;
+    }
+
+    internal static void CheckVersion(DocumentDetail document, int version, bool allowArchived = false)
+    {
+        if (document.Version != version) throw new ApiError(409, "Документ уже изменён другим пользователем. Откройте его заново.");
+        if (document.IsArchived && !allowArchived) throw new ApiError(409, "Сначала восстановите документ из архива.");
+    }
+
+    private static async Task Links(JournalDbContext db, Guid id, DocumentWrite value, DocumentDetail? old)
+    {
+        var employeeIds = value.Employees.Select(e => e.EmployeeId).ToArray();
+        var existing = old?.Employees.Select(e => e.EmployeeId).ToArray() ?? [];
+        var validEmployees = await db.Employees.CountAsync(e => employeeIds.Contains(e.Id) && (e.IsActive || existing.Contains(e.Id)));
+        if (validEmployees != employeeIds.Length) throw new ApiError(400, "Некоторые сотрудники не существуют или отключены.");
+        await db.DocumentEmployees.Where(a => a.DocumentId == id).ExecuteDeleteAsync();
+        db.DocumentEmployees.AddRange(value.Employees.Select(a => new DocumentEmployee { DocumentId = id, EmployeeId = a.EmployeeId, TransferDate = a.TransferDate }));
+    }
+
+    public async Task<DocumentDetail> Save(Guid? id, DocumentWrite value, AuditActor actor)
+    {
+        if (Rules.Validate(value) is { } error) throw new ApiError(400, error);
+        await using var db = source.CreateDbContext();
+        // SQLite starts BEGIN IMMEDIATE: serialize writers before reading counters/versions, not after.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        DocumentDetail? before = null;
+        var docId = id ?? Guid.NewGuid();
+        if (id.HasValue)
+        {
+            before = await Read(db, docId);
+            CheckVersion(before, value.Version);
+            if (Rules.Validate(value, before.Year) is { } yearError) throw new ApiError(400, yearError);
+            if (value.RegistrationDate != before.RegistrationDate)
+                throw new ApiError(400, "Для изменения даты регистрации используйте отдельное действие «Исправить регистрацию» с указанием причины.");
+        }
+        Document document;
+        if (id is null)
+        {
+            var counter = await db.AnnualCounters.FindAsync(value.RegistrationDate.Year);
+            var lastNumber = counter?.LastNumber ?? 0;
+            if (lastNumber == long.MaxValue) throw new ApiError(409, "Номера за этот год исчерпаны.");
+            // SQLite triggers reserve the identity and raise the counter in the same transaction.
+            document = new Document { Id = docId, RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = lastNumber + 1 };
+            db.Documents.Add(document);
+        }
+        else
+        {
+            document = await db.Documents.SingleAsync(d => d.Id == docId);
+            document.Version++;
+            document.UpdatedAt = DateTimeOffset.UtcNow;
+        }
+        document.RegistrationDate = value.RegistrationDate;
+        document.IncomingDate = value.IncomingDate;
+        document.IncomingNumber = value.IncomingNumber?.Trim() ?? "";
+        document.Sender = value.Sender?.Trim() ?? "";
+        document.Title = value.Title?.Trim() ?? "";
+        document.Content = value.Content ?? "";
+        await Links(db, docId, value, before);
+        await db.SaveChangesAsync();
+        var after = await Read(db, docId);
+        db.AddAudit(actor, id is null ? "Создание документа" : "Изменение документа", new { Before = before, After = after }, after);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+        return after;
+    }
+
+    public Task<DocumentDetail> CorrectRegistration(Guid id, RegistrationCorrection value, AuditActor actor)
+    {
+        if (Rules.Validate(value) is { } error) throw new ApiError(400, error);
+        return SharedFolderOperation.Run(source, id, () => CorrectRegistrationLocked(id, value, actor));
+    }
+
+    private async Task<DocumentDetail> CorrectRegistrationLocked(Guid id, RegistrationCorrection value, AuditActor actor)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var before = await Read(db, id);
+        CheckVersion(before, value.Version);
+        if (before.SharedCopy?.MovePending == true)
+            throw new ApiError(409, "Сначала завершите подтверждённый перенос общей папки на вкладке «Файлы». Новое исправление регистрации пока запрещено.");
+        var now = DateTimeOffset.UtcNow;
+        if (!Rules.CanCorrectRegistration(before.CreatedAt, now))
+            throw new ApiError(409, "Срок исправления истёк: доступны семь календарных дат по местному времени, день создания — первый. Изменение даты регистрации срок не продлевает.");
+        var identityChanged = before.Year != value.Year || before.Number != value.Number;
+        if (!identityChanged && before.RegistrationDate == value.RegistrationDate)
+            throw new ApiError(400, "Регистрационные реквизиты не изменены.");
+        if (identityChanged && before.SharedCopy is not null && !value.KeepExistingFolder)
+            throw new ApiError(409, "Карточка привязана к общей папке. Подтвердите сохранение прежней папки с остановкой копирования. Перенос затем подтверждается отдельно на вкладке «Файлы».");
+        if (identityChanged && (await db.AnnualCounters.AnyAsync(c => c.Year == value.Year && c.ReservedThrough >= value.Number) ||
+            await db.RegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)))
+            throw new ApiError(409, "Этот номер за указанный год уже использован или зарезервирован. Повторная выдача запрещена, даже после исправления или удаления карточки.");
+        var document = await db.Documents.SingleAsync(d => d.Id == id);
+        document.RegistrationDate = value.RegistrationDate;
+        document.RegistrationYear = value.Year;
+        document.RegistrationNumber = value.Number;
+        document.Version++;
+        document.UpdatedAt = now;
+        var connection = (SqliteConnection)db.Database.GetDbConnection();
+        connection.CreateFunction("registration_correction_allowed", () => true);
+        try { await db.SaveChangesAsync(); }
+        finally { connection.CreateFunction("registration_correction_allowed", () => false); }
+        var after = await Read(db, id);
+        db.AddAudit(actor, "Исправление регистрации", new { Before = before, After = after, Reason = value.Reason.Trim(), value.KeepExistingFolder }, after);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+        return after;
+    }
+
+    public async Task Archive(Guid id, int version, bool archive, AuditActor actor)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var before = await Read(db, id);
+        CheckVersion(before, version, true);
+        if (before.IsArchived == archive) throw new ApiError(409, "Состояние документа уже изменено.");
+        var document = await db.Documents.SingleAsync(d => d.Id == id);
+        document.IsArchived = archive;
+        document.Version++;
+        document.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        var after = await Read(db, id);
+        db.AddAudit(actor, archive ? "Архивация" : "Восстановление", new { Before = before, After = after }, after);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    public async Task Delete(Guid id, int version, AuditActor actor)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var before = await Read(db, id);
+        CheckVersion(before, version, true);
+        if (!before.IsArchived) throw new ApiError(409, "Для окончательного удаления сначала отправьте документ в архив.");
+        if (before.SharedCopy?.MovePending == true)
+            throw new ApiError(409, "Сначала завершите перенос общей папки на вкладке «Файлы»: удаление карточки потеряло бы план восстановления.");
+        db.AddAudit(actor, "Окончательное удаление", new { Before = before }, before);
+        var keys = await db.Attachments.Where(a => a.DocumentId == id).Select(a => a.StorageKey).ToListAsync();
+        db.FileDeletions.AddRange(keys.Select(key => new FileDeletion { StorageKey = key }));
+        await db.Documents.Where(d => d.Id == id).ExecuteDeleteAsync();
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    public async Task<List<EmployeeInfo>> Employees()
+    {
+        await using var db = source.CreateDbContext();
+        return await db.Employees.AsNoTracking().OrderBy(e => e.FullName).ThenBy(e => e.Id).Select(e => new EmployeeInfo(e.Id, e.FullName, e.IsActive)).ToListAsync();
+    }
+
+    public async Task SaveEmployee(Guid id, EmployeeWrite value, bool creating, AuditActor actor)
+    {
+        if (string.IsNullOrWhiteSpace(value.FullName) || value.FullName.Length > 200 || value.FullName.Any(char.IsControl)) throw new ApiError(400, "Укажите ФИО сотрудника (до 200 символов, без управляющих символов).");
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var employee = creating ? new Employee { Id = id } : await db.Employees.FindAsync(id) ?? throw new ApiError(404, "Сотрудник не найден.");
+        var before = creating ? null : employee.Info();
+        if (creating) db.Employees.Add(employee);
+        employee.FullName = value.FullName.Trim();
+        employee.IsActive = value.IsActive;
+        db.AddAudit(actor, creating ? "Создание сотрудника" : "Изменение сотрудника", new { Before = before, After = employee.Info() });
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    public async Task<Page<AuditRow>> History(AuditFilter f)
+    {
+        if (f.Page < 1 || f.PageSize is < 1 or > 200 || f.From > f.To || f.Text?.Length > 500 || f.Text?.Contains('\0') == true)
+            throw new ApiError(400, "Некорректный фильтр истории.");
+        await using var db = source.CreateDbContext();
+        var q = db.Audit.AsNoTracking().AsQueryable();
+        if (f.DocumentId.HasValue) q = q.Where(a => a.DocumentId == f.DocumentId);
+        if (f.From.HasValue)
+        {
+            var from = new DateTimeOffset(f.From.Value.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+            q = q.Where(a => a.At >= from);
+        }
+        if (f.To.HasValue)
+        {
+            var to = new DateTimeOffset(f.To.Value.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc));
+            q = q.Where(a => a.At <= to);
+        }
+        if (!string.IsNullOrWhiteSpace(f.Text))
+        {
+            var text = f.Text.Trim().ToLowerInvariant();
+            q = q.Where(a => (a.Actor + " " + a.Action + " " + a.RegistrationYear + " " + a.RegistrationNumber + " " + a.DocumentId + " " + a.Data).ToLower().Contains(text));
+        }
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var total = await q.LongCountAsync();
+        var offset = ((long)f.Page - 1) * f.PageSize;
+        var rows = offset > int.MaxValue ? [] : await q.OrderByDescending(a => a.Id).Skip((int)offset).Take(f.PageSize)
+            .Select(a => new AuditRow(a.Id, a.DocumentId, a.RegistrationYear, a.RegistrationNumber, a.At, a.Actor, a.Action, a.Data)).ToListAsync();
+        await tx.CommitAsync();
+        return new Page<AuditRow>(rows, total, f.Page, f.PageSize);
+    }
+}

@@ -1,0 +1,460 @@
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Journal.Client;
+using Journal.Contracts;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Writer;
+
+namespace Journal.Client.Tests;
+
+public class PdfImportTests
+{
+    [Fact]
+    public void Cancelled_pdf_import_keeps_existing_files_and_confirmed_import_adds_once()
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        var existing = TypedPdf();
+        var selected = TypedPdf();
+        editor.StageFile(existing);
+        editor.ApplyPdfImport(selected, null);
+        Assert.Single(editor.Attachments);
+        Assert.Equal("", editor.Sender);
+        editor.ApplyPdfImport(selected, new("Отправитель", "Тема"));
+        editor.ApplyPdfImport(selected, new("Отправитель", "Тема"));
+        Assert.Equal(2, editor.Attachments.Count);
+        Assert.Equal("Отправитель", editor.Sender);
+        Assert.Equal("Тема", editor.Title);
+        editor.ApplyPdfImport(existing, null);
+        Assert.Equal(2, editor.Attachments.Count);
+    }
+
+    [Fact]
+    public async Task New_card_stages_multiple_files_without_duplicates_and_saves_them()
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        var first = TypedPdf();
+        var second = TypedPdf();
+        Assert.True(editor.CanAddFiles);
+        editor.StageFile(first);
+        editor.StageFile(first);
+        editor.StageFile(second);
+        Assert.Equal(2, editor.Attachments.Count);
+        await editor.SaveCommand.ExecuteAsync(null);
+        Assert.NotNull(editor.Current);
+        Assert.False(editor.IsDirty);
+        Assert.Equal(2, (await data.Journal.GetDocument(editor.Current.Id)).Attachments.Count);
+        Assert.Equal(2, editor.Attachments.Count);
+    }
+
+    private static PdfTextLine Line(string text, double top, double left = .1, double confidence = 1) => new(text, left, top, .02, confidence, .3);
+
+    [Theory]
+    [InlineData(600, 800)] [InlineData(300, 400)] [InlineData(1800, 2400)]
+    public void Selection_normalizes_reverse_drag_at_any_display_scale_and_clips_to_the_page(double width, double height)
+    {
+        var size = new Size(width, height);
+        var area = PdfTextSelection.Normalize(new(width * .8, height * .6), new(width * .1, height * .2), size);
+        Assert.Equal(.1, area.Left, 8); Assert.Equal(.2, area.Top, 8);
+        Assert.Equal(.7, area.Width, 8); Assert.Equal(.4, area.Height, 8);
+        Assert.Equal(new Rect(0, 0, .5, .5), PdfTextSelection.Normalize(new(-20, -20), new(width / 2, height / 2), size));
+        Assert.True(PdfTextSelection.Normalize(new(-30, -30), new(-10, -10), size).IsEmpty);
+        Assert.True(PdfTextSelection.Normalize(new(width + 10, height + 10), new(width + 30, height + 30), size).IsEmpty);
+        Assert.True(PdfTextSelection.Normalize(new(10, 10), new(10, 10), size).IsEmpty);
+        Assert.True(PdfTextSelection.Normalize(new(double.NaN, 10), new(20, 20), size).IsEmpty);
+        Assert.True(PdfTextSelection.Normalize(new(10, 10), new(20, 20), new Size()).IsEmpty);
+    }
+
+    [Fact]
+    public void Selection_reads_whole_lines_top_to_bottom_without_pulling_in_a_touched_column_or_word()
+    {
+        PdfTextLine[] lines = [new("Третья", .1, .20, .02, Width: .3), new("Первая", .1, .10, .02, Width: .25),
+            new("Чужая колонка", .65, .10, .02, Width: .25), new("Вторая", .12, .15, .02, Width: .35)];
+        Assert.Equal("Первая Вторая Третья", PdfTextSelection.Read(lines, new(.08, .08, .64, .16)));
+        Assert.Empty(PdfTextSelection.Read(lines, new(.15, .09, .06, .04)));
+        Assert.Empty(PdfTextSelection.Read(lines, new(1.1, .1, .2, .2)));
+        Assert.Empty(PdfTextSelection.Read(lines, Rect.Empty));
+        Assert.Empty(PdfTextSelection.Read(lines, new(0, 0, 1, .3)));
+    }
+
+    [Fact]
+    public void Selection_refuses_overlapping_lines_columns_and_unknown_or_invalid_geometry()
+    {
+        Assert.Empty(PdfTextSelection.Read([new("Левая", .1, .1, .03, Width: .4), new("Правая", .4, .11, .03, Width: .4)], new(0, 0, 1, 1)));
+        Assert.Empty(PdfTextSelection.Read([new("Верхняя", .1, .1, .03, Width: .4), new("Нижняя", .1, .11, .03, Width: .4)], new(0, 0, 1, 1)));
+        var oldCall = new PdfTextLine("Без ширины", .1, .1, .02, .75);
+        Assert.Equal(.75, oldCall.Confidence); Assert.Equal(0, oldCall.Width);
+        Assert.Empty(PdfTextSelection.Read([oldCall, new("NaN", double.NaN, .1, .02, Width: .3),
+            new("Вне страницы", -.1, .1, .02, Width: .3), new("Неверная ширина", .1, .1, .02, Width: -1)], new(0, 0, 1, 1)));
+    }
+
+    [Fact]
+    public void Paired_bilingual_header_prefers_specific_right_name_and_joins_subject_lines()
+    {
+        var result = PdfSuggestionParser.Suggest([
+            Line("МИНИСТЕРСТВО ЛЕСНОГО ХОЗЯЙСТВА", .04),
+            Line("«ПРИМЕР ЛЯСГАС»", .12, .22), Line("<ПРИМЕР ЛЕСХОЗ>", .121, .67),
+            Line("Руководителю", .28, .57), Line("О предоставлении информации о", .32, .14),
+            Line("ценах на товары (работы, услуги)", .339, .14), Line("В соответствии с требованиями", .38, .18)], false);
+        Assert.Equal("<ПРИМЕР ЛЕСХОЗ>", result.Sender);
+        Assert.Equal("О предоставлении информации о ценах на товары (работы, услуги)", result.Title);
+    }
+
+    [Fact]
+    public void Multiple_paired_names_are_not_guessed()
+    {
+        var result = PdfSuggestionParser.Suggest([
+            Line("«ПЕРШЫ»", .1, .2), Line("«ПЕРВЫЙ»", .1, .7),
+            Line("«ДРУГІ»", .13, .2), Line("«ВТОРОЙ»", .13, .7)], false);
+        Assert.Null(result.Sender);
+    }
+
+    [Fact]
+    public void Suggestions_use_header_and_aligned_subject_but_not_recipient_or_salutation()
+    {
+        var result = PdfSuggestionParser.Suggest([
+            Line("Директору ООО «АДРЕСАТ»", .04, .6), Line("ООО «ПРИМЕР»", .06),
+            Line("12.11.2026 № ИСХ-104/2", .25), Line("О согласовании", .35),
+            Line("проекта договора", .375), Line("Уважаемый коллега!", .4)], true);
+        Assert.Equal("ООО «ПРИМЕР»", result.Sender);
+        Assert.Equal("О согласовании проекта договора", result.Title);
+        Assert.Equal(new DateOnly(2026, 11, 12), result.IncomingDate);
+        Assert.Equal("ИСХ-104/2", result.IncomingNumber);
+    }
+
+    [Theory]
+    [InlineData("На № 104 от 12.11.2026")]
+    [InlineData("31.02.2026 № 104")]
+    [InlineData("12.11.26 № 104")]
+    [InlineData("12.11.2026 № 104 и 105")]
+    public void Ambiguous_invalid_or_reply_requisites_are_not_suggested(string text)
+    {
+        var result = PdfSuggestionParser.Suggest([Line(text, .2)], true);
+        Assert.Null(result.IncomingDate); Assert.Null(result.IncomingNumber);
+    }
+
+    [Fact]
+    public void Even_high_confidence_ocr_does_not_claim_dates_or_numbers_are_printed()
+    {
+        var lines = new[] { Line("12.11.2026 № 104", .2) };
+        Assert.Null(PdfSuggestionParser.Suggest(lines, false).IncomingDate);
+        Assert.Null(PdfSuggestionParser.Suggest(lines, false).IncomingNumber);
+        Assert.Null(PdfSuggestionParser.Suggest([.. lines, Line("11.11.2026 № 105", .25)], true).IncomingNumber);
+        var uncertain = PdfSuggestionParser.Suggest([Line("ООО «ПРИМЕР»", .1, confidence: .79), Line("О согласовании", .4, confidence: .6)], false);
+        Assert.Null(uncertain.Sender); Assert.Null(uncertain.Title);
+    }
+
+    [Theory]
+    [InlineData(.1, .2, 0, .02)] [InlineData(.1, .2, .3, 0)]
+    [InlineData(.1, .2, -.3, .02)] [InlineData(.1, .2, .3, -.02)]
+    [InlineData(-.1, .2, .3, .02)] [InlineData(.1, -.02, .3, .02)]
+    [InlineData(1.1, .2, .3, .02)] [InlineData(.9, .2, .3, .02)]
+    [InlineData(.1, .44, .3, .57)]
+    [InlineData(double.NaN, .2, .3, .02)] [InlineData(.1, double.NaN, .3, .02)]
+    [InlineData(.1, .2, double.NaN, .02)] [InlineData(.1, .2, .3, double.NaN)]
+    [InlineData(double.NegativeInfinity, .2, .3, .02)] [InlineData(.1, double.NegativeInfinity, .3, .02)]
+    [InlineData(.1, .2, double.PositiveInfinity, .02)] [InlineData(.1, .2, .3, double.PositiveInfinity)]
+    public void Requisites_and_selection_reject_missing_nonfinite_or_outside_bounds(double left, double top, double width, double height)
+    {
+        var line = new PdfTextLine("12.11.2026 № 104", left, top, height, Width: width);
+        Assert.False(PdfTextSelection.HasBounds(line));
+        var result = PdfSuggestionParser.Suggest([line], true);
+        Assert.Null(result.IncomingDate); Assert.Null(result.IncomingNumber);
+        Assert.Empty(PdfTextSelection.Read([line], new(0, 0, 1, 1)));
+    }
+
+    [Fact]
+    public void Visible_requisites_remain_valid_when_an_invisible_candidate_or_an_old_widthless_line_exists()
+    {
+        var visible = new PdfTextLine("12.11.2026 № 104", 0, 0, .02, Width: 1);
+        var hidden = Line("11.11.2026 № 105", -.1);
+        var widthless = new PdfTextLine("10.11.2026 № 106", .1, .2, .02);
+        var result = PdfSuggestionParser.Suggest([visible, hidden, widthless], true);
+        Assert.Equal(new DateOnly(2026, 11, 12), result.IncomingDate); Assert.Equal("104", result.IncomingNumber);
+        Assert.Null(PdfSuggestionParser.Suggest([widthless], true).IncomingNumber);
+        Assert.Null(PdfSuggestionParser.Suggest([visible], false).IncomingDate);
+        Assert.Null(PdfSuggestionParser.Suggest([visible], false).IncomingNumber);
+    }
+
+    [Theory]
+    [InlineData(50, 860)] [InlineData(50, 840)] [InlineData(620, 650)]
+    [InlineData(550, 650)] [InlineData(-20, 650)] [InlineData(50, -10)]
+    public async Task Text_pdf_does_not_suggest_requisites_from_a_line_outside_the_visible_page(double x, double y)
+    {
+        var result = await PdfImport.ReadFirstPageAsync(TypedPdf(headerOnly: true, requisiteX: x, requisiteY: y));
+        Assert.StartsWith("Текстовый слой", result.Source);
+        Assert.Contains("12.11.2026", result.Text);
+        Assert.All(result.Lines, l => Assert.False(PdfTextSelection.HasBounds(l)));
+        Assert.Null(result.Suggestions.IncomingDate); Assert.Null(result.Suggestions.IncomingNumber);
+    }
+
+    [Theory]
+    [InlineData(90)] [InlineData(180)] [InlineData(270)]
+    public async Task Unverified_text_pdf_rotation_does_not_claim_requisite_geometry_is_visible(int rotation)
+    {
+        var result = await PdfImport.ReadFirstPageAsync(TypedPdf(headerOnly: true, rotation: rotation));
+        Assert.StartsWith("Текстовый слой", result.Source); Assert.NotNull(result.PageImage);
+        Assert.Null(result.Suggestions.IncomingDate); Assert.Null(result.Suggestions.IncomingNumber);
+        Assert.False(result.CanSelectText);
+    }
+
+    [Fact]
+    public async Task Text_pdf_reads_first_page_only_and_proposes_typed_header()
+    {
+        var path = TypedPdf();
+        var original = await File.ReadAllBytesAsync(path);
+        var result = await PdfImport.ReadFirstPageAsync(path);
+        Assert.StartsWith("Текстовый слой", result.Source);
+        Assert.Contains("ООО «ПРИМЕР»", result.Text);
+        Assert.DoesNotContain("SECOND PAGE", result.Text);
+        Assert.Equal("ООО «ПРИМЕР»", result.Suggestions.Sender);
+        Assert.Equal("О согласовании проекта", result.Suggestions.Title);
+        Assert.Equal(new DateOnly(2026, 11, 12), result.Suggestions.IncomingDate);
+        Assert.Equal("104/2", result.Suggestions.IncomingNumber);
+        Assert.NotNull(result.PageImage); Assert.True(result.PageImage.IsFrozen); Assert.True(result.CanSelectText);
+        Assert.All(result.Lines, l => Assert.True(PdfTextSelection.HasBounds(l)));
+        var sender = Assert.Single(result.Lines, l => l.Text == result.Suggestions.Sender);
+        Assert.Equal(result.Suggestions.Sender, PdfTextSelection.Read(result.Lines, new(sender.Left, sender.Top, sender.Width, sender.Height)));
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        var shortText = await PdfImport.ReadFirstPageAsync(TypedPdf(headerOnly: true));
+        Assert.StartsWith("Текстовый слой", shortText.Source);
+        Assert.Equal("104/2", shortText.Suggestions.IncomingNumber);
+    }
+
+    [Fact]
+    public async Task Local_ocr_reads_a_synthetic_russian_scan_without_suggesting_its_date_or_number()
+    {
+        var path = await RasterPdf();
+        var original = await File.ReadAllBytesAsync(path);
+        var renders = 0;
+        var result = await PdfImport.ReadFirstPageAsync(path, bytes => { renders++; return PdfImport.RenderFirstPageAsync(bytes); });
+        Assert.Contains("RapidOCR", result.Source);
+        Assert.Contains("согласовании", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(result.Suggestions.Sender); Assert.NotNull(result.Suggestions.Title);
+        Assert.Equal("О согласовании проекта договора", result.Suggestions.Title);
+        Assert.Null(result.Suggestions.IncomingDate); Assert.Null(result.Suggestions.IncomingNumber);
+        Assert.Equal(1, renders);
+        Assert.NotNull(result.PageImage); Assert.True(result.PageImage.IsFrozen); Assert.True(result.CanSelectText);
+        Assert.InRange(result.PageImage.PixelHeight, 1, 3000);
+        Assert.All(result.Lines, l => Assert.True(PdfTextSelection.HasBounds(l)));
+        var subject = Assert.Single(result.Lines, l => l.Text.Contains("согласовании", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(subject.Text.Trim(), PdfTextSelection.Read(result.Lines, new(subject.Left, subject.Top, subject.Width, subject.Height)));
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData(true, false)] [InlineData(false, true)] [InlineData(true, true)]
+    public async Task Local_ocr_selects_the_rendered_scan_with_cropbox_or_rotation_independently_of_pdfpig(bool cropped, bool rotated)
+    {
+        var path = await RasterPdf(cropped, rotated);
+        var original = await File.ReadAllBytesAsync(path);
+        using (var pdf = UglyToad.PdfPig.PdfDocument.Open(original))
+        {
+            var page = pdf.GetPage(1);
+            Assert.Empty(page.Letters);
+            Assert.Equal(rotated ? 90 : 0, page.Rotation.Value);
+            if (cropped) Assert.NotEqual(page.MediaBox.Bounds, page.CropBox.Bounds);
+        }
+        var renders = 0;
+        var result = await PdfImport.ReadFirstPageAsync(path, bytes => { renders++; return PdfImport.RenderFirstPageAsync(bytes); });
+        Assert.Contains("RapidOCR", result.Source); Assert.Equal(1, renders);
+        Assert.NotNull(result.PageImage); Assert.True(result.PageImage.IsFrozen); Assert.True(result.CanSelectText);
+        Assert.Empty(result.PreviewNotice);
+        Assert.All(result.Lines, l => Assert.True(PdfTextSelection.HasBounds(l)));
+        Assert.Null(result.Suggestions.IncomingDate); Assert.Null(result.Suggestions.IncomingNumber);
+
+        // Coordinates come from the drawn fixture and its visible crop, not from the OCR output.
+        var width = cropped ? 1120d : 1200; var height = cropped ? 1610d : 1700;
+        var left = cropped ? 40d : 0; var top = cropped ? 50d : 0;
+        Assert.InRange(Math.Abs((double)result.PageImage.PixelWidth / result.PageImage.PixelHeight - width / height), 0, .001);
+        var area = new Rect((80 - left) / width, (580 - top) / height, 900 / width, 110 / height);
+        var selected = PdfTextSelection.Read(result.Lines, area);
+        Assert.Contains("согласовании", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("проекта договора", selected, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ПРИМЕР", selected, StringComparison.OrdinalIgnoreCase);
+        var gray = new FormatConvertedBitmap(result.PageImage, PixelFormats.Gray8, null, 0);
+        var pixelArea = new Int32Rect((int)(area.X * gray.PixelWidth), (int)(area.Y * gray.PixelHeight),
+            (int)(area.Width * gray.PixelWidth), (int)(area.Height * gray.PixelHeight));
+        var pixels = new byte[pixelArea.Width * pixelArea.Height];
+        gray.CopyPixels(pixelArea, pixels, pixelArea.Width, 0);
+        Assert.Contains(pixels, p => p < 100);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public async Task A_render_failure_keeps_text_suggestions_and_blocks_without_exposing_parser_errors()
+    {
+        var renders = 0;
+        var result = await PdfImport.ReadFirstPageAsync(TypedPdf(), _ =>
+        {
+            renders++;
+            throw new InvalidOperationException("PRIVATE SENTINEL");
+        });
+        Assert.Equal(1, renders);
+        Assert.StartsWith("Текстовый слой", result.Source);
+        Assert.Equal("ООО «ПРИМЕР»", result.Suggestions.Sender);
+        Assert.Equal(new DateOnly(2026, 11, 12), result.Suggestions.IncomingDate);
+        Assert.Equal("104/2", result.Suggestions.IncomingNumber);
+        Assert.NotEmpty(result.Lines); Assert.Null(result.PageImage); Assert.False(result.CanSelectText);
+        Assert.Contains("вручную", result.PreviewNotice); Assert.DoesNotContain("PRIVATE SENTINEL", result.ToString());
+    }
+
+    [Theory]
+    [InlineData("/Rotate 90", "1 0 0 1 80 650")]
+    [InlineData("/Rotate 180", "1 0 0 1 80 650")]
+    [InlineData("/Rotate 270", "1 0 0 1 80 650")]
+    [InlineData("/CropBox [40 60 560 740]", "1 0 0 1 80 650")]
+    [InlineData("", "0.956304756 0.292371705 -0.292371705 0.956304756 80 650")]
+    public async Task Unverified_page_or_text_transforms_keep_the_preview_but_disable_selection(string pageOptions, string matrix)
+    {
+        var result = await PdfImport.ReadFirstPageAsync(GeometryPdf(pageOptions, matrix));
+        Assert.StartsWith("Текстовый слой", result.Source);
+        Assert.NotNull(result.PageImage); Assert.NotEmpty(result.Lines);
+        Assert.False(result.CanSelectText); Assert.Contains("отключено", result.PreviewNotice);
+    }
+
+    [Fact]
+    public async Task Applying_confirmed_suggestions_preserves_filled_fields_registration_content_and_multiple_attachments()
+    {
+        using var data = new ClientDatabase();
+        var current = await data.Journal.Save(null, new DocumentWrite { Sender = "Введённый отправитель", Title = "Введённая тема", IncomingDate = new(2020, 1, 2), IncomingNumber = "Ручной номер", Content = "Не менять" });
+        var editor = new DocumentEditorViewModel(data.Journal, current, []);
+        foreach (var path in new[] { TypedPdf(), TypedPdf() })
+        {
+            await data.Journal.Upload(editor.Current!.Id, editor.Current.Version, path);
+            editor.Apply(await data.Journal.GetDocument(current.Id));
+        }
+        var ids = editor.Attachments.Select(a => a.Id).ToArray();
+        var proposal = new PdfSuggestions("Подсказка", "Тема из PDF", new(2026, 11, 12), "104");
+        editor.ApplyPdfSuggestions(proposal);
+        Assert.Equal("Введённый отправитель", editor.Sender); Assert.Equal("Введённая тема", editor.Title);
+        Assert.Equal(new DateTime(2020, 1, 2), editor.IncomingDate); Assert.Equal("Ручной номер", editor.IncomingNumber);
+        Assert.False(editor.IsDirty);
+        editor.ApplyPdfSuggestions(proposal, replaceFilled: true);
+        Assert.Equal("Подсказка", editor.Sender); Assert.Equal("Тема из PDF", editor.Title); Assert.True(editor.IsDirty);
+        Assert.Equal(current.RegistrationDate.ToDateTime(TimeOnly.MinValue), editor.RegistrationDate);
+        Assert.Equal(current.Number, editor.Current!.Number); Assert.Equal("Не менять", editor.Content);
+        Assert.Equal(ids, editor.Attachments.Select(a => a.Id)); Assert.Equal(2, (await data.Journal.GetDocument(current.Id)).Attachments.Count);
+        editor.IsBusy = true;
+        editor.ApplyPdfSuggestions(new("Нельзя менять"), replaceFilled: true);
+        Assert.Equal("Подсказка", editor.Sender);
+    }
+
+    [Fact]
+    public async Task Empty_fields_can_be_filled_and_bad_or_oversized_pdf_fails_without_leaking_content()
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        editor.ApplyPdfSuggestions(new("Подсказка", "Тема", new(2026, 11, 12), "104"));
+        Assert.Equal("Подсказка", editor.Sender); Assert.True(editor.IsDirty); Assert.Empty(editor.Attachments);
+        var path = NewPath();
+        await File.WriteAllTextAsync(path, "PRIVATE SENTINEL - not a PDF");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PdfImport.ReadFirstPageAsync(path));
+        Assert.DoesNotContain("PRIVATE SENTINEL", error.ToString());
+        var large = NewPath();
+        using (var stream = File.Create(large)) stream.SetLength(PdfImport.MaxBytes + 1);
+        await Assert.ThrowsAsync<ArgumentException>(() => PdfImport.ReadFirstPageAsync(large));
+    }
+
+    private static string TypedPdf(bool headerOnly = false, double requisiteX = 50, double requisiteY = 650, int rotation = 0)
+    {
+        using var builder = new PdfDocumentBuilder();
+        var font = builder.AddTrueTypeFont(File.ReadAllBytes(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf")));
+        var page = builder.AddPage(PageSize.A4);
+        page.SetRotation(new PageRotationDegrees(rotation));
+        page.AddText("12.11.2026 № 104/2", 12, new PdfPoint(requisiteX, requisiteY), font);
+        if (!headerOnly)
+        {
+            page.AddText("ООО «ПРИМЕР»", 16, new PdfPoint(50, 780), font);
+            page.AddText("О согласовании проекта", 12, new PdfPoint(50, 570), font);
+            page.AddText("Просим рассмотреть направленные материалы.", 12, new PdfPoint(50, 500), font);
+        }
+        builder.AddPage(PageSize.A4).AddText("SECOND PAGE MUST NOT BE READ", 12, new PdfPoint(50, 750), font);
+        var path = NewPath(); File.WriteAllBytes(path, builder.Build()); return path;
+    }
+
+    private static string GeometryPdf(string pageOptions, string matrix)
+    {
+        var content = $"BT /F1 14 Tf {matrix} Tm (SYNTHETIC HEADER) Tj ET";
+        string[] objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] {pageOptions} /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", $"<< /Length {content.Length} >>\nstream\n{content}\nendstream"];
+        return WritePdf(objects.Select(Encoding.ASCII.GetBytes).ToArray());
+    }
+
+    private static string WritePdf(params byte[][] objects)
+    {
+        using var pdf = new MemoryStream();
+        void Write(string text) => pdf.Write(Encoding.ASCII.GetBytes(text));
+        Write("%PDF-1.4\n");
+        var offsets = new List<long>();
+        for (var i = 0; i < objects.Length; i++)
+        {
+            offsets.Add(pdf.Position);
+            Write($"{i + 1} 0 obj\n"); pdf.Write(objects[i]); Write("\nendobj\n");
+        }
+        var xref = pdf.Position;
+        Write($"xref\n0 {objects.Length + 1}\n0000000000 65535 f \n");
+        foreach (var offset in offsets) Write(offset.ToString("D10", CultureInfo.InvariantCulture) + " 00000 n \n");
+        Write($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        var path = NewPath(); File.WriteAllBytes(path, pdf.ToArray()); return path;
+    }
+
+    private static Task<string> RasterPdf(bool cropped = false, bool rotated = false)
+    {
+        var complete = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var visual = new DrawingVisual();
+                using (var context = visual.RenderOpen())
+                {
+                    context.DrawRectangle(Brushes.White, null, new Rect(0, 0, 1200, 1700));
+                    var texts = new[] { ("ООО «ПРИМЕР»", 90), ("12.11.2026 № 104/2", 360), ("О согласовании", 600), ("проекта договора", 638), ("Просим рассмотреть направленные материалы.", 760) };
+                    foreach (var (text, y) in texts)
+                        context.DrawText(new FormattedText(text, CultureInfo.GetCultureInfo("ru-RU"), FlowDirection.LeftToRight,
+                            new Typeface("Arial"), 32, Brushes.Black, 1), new Point(100, y));
+                }
+                var bitmap = new RenderTargetBitmap(1200, 1700, 96, 96, PixelFormats.Pbgra32); bitmap.Render(visual);
+                // Pre-rotate the scan so /Rotate 90 renders upright; do not depend on OCR's orientation classifier.
+                BitmapSource raster = rotated ? new TransformedBitmap(bitmap, new RotateTransform(270)) : bitmap;
+                var encoder = new JpegBitmapEncoder { QualityLevel = 95 }; encoder.Frames.Add(BitmapFrame.Create(raster));
+                using var image = new MemoryStream(); encoder.Save(image);
+                if (cropped || rotated)
+                {
+                    var width = raster.PixelWidth; var height = raster.PixelHeight;
+                    var crop = cropped ? rotated ? "/CropBox [50 40 1660 1160]" : "/CropBox [40 40 1160 1650]" : "";
+                    var rotation = rotated ? "/Rotate 90" : "";
+                    var content = $"q {width} 0 0 {height} 0 0 cm /Im0 Do Q";
+                    var imageObject = Encoding.ASCII.GetBytes($"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {image.Length} >>\nstream\n")
+                        .Concat(image.ToArray()).Concat(Encoding.ASCII.GetBytes("\nendstream")).ToArray();
+                    var transformedPath = WritePdf(Encoding.ASCII.GetBytes("<< /Type /Catalog /Pages 2 0 R >>"),
+                        Encoding.ASCII.GetBytes("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                        Encoding.ASCII.GetBytes($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] {crop} {rotation} /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"),
+                        imageObject, Encoding.ASCII.GetBytes($"<< /Length {content.Length} >>\nstream\n{content}\nendstream"));
+                    complete.SetResult(transformedPath); return;
+                }
+                using var builder = new PdfDocumentBuilder();
+                var page = builder.AddPage(PageSize.A4); page.AddJpeg(image.ToArray(), page.PageSize);
+                var path = NewPath(); File.WriteAllBytes(path, builder.Build()); complete.SetResult(path);
+            }
+            catch (Exception ex) { complete.SetException(ex); }
+        });
+        thread.SetApartmentState(ApartmentState.STA); thread.Start(); return complete.Task;
+    }
+
+    private static string NewPath()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Journal.sln"))) root = root.Parent;
+        var directory = Path.Combine(root!.FullName, ".local", "test-runs", "ocr_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory); return Path.Combine(directory, "synthetic.pdf");
+    }
+}

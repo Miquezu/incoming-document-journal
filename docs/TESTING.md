@@ -1,0 +1,344 @@
+# Проверки
+
+## Редизайн интерфейса — 13.11.2026
+
+`dotnet build Journal.sln -c Release --no-restore --nologo`: **0 ошибок и предупреждений**. Только целевые **20 клиентских/компоновочных проверок**, все успешны, без пропусков; весь набор не запускался. После объединённого прогона STA-тест повторён отдельно **без сохранения снимков** и тоже успешен.
+
+- Настоящие WPF-окна показаны на STA-потоке. При 1360×780 DIP таблица занимает 484 из 654 DIP рабочей области журнала (**74%**), при 760×520 — 224 из 394 DIP (**57%**). В 640×343 с увеличенным шрифтом проверена достижимость поиска и пагинации прокруткой; отдельно повторены 9 проверок расчёта границ при DPI 1–3× и разных положениях монитора/панели задач.
+- Проверены четыре постоянных действия, меню «Ещё», привязки команд и доступность удаления только для архивной строки; прокрутка и фокус полей фильтров, отсутствие автоматического применения при закрытии, применение/сброс, сохранение неприменённых значений при обновлении. Отдельный тест проверяет уведомления всех 18 параметров поиска и полное описание применённых условий.
+- В карточке проверены три вкладки, метка обязательной даты, доступность действий вложений через меню, раскрытие/сворачивание общей папки через UI Automation, полные пути и видимый статус остановки при исправленном номере, фокус доступной кнопки переноса. Первый и последний столбцы вложения достигаются горизонтальной и внешней прокруткой, ячейки получают фокус. Отдельно проверены pending/saved/dirty/busy/archive-состояния действий, защита версии и запрет закрытия во время операции.
+- Ожидание `ApplicationIdle` не означает завершение анимации MaterialDesign: `IsExpanded` уже изменён, но содержимое ещё может быть `Collapsed`. Проверка теперь ограниченно ждёт фактической видимости и окончания появления содержимого, не отключает анимацию и затем проверяет кнопки в обеих областях прокрутки. Синтетическое вложение ставится через `StageFile`, а не добавляется напрямую в коллекцию без очереди. Для компактных диалогов проверяется достижимость содержимого, а не обязательное наличие прокрутки при полностью помещающихся полях.
+- PDF-окно проверено на синтетическом изображении/строках: редактирование, очистка полей, выделение без потери прежних значений при ошибке, масштаб/совмещение рамки, режимы рядом и друг над другом, прокрутка и доступность применения. Ещё четыре точечных теста создают только синтетические PDF/файлы: отмена/постановка в очередь, несколько вложений, защита заполненных полей и отказ для повреждённого/слишком большого файла. OCR-движок в этой итерации не менялся и заново не прогонялся.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName~Journal.Client.Tests.ClientTests|FullyQualifiedName~WindowLayoutTests|FullyQualifiedName~PdfImportTests.Cancelled_pdf_import|FullyQualifiedName~PdfImportTests.New_card_stages|FullyQualifiedName~PdfImportTests.Applying_confirmed|FullyQualifiedName~PdfImportTests.Empty_fields' --logger 'trx;LogFileName=ui-redesign-targeted.trx' --results-directory artifacts/test-results/ui-redesign
+# Отдельный повтор WPF без JOURNAL_UI_CAPTURE_DIR:
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName=Journal.Client.Tests.ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=ui-redesign-wpf-repeat.trx' --results-directory artifacts/test-results/ui-redesign
+```
+
+Итоговые TRX — `artifacts/test-results/ui-redesign/ui-redesign-targeted.trx` и `ui-redesign-wpf-repeat.trx`; синтетические снимки — `captures/`. Промежуточные диагностические/неуспешные прогоны оставлены отдельно и не являются итогом. Все файлы и SQLite — только новые изолированные `.local/test-runs/…`; путь `D:\Synthetic` в UI-проверке — строковая фикстура, операций переноса по нему нет. Рабочие базы, прежние файлы и реальные PDF не открывались. `TemporaryLocalProbe` намеренно не запускался: он читает личные PDF.
+
+**Границы:** полный набор, аппаратное переключение DPI/мониторов, физическая работа мышью/экранным диктором, ручной проход всех подтверждений, SMB/ACL, реальный принтер/Office, публикация и установка не проверялись. Схема/миграции, бизнес-сервисы и зависимости редизайном не изменены. Ниже — история предыдущих итераций, не текущая компоновка.
+
+## Удаление авторизации — 12.11.2026
+
+Release-сборка прошла без ошибок и предупреждений. Точечные проверки: 27 SQLite/файловых, 9 клиентских и 1 WPF-тест; приложение также запущено локально без окна входа. Результаты — `.local/test-results/auth-removal/`. Полный набор, установка и реальные пользовательские базы не проверялись.
+
+## Исправления ревью переноса: устаревший копировщик и ФС — 12.11.2026
+
+Release-сборка решения — **0 ошибок/предупреждений**, только целевые **92 файловых/SQLite + 4 клиентских = 96** тестов, без ошибок/пропусков. Модель/миграции не менялись. Новый результат ограничивает перенос **локальной NTFS**; прошлые результаты ниже не являются обещанием поддержки SMB/FAT32.
+
+13 новых случаев в `RegisteredMailMoveTests`:
+
+- Два детерминированных барьера реальных событий EF: старый копировщик приостановлен после проверки регистрации/сохранения канонического корня, а затем отдельным случаем — в `EnsureFolder` после сброса `CopiedAt`, до публикации отсутствующей папки. Другой `LocalJournal` получает именно немедленный конфликт общей операции на исправление и перенос (не ждёт SQLite writer). После освобождения копировщик заканчивает, исправление/перенос проходят, старый путь не воссоздаётся, копии/подтверждения и байты назначения сохранены. Тем самым покрыта гонка **после** проверки, а не только повторная проверка перед ней.
+- 8 отрицательных случаев политики ФС на моделируемых метаданных: FAT/FAT32/exFAT/ReFS/неизвестная и remote FAT32/NTFS, включая дополнительные флаги устройства. Remote NTFS не принимается за локальную. Это unit-проверка политики, **не** реальные FAT32-диск или SMB.
+- Нативный положительный случай: локальный NTFS-ID остаётся тем же после реального rename между родителями. Прежние два сценария потери SQLite-ack после rename/подмены назначения также повторены.
+- Общий mutex держится через незавершённое async-тело, исключает второго владельца, освобождается после async-ошибки; завершившийся без release тестовый поток создаёт настоящий `AbandonedMutex`, после которого операция и следующий повтор работают. Это abandon потока, не принудительное убийство процесса.
+- Алиас SQLite через новый тестовый hard link получает тот же ключ mutex. SQLite через алиас не запускается (чтобы не создавать второе имя WAL); проверяется только открытие дескриптора/блокировка. Все файлы — новые тестовые, без очистки пользовательских/прежних данных.
+
+Повторены целиком только связанные классы копирования/переноса/исправления регистрации и `OutputSafetyTests`; клиент — 4 теста модели/подтверждения и busy/dirty/версий, без нового STA-показа окон или ручного GUI.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegisteredMailMoveTests|FullyQualifiedName~RegisteredMailTests|FullyQualifiedName~RegistrationCorrectionTests|FullyQualifiedName~OutputSafetyTests' --logger 'trx;LogFileName=shared-folder-review-data-verified.trx' --results-directory artifacts/test-results/shared-folder-review
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=shared-folder-review-client-verified.trx' --results-directory artifacts/test-results/shared-folder-review
+```
+
+**Границы:** полный набор, реальные пользовательские БД/файлы, настоящий FAT32/SMB/ACL/DFS/переподключение, отдельные процессы/аварийное завершение процесса, питание, новая установка/публикация не проверялись. Mutex — нативный глобальный межпроцессный объект Windows; проверки выполнялись несколькими экземплярами и потоками одного тестового процесса. **Перенос по SMB/сетевым дискам отключён**, даже при сообщаемом NTFS. Для нового доступного неподдерживаемого корня отказ происходит до intent; при неизвестном/недоступном корне и у старых pending-планов состояние сохраняется, но rename без подтверждения локальной NTFS запрещён. Универсального восстановления старого pending на FAT32/SMB нет; такой план не присваивается похожей папке вслепую и требует внешнего разбора. Сетевое копирование не изменено и этой итерацией на SMB не проверено. TRX — `artifacts/test-results/shared-folder-review/`.
+
+## Подтверждаемый перенос отдельной общей папки — 12.11.2026 (предыдущая итерация)
+
+Release-сборка решения: **0 ошибок/предупреждений**. Только точечные проверки: **56 SQLite/файловых + 5 клиентских = 61**, без ошибок/пропусков; весь набор не запускался. Все операции — только на новых `.local/test-runs/sqlite_<GUID>/move_<GUID>/…` и отдельных клиентских SQLite. Рабочие БД/папки, прежние тестовые данные, сетевые ресурсы и пакеты не открывались/не перемещались/не удалялись.
+
+- 15 новых `RegisteredMailMoveTests`: отдельный перенос между годами и затем в пределах года; неизменный исходный маркер; сохранность локальных файлов/исходников/версии/отложенных вложений; отсутствие копирования внутри переноса, отдельный последующий повтор копий.
+- Занятое назначение: каталог с чужим файлом, каталог с копией правильного маркера, обычный файл. Сохранность источника/канареек и повтор после перемещения **собственной тестовой** помехи без удаления. Реальное native no-replace против появления каталога после открытия назначения.
+- Недоступный корень имитируется переименованием исключительно своей свежей тестовой папки с сохранением содержимого; pending/ошибка переживают новый `LocalJournal`, при запуске файловых действий нет, повтор после восстановления работает. Изменившийся канонический корень и junction в годе назначения закрыты отказом.
+- Сбой до rename: открытый без delete-sharing тестовый дочерний файл заставляет Windows отказать после записи directory ID; повтор отвергает подставленный источник с тем же маркером, после возврата настоящего каталога завершается. Это реальная проверка состояния между сохранением ID и rename.
+- Сбой после rename до SQLite-ack имитируется запрещающим итоговый аудит триггером **только тестовой БД**: файловое переименование произошло, SQLite-привязка/аудит откатились, план/ID сохранились. После нового сеанса явный повтор признаёт только оригинальный каталог, не его копию с правильным маркером. Обычная правка/локальное добавление файлов разрешены, копирование/новая коррекция/окончательное удаление блокируются; восстановление плана разрешено и в архиве. Физического убийства процесса/отключения питания не было: проверены соответствующие устойчивые состояния, не авария оборудования.
+- Параллельные экземпляры на одной тестовой SQLite: один итоговый аудит и одна папка. Реальные Windows-дескрипторы: pin копировщика не даёт переносить каталог, DELETE-lease переноса не даёт копировщику открыть его. Права, spoofed admin, stale-версия, неверные показанные пути и traversal отвергаются до durable intent; смена настройки не перенаправляет старую привязку. Reader не получает целевой путь.
+- Добавочная миграция с настоящей предыдущей схемы сохраняет токен/маркер, пользователя/хеш, вложение/файловый ключ/байты и metadata копирования. Forward SQL — только семь nullable-столбцов и запись истории, без сетевых действий/пересоздания таблиц. Snapshot согласован. Дополнительно повторены прежние коррекции регистрации, выбранные основные копии/повторы/совместимость и `OutputSafetyTests` общей нативной защиты назначения.
+- Клиент: новое отдельное действие/оба пути в вопросе, busy/dirty/роль/pending-состояния, отдельный повтор переноса, сохранность списка вложений; настоящее STA-показ/привязки всех окон и новой кнопки в переполнении панели. Предыдущие блокировки редактирования/версий сохранены. Ручного интерактивного подтверждения через GUI не было.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegisteredMailMoveTests|FullyQualifiedName~RegistrationCorrectionTests|FullyQualifiedName~RegisteredMailTests.Registration_correction|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~RegisteredMailTests.Offline_root_preserves|FullyQualifiedName~RegisteredMailTests.Recreated_directory|FullyQualifiedName~RegisteredMailTests.Shared_copy_does_not_bypass|FullyQualifiedName~RegisteredMailTests.Lost_marker|FullyQualifiedName~RegisteredMailTests.Additive_migration|FullyQualifiedName~OutputSafetyTests' --logger 'trx;LogFileName=shared-folder-move-data-final.trx' --results-directory artifacts/test-results/shared-folder-move
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=shared-folder-move-client-final.trx' --results-directory artifacts/test-results/shared-folder-move
+dotnet ef migrations has-pending-model-changes --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build
+# Только генерация SQL, не применение к рабочим данным:
+dotnet ef migrations script 20261112113306_RegistrationCorrections 20261112145045_RegisteredMailMoves --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/shared-folder-move/migration-forward.sql
+```
+
+Итоговые TRX/SQL — `artifacts/test-results/shared-folder-move/`. Промежуточные неуспешные native-пробы сохранены: они выявили запрет Windows на rename каталога с эксклюзивно открытым дочерним маркером. Исправление закрывает маркер только на rename при удерживаемом DELETE-дескрипторе каталога и повторно проверяет его до ack; проверки сохранности не ослаблялись.
+
+**Не проверено:** настоящая SMB-сеть/ACL/DFS/переподключение и стабильность ID конкретного сервера, рабочие данные, авария питания/оборудования, полный набор, ручная GUI-приёмка, новая публикация/установка. Только rename в прежнем корне на одной ФС; нет cross-volume fallback, смены корня, слияния, автоматической отмены pending/пересоздания исчезнувшего источника. При отсутствии исходной папки и достоверного нового назначения нужен разбор/восстановление администратором, не пустой заменитель. Поддержка SMB не выводится из локальных NTFS-тестов. Исторические разделы ниже не описывают нынешнее отсутствие переноса или OCR.
+
+## Локальный OCR PDF — 12.11.2026
+
+Точечно: **10 `PdfImportTests` + 1 существующая STA-проверка ресурсов/окон**, все успешны, без пропусков. Проверены настоящий синтетический текстовый PDF (включая очень короткий текстовый слой) и русскоязычный скан через Windows/RapidOCR, только первая страница, эвристики/неоднозначность, запрет даты/номера из OCR, защита заполненных полей/регистрации/содержания и двух вложений, ошибки/размер. Новое окно реально загружено/показано с MaterialDesign; отмечены только отсутствовавшие поля. Сравнение Tesseract/RapidOCR на двух разрешённых PDF выполнено вне проекта, без копирования документов/вывода их содержания; это не эталонный замер точности. [Результаты, лицензии и ограничения](OCR.md).
+
+```powershell
+dotnet test tests/Journal.Client.Tests -c Release --filter 'FullyQualifiedName~PdfImportTests|FullyQualifiedName~Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=ocr-rapid-client-verified.trx' --results-directory artifacts/test-results/ocr
+```
+
+Полный набор, рабочая БД и чистая установка не запускались. Проверена только временная framework-dependent win-x64 публикация под `C:\Temp\opencode\journal-ocr-rapid-publish-check` (модели/notices/нативные DLL на месте; Tesseract/Leptonica/его модели, PDF и БД отсутствуют), не новый пользовательский установщик. Указанные ниже результаты — предыдущие итерации, их прежнее отсутствие OCR больше не описывает текущий исходный код.
+
+## Исправление регистрации — 12.11.2026 (предыдущая итерация)
+
+Release-сборка решения: **0 ошибок/предупреждений**. Только целевые проверки: **24 SQLite/файловых + 4 клиентских = 28**, все успешны, без пропусков. Полный набор не запускался. Результаты прежних итераций ниже сохранены как история, а не описание нынешних ограничений регистрации.
+
+- Семь местных календарных дат от создания с включённым днём создания, граница полуночи/переход года, запрет времени до создания; не 168 часов. Истёкшая карточка не становится доступной после обычной правки/смены регистрационной даты/архива. Старую дату регистрации свежей записи исправлять можно.
+- Валидация даты/года/положительного Int64/причины/версии; запрет изменения даты через обычный `Save`, отдельное исправление только даты. Сохранность других полей, назначений, доступа, локальных байтов, GUID и времени создания.
+- Настоящие текущие права внутри `DocumentStore`, отказ поддельному административному флагу/чужому ID/ранее разжалованному автору, неавторизованному и читательскому/отозванному сеансу. Аудит содержит до/после/причину/настоящего автора и время.
+- Резервации после исправления в другом/прежнем году, запрет возврата собственного прежнего номера и повторной выдачи после удаления/перезапуска; свободный новый пробел ниже счётчика разрешён, счётчик не снижается. Предел Int64 не оборачивается. Триггеры защищают диапазон, резервации, счётчик и обычный UPDATE регистрации.
+- Конкурирующие исправления одной версии, двух документов на один номер и ручного исправления с автоматической выдачей; устаревшие карточка/файловая операция не затирают исправление. Принудительная ошибка вставки аудита откатывает реквизиты/версию/резервацию/счётчик целиком. Дополнительно повторены 40 параллельных автоматических регистраций и откат неверных ссылок.
+- Реальная миграция из предыдущей схемы сохраняет карточку/версию/CreatedAt/UpdatedAt, логин/хеш, связи, метаданные копий, файловый ключ/байты, привязку/настройку папки, прежний аудит и канарейку общей папки. Исторический удалённый номер без счётчика и прежний диапазон до счётчика резервируются; диапазон с `long.MaxValue` не разворачивается в строки. Перезапуск не расширяет границу на новые свободные пробелы.
+- Появившаяся после открытия формы привязка требует явного согласия оставить папку. Исправление не переносит/не переименовывает/не перезаписывает файлы, новый каталог не создаётся; последующие файлы остаются локальными с предупреждением. Расхождение и отказ повтора переживают перезапуск. Для ещё не привязанной карточки подтверждается новый путь. Повторён прежний основной сценарий здорового копирования/коллизий.
+- Клиент: настоящее STA-показ/привязки нового окна и прежних окон; исходные дата/год/номер, пустая обязательная причина, отдельное действие и заблокированная обычная дата после создания; обновление даты/версии без потери прочих полей, запрет исправления при busy/dirty, ясный статус прежней папки и остановки копирования. Сохранены прежние блокировки формы на время записи.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegistrationCorrectionTests|FullyQualifiedName~RegisteredMailTests.Registration_correction|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~SqliteRegressionTests.Real_Sqlite|FullyQualifiedName~SqliteRegressionTests.Database_constraints|FullyQualifiedName~SqliteTests.Existing_EF_schema|FullyQualifiedName~LocalJournalTests.First_run|FullyQualifiedName~SqliteTests.Parallel_numbers|FullyQualifiedName~SqliteTests.Failed_transaction' --logger 'trx;LogFileName=registration-correction-data-final.trx' --results-directory artifacts/test-results/registration-correction
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=registration-correction-client-final.trx' --results-directory artifacts/test-results/registration-correction
+dotnet ef migrations has-pending-model-changes --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build
+# Генерация SQL, не обновление рабочей БД:
+dotnet ef migrations script 20261112102842_RegisteredMailCopies 20261112113306_RegistrationCorrections --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/registration-correction/migration-forward.sql
+```
+
+Итоговые TRX и SQL — `artifacts/test-results/registration-correction/`. Модель и snapshot согласованы. Первые успешные 22+4 оставлены отдельно; итоговые после добавления конкурентной авто/ручной регистрации и повторения основного копирования — 24+4. Все проверки создавали новые `.local/test-runs/…`, рабочие/прежние тестовые данные не открывались и не изменялись.
+
+**Не проверено:** полный набор, рабочая БД, настоящая сеть/SMB/ACL, ручное интерактивное нажатие всех действий диалога, новая публикация/установка, принтер/Office/Visual Studio. Перенос/переименование общей папки и OCR не реализованы. Уже начатая сетевая запись отдельного файла до исправления может завершиться в прежней подтверждённой папке; проверки есть перед следующим файлом, но живой SMB-сценарий не прогонялся. Старые инструкции/бинарные файлы в прежних пакетах не обновлялись.
+
+## Исправления ревью общей копии — 12.11.2026
+
+Release-сборка: **0 ошибок/предупреждений**. Только целевые проверки: **30 `RegisteredMailTests` (8 новых случаев) + 1 WPF = 31**, все успешны, без пропусков. Полный набор не запускался; схема и зависимости не менялись.
+
+Новые случаи проверяют исчезновение папки с восстановлением всех прежних вложений либо устойчивым pending при недоступном локальном файле; обнаруженное отсутствие отдельной копии с отменой уже после фиксации pending; смену/очистку корня после показа пути и запрет перепривязки уже подтверждённой карточки; приоритет новых/ошибочных работ перед старой проверкой, включая старые сохранённые ошибки. Отмена имитирует общий бюджет детерминированно через реальные события EF, без ожидания 15 минут. Проверяется, что тайм-аут не помечает здоровые/непроверенные старые копии ошибочными и не повышает их приоритет в следующем повторе.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegisteredMailTests' --logger 'trx;LogFileName=registered-mail-review-data.trx' --results-directory artifacts/test-results/registered-mail-review
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=registered-mail-review-ui.trx' --results-directory artifacts/test-results/registered-mail-review
+```
+
+Итоговые TRX — в `artifacts/test-results/registered-mail-review/`. Все операции выполнялись в новых `.local/test-runs/sqlite_<GUID>/…`: исчезновение имитируется переименованием отдельной собственной тестовой папки/копии с сохранением её байтов, пользовательские файлы не затрагиваются. Настоящая сеть, рабочая БД и интерактивное подтверждение через GUI не проверялись; WPF-тест проверяет показ/привязки окон, не ручной проход диалогов. Предыдущий более широкий прогон ниже относится к предыдущей итерации и целиком не повторялся.
+
+## Дополнительная общая копия — 12.11.2026
+
+Проверка намеренно точечная: **48 SQLite/файловых + 8 WPF/скачивания = 56**, все успешны, 0 пропусков. Release-сборка — 0 ошибок/предупреждений. Полный набор не запускался.
+
+Итоговые свидетельства: `artifacts/test-results/registered-mail/registered-mail-data-final.trx`, `registered-mail-client-final.trx`; добавочный SQL — `migration-forward.sql`. Рабочая БД и настоящая сеть пользователя не открывались. Только новые изолированные папки `.local/test-runs/`, все исходники/канарейки тестов оставлены на месте. Тест валидной UNC-строки проверяет только синтаксис без сетевого I/O; SMB-приёмкой это не является.
+
+Покрытие `RegisteredMailTests` (22 случая):
+
+- Сохранение до подтверждения без сетевых папок; год именно даты регистрации; все локальные/последующие вложения, одинаковые имена/регистр/пустые файлы, сохранность исходников, отсутствие повторного чтения всех подтверждённых больших вложений при добавлении одного нового.
+- Недоступный корень: локальные байты и метаданные доступны, результат сохраняется после перезапуска, ручной повтор копирует без повторной загрузки/изменения версии карточки.
+- Чужая папка с канарейкой, с неправильным/без маркера: не присваивается и не меняется; потерянный маркер не восстанавливается в существующем каталоге; изменение канонического корня закрывается отказом.
+- Уже занятое имя с идентичными байтами/каталогом/служебным именем маркера получает суффикс; предельные имена/расширения и Unicode остаются валидными.
+- Потеря SQLite-подтверждения уже опубликованной копии: повтор без дубликата. Внешнее изменение общей копии: прежние байты не заменяются, корректная локальная версия получает суффикс. Настоящая гонка появления файла перед native no-replace rename не портит канарейку.
+- Ошибка чтения одного локального blob не мешает копированию остальных; ошибка переживает перезапуск и снимается успешным повтором.
+- Смена/очистка настройки не перенаправляет прежнюю карточку, новое подтверждение использует новый корень; удаление отдельного файла и всей карточки/локальная очередь не трогают общие копии/папку.
+- Неадминистратор, отозванный сеанс и устаревшая версия не обходят проверки; технический путь не раскрывается читателю; внутреннее локальное хранилище не становится назначением.
+- Настоящая миграция из **только исходной** схемы с прежними аккаунтом/хешем, номером/счётчиком, файлом и аудитом сохраняет их. Неизменность номера/года/append-only аудита проверяется прежними целевыми тестами.
+
+Дополнительно повторены `OutputSafetyTests`, `FileCleanupTests`, выбранные миграционные/перезапускные тесты. WPF: реально показаны новые настройки и прежние окна, путь/состояния привязаны, новая кнопка доступна в переполнении, компактная таблица полностью доступна после прокрутки, обновление состояния копирования не продвигает версию поверх чужой правки; прежние блокировка редактирования/скачивание/тайм-аут/отмена сохранены.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegisteredMailTests|FullyQualifiedName~OutputSafetyTests|FullyQualifiedName~SqliteRegressionTests.Real_Sqlite|FullyQualifiedName~SqliteRegressionTests.Database_constraints|FullyQualifiedName~SqliteRegressionTests.Restart_preserves|FullyQualifiedName~SqliteTests.Existing_EF_schema|FullyQualifiedName~LocalJournalTests.First_run|FullyQualifiedName~FileCleanupTests' --logger 'trx;LogFileName=registered-mail-data-final.trx' --results-directory artifacts/test-results/registered-mail
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_blocks_editing|FullyQualifiedName~DownloadTests' --logger 'trx;LogFileName=registered-mail-client-final.trx' --results-directory artifacts/test-results/registered-mail
+dotnet ef migrations has-pending-model-changes --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build
+# Только генерация SQL, без обновления пользовательской БД:
+dotnet ef migrations script 20261112061751_InitialSqlite 20261112102842_RegisteredMailCopies --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/registered-mail/migration-forward.sql
+```
+
+Модель/snapshot/миграции соответствуют друг другу. Промежуточные `*-initial`, `*-regression`, `registered-mail-ui-verified.trx` сохранены, но **не являются итогом**: новые тесты выявили завершающий разделитель UNC и недостаток места в компактных главном окне/таблице вложений после добавления элементов. Исправлена логика/компоновка, не ослаблены assertions. Успешные итоговые файлы указаны выше.
+
+Не проверено: реальная SMB/ACL/сетевая задержка/отключение оборудования, интерактивный ручной проход диалогов/CRUD, рабочая БД, полная тестовая матрица, новый пакет/установка/Visual Studio/Office/принтер и повторный аудит NuGet. Миграция/файловые операции проверены на синтетических новых каталогах. Исправление регистрационного номера/года в течение 7 дней, согласованный перенос/переименование и OCR **не реализованы** и такими тестами не подтверждаются.
+
+## Минимальная длина пароля — 8 символов, 12.11.2026
+
+`dotnet build Journal.sln -c Release --nologo`: **0 ошибок/предупреждений**. Только целевые тесты: **20 валидационных/SQLite + 1 WPF = 21**, все пройдены, без пропусков. TRX: `artifacts/test-results/password-minimum/{password-policy,password-hints}.trx`.
+
+Проверены границы 7/8/9/11/12/200/201 символов (8 — минимум, не фиксированная длина), отказ для null/пустых/пробельных новых паролей, создание первого администратора через форму и bootstrap, создание пользователя, административный сброс и самостоятельная смена пароля. Проверены отзыв сеансов, сохранение хеша при редактировании без нового пароля и повторной инициализации, прежние пароли/хеширование/блокировка входа, конкурентный первый запуск и все три подсказки WPF.
+
+```powershell
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RulesTests.Weak_passwords|FullyQualifiedName~RulesTests.Password_length_limits|FullyQualifiedName~RulesTests.Empty_password|FullyQualifiedName~RulesTests.Password_hashes|FullyQualifiedName~LocalJournalTests.Eight_character|FullyQualifiedName~LocalJournalTests.First_run|FullyQualifiedName~LocalJournalTests.Concurrent_first_launches|FullyQualifiedName~SqliteRegressionTests.Missing_bootstrap|FullyQualifiedName~SqliteTests.Passwords_and_tokens'
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread'
+```
+
+Полный набор, отдельный GUI smoke и публикация не запускались. Рабочие/существующие БД и пароли не изменялись; тесты создали новые изолированные каталоги. Архивные инструкции внутри устаревших опубликованных пакетов оставлены вместе с их прежними бинарными файлами без изменений.
+
+## Последнее исправление независимого ревью: сохранение файлов и остановка очистки
+
+Release-сборка: **0 ошибок/предупреждений**. Только целевые тесты: **24 SQLite/выходные файлы/очередь + 5 прежних регрессий скачивания = 29**, 0 ошибок и пропусков. Полный набор и GUI smoke в этой итерации не запускались.
+
+- `artifacts/test-results/desktop-review/output-cleanup-verified.trx` — итоговые 24.
+- `artifacts/test-results/desktop-review/download-verified.trx` — итоговые 5.
+
+Новые `OutputSafetyTests` проверяют запрет БД/WAL/SHM/journal/внутренних blob и новых файлов в хранилище, регистр/`..`/точки/пробелы/ADS, hard links до и во время копирования, junction, фиксацию родительских каталогов и освобождение дескрипторов. Настоящий SUBST-алиас проверен и при смене цели прямо во время копирования. Есть проверки сырых UTF-16 имён без подмены имени кодировщиком, обычного скачивания/экспорта, безопасного отказа атомарной замены занятого файла и удаления временной копии. Канарейки и все данные — только в новых тестовых каталогах.
+
+`FileCleanupTests` создают настоящую занятую SQLite: отмена инициируется обработчиком диагностического события **в момент SQLITE_BUSY** подтверждения удаления и записи ошибки повторной постановки. Проверены нормальное завершение worker, сохранение задания и успешный следующий проход после снятия блокировки. Отдельно проверен `Dispose` с faulted/cancelled задачей. Сохранён старый тест очереди со 100 неудачными удалениями; повторены сохранность при перезапуске и экспорт всей выборки.
+
+Промежуточные неуспешные TRX оставлены на месте. Они выявили особенности Windows sharing и запрет относительного RootDirectory у Win32-обёртки rename на проверяемой старой Windows. Итог использует открытый файл и нативный handle-relative rename; успешные итоговые файлы указаны выше, не прежние `*-final.trx`.
+
+```powershell
+dotnet build Journal.sln -c Release
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~OutputSafetyTests|FullyQualifiedName~FileCleanupTests|FullyQualifiedName~SqliteTests.One_hundred_failed_deletions|FullyQualifiedName~LocalJournalTests.First_run|FullyQualifiedName~LocalJournalTests.Rows_and_excel'
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~DownloadTests'
+```
+
+Рабочие БД/файлы/службы и прежние тестовые данные не открывались и не изменялись. Временный SUBST создаётся только на свободной букве и снимается по точному собственному определению; junction/hard links относятся только к новым канарейкам. Новые пакеты не собирались. Ограничение назначения теперь явное: обычный локальный файл, без reparse/hard links; сетевое сохранение не поддерживается.
+
+## Проверка перехода на один процесс (до исправления ревью) — 12.11.2026
+
+Проверки намеренно ограничены сборкой и целевыми сценариями, **полный набор тестов не запускался**:
+
+- `dotnet build Journal.sln -c Release --nologo`: 0 ошибок, 0 предупреждений, все 5 проектов собраны.
+- `Journal.Tests`, целевой фильтр: **25 пройдено, 0 ошибок/пропусков**. TRX — `artifacts/test-results/desktop/desktop-critical.trx`.
+- `Journal.Client.Tests`, фильтр `FullyQualifiedName~ClientTests|FullyQualifiedName~DownloadTests`: **8 пройдено, 0 ошибок/пропусков**. TRX — `artifacts/test-results/desktop/desktop-ui-files.trx`.
+- Реальный Release WPF EXE: `scripts/Smoke-Client.ps1 -Executable src/Journal.Client/bin/Release/net10.0-windows/Journal.Client.exe`. Окно входа на новой изолированной БД, **один процесс, нет слушающих TCP-портов/дочерних процессов**, штатное закрытие с кодом 0. Опубликованный пакет этим запуском не проверялся.
+- Синтаксис поставляемых PowerShell и исходных JSON проверен. Новые ZIP/установщик не собирались; старые пакеты не изменялись.
+
+Целевые SQLite-сценарии: первый запуск/слабый пароль/администратор, конкурентные первые запуски без захвата учётной записи; повторное открытие с неизменными миграцией/snapshot/хешами/историей/файлами/номерами; отсутствие ASP.NET-хоста; запрет старых demo-аккаунтов/токенов; права и видимость во всех локальных операциях; экспорт/строки печати всей выборки, не страницы; отзыв доступа при отключении/смене пароля/выходе; 40 параллельных номеров, откат неверных ссылок, конкурентные правки и защита последнего администратора; русский поиск/Ё, WAL/FK, триггеры аудита, неизвестная схема, отсутствие bootstrap и устойчивая очередь файлов после перезапуска. Также проверен отказ PostgreSQL/memory/URI/shared-cache/UNC-настройкам до открытия.
+
+WPF-сценарии: реально показанные окна с MaterialDesign, обычный и первичный вход без URL, доступность/прокрутка длинных ошибок, компактные таблицы и панели, нативное закрытие/границы; сохранение настоящего документа при заблокированном SQLite-писателе (редактирование выключено всё время ожидания); защита версии после работы с файлами; копирование с тайм-аутом/отменой/длинным именем без повреждения прежнего назначения.
+
+Полезные старые SQLite/валидационные/XLSX/компоновочные тесты сохранены. HTTP-проверки прав адаптированы к `LocalJournal`. Удалены только тесты отсутствующих LocalTest/сетевых протоколов (Host/заголовки/URL-кодирование/HTTP-ответы). `PostgresFixture.cs`/`PostgresTests.cs` переименованы в `SqliteFixture.cs`/`SqliteTests.cs`; внешняя СУБД не нужна. Тесты не имеют условных пропусков.
+
+### Повтор целевых проверок
+
+```powershell
+dotnet build Journal.sln -c Release
+dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~LocalJournalTests'
+dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests|FullyQualifiedName~DownloadTests'
+.\scripts\Smoke-Client.ps1 -Executable .\src\Journal.Client\bin\Release\net10.0-windows\Journal.Client.exe
+```
+
+`Test.ps1 -Filter '…'` поддерживает выборочный запуск; без фильтра — полный набор только по явному выбору разработчика. Ключ `-Integration` оставлен для совместимости и не запускает серверы. Каждый прогон оставляет новые файлы в `.local/test-runs/` для осмотра. Чужие/рабочие/demo-каталоги не очищаются и не открываются тестами.
+
+**Не проверено:** запуск кнопкой F5 в Visual Studio, настоящая рабочая БД (намеренно не открывалась), ручной GUI CRUD-проход по всем функциям, физический принтер/Office, новая публикация/установщик и чистая Windows, повторный NuGet-аудит. Совместимость проверена через сохранённую миграцию/реальные SQLite-файлы и повторное открытие, не через изменение рабочих данных. Для нестандартной существующей БД обязательно сначала проверить оба пути в настройках.
+
+---
+
+## Архив прежних проверок — не результат текущей версии
+
+Ниже сохранены исторические свидетельства. Упомянутые API, LocalTest, команды запуска серверов, пакеты и полные прогоны относятся только к прежним версиям. Текущие инструкции и ограничения — выше и в [INSTALLATION.md](INSTALLATION.md).
+
+### Исторический переход на SQLite/EF Core с локальным API — 12.11.2026
+
+Release-сборка решения: **0 предупреждений, 0 ошибок**. Полный `scripts/Test.ps1 -Integration`: **137 пройдено, 0 ошибок, 0 пропусков** (112 серверных/контрактных и 25 WPF-клиентских). Прежние 123 сценария сохранены и переведены на SQLite; добавлено 14 регрессий. Старые имена файлов `Postgres*.cs` оставлены, но Npgsql/внешняя PostgreSQL/условные пропуски больше не используются.
+
+Точные TRX:
+
+- `artifacts/test-results/sqlite/sqlite-20261112-092936_net10.0_20261112093100.trx` — 112 серверных.
+- `artifacts/test-results/sqlite/sqlite-20261112-092936_net10.0_20261112093031.trx` — 25 клиентских.
+
+Проверено на реальных SQLite-файлах, **не EF InMemory**: применение и повтор миграции, соответствие model snapshot, заголовок SQLite, WAL, включённые FK; сохранность пользователей/паролей/сессий/истории/счётчиков после повторной инициализации. Отказ при неизвестной более новой схеме и безопасное завершение bootstrap после отсутствовавшего пароля.
+
+- 40 действительно параллельных регистраций через `Task.Run`: уникальные 1–40, независимый новый год, после удаления всех — 41. Откат неверных ссылок не расходует номер; `Int64.MaxValue` не переполняется. Конкурентная правка одной версии и лишение прав последних администраторов фиксируются только один раз.
+- Русский регистр и `Ё/ё` во всех текстовых фильтрах, литеральные `%`, `_` и кавычки, отсутствие SQL-инъекции. Кириллический логин уникален без учёта регистра. Поиск русского текста в JSON-аудите после удаления, поиск GUID и включительные UTC-периоды до `DateOnly.MaxValue`.
+- Сотрудник/период совпадают в одном назначении; nullable-даты, отключённые сотрудники, формат списка/дат передач, сортировка входящих дат с NULL в конце, пагинация, большие номера страниц без переполнения.
+- Видимость/права на чтение/поиск/rows/XLSX/файлы, 401/403/404/409; upload/download точных байтов, пустые файлы, stale-версии файлов, отказ 503 при недоступном blob без потери метаданных, запрет изменения архива. Удаление документа каскадирует метаданные/назначения, оставляет сотрудников/аудит и устойчивую очередь файлов; файлы удаляются после фиксации, в том числе после перезапуска. 100 ошибочных удалений не блокируют 101-е.
+- Настоящие SQLite-триггеры запрещают менять номер/год и UPDATE/DELETE аудита; FK отвергают битые ссылки. Пароли/токены хешированы, блокировка входа и отзыв сессий сохранены.
+- LocalTest: отдельная allowlist **БД и вложений**, проверка до инициализации в обычном запуске и PrepareOnly, запрет Production/Staging/сетевых адресов/прокси/browser-заголовков, заголовок и префикс токена. Положительные тесты используют новый content root под `.local/test-runs`, не существующую demo/рабочую БД. Рабочий API тоже отвергает сетевые соединения, включая Production; loopback HTTP разрешён намеренно.
+- Все прежние WPF STA/компоновочные, download/cancellation, DTO/валидационные и XLSX-проверки проходят без удаления тестов. Скрипт `Start-LocalDemo.ps1 -PrepareOnly` проверен на отдельной SQLite demo-БД; PostgreSQL не запускалась и не останавливалась.
+- Реальный Kestrel из Release проверен отдельно: единственный listener `127.0.0.1:5080`, SQLite-вход/административный запрос/logout, отказ 401 без заголовка и после logout, 403 при forwarded-заголовке. Собственный процесс завершён, службы не трогались. Логи — `.local/sqlite-api-smoke/9af585bdc9fc4e5c9c5bc6edee6d6924/`. Первый внешний PowerShell smoke ошибся на обёртке JSON-массива пользователей; после исправления самопроверки прошёл, API не ослаблялся.
+- Публикация `scripts/Publish.ps1` прошла: автономные клиент/API и ZIP — `artifacts/sqlite/`, новые SHA-256 — `artifacts/sqlite/checksums.sha256`. В ZIP нет БД, `.local`, секретных локальных конфигов и Npgsql. **Опубликованный** API проверен на новой файловой БД в `.local/test-runs/published_185e5f1bdc4b463dbb8b0aaa13346dfb`: EF-миграция/native SQLite, вход, сотрудник/nullable-дата, русский поиск/Ё, binary upload/download, архив/восстановление/удаление, сохранность шести событий истории и следующий номер без повтора. `Smoke-Client.ps1` показал окно входа опубликованного WPF и завершил процесс с кодом 0. Новый установщик не собирался/не устанавливался.
+- `dotnet list Journal.sln package --vulnerable --include-transitive` не нашёл известных уязвимых пакетов во всех пяти проектах по текущим источникам. Это не полный аудит безопасности. Все поставляемые PowerShell, JSON конфигурации/профилей и csproj синтаксически корректны.
+
+Промежуточный запуск новых тестов остановился на xUnit-анализаторе (фильтрация перед `Assert.Single`); исправлена форма assertion, тест не удалён. Успешный итог — выше; промежуточные результаты сохранены.
+
+Ниже — **история проверок прежней PostgreSQL-версии**, не подтверждение сетевого режима или актуальности старых пакетов. Текущие команды — в разделе «Команды».
+
+## Последняя проверка: малая рабочая область и длинная ошибка — 11.11.2026
+
+Release-сборка решения: **0 предупреждений, 0 ошибок**. Полный `scripts/Test.ps1 -Integration`: **123 пройдено, 0 ошибок, 0 пропусков** (25 клиентских и 98 серверных/контрактных, включая 15 PostgreSQL/HTTP-интеграций). Точные TRX: `artifacts/test-results/LATEST.txt`.
+
+Оба дефекта сначала воспроизведены в STA-тесте на показанных окнах: область фильтров при 640×343 DIP и область полей входа при 360×360 DIP с ошибкой имели высоту 0. Соответствующие ожидаемо неуспешные прогоны сохранены как `artifacts/test-results/small-work-area/before-fix.trx` и `before-login-fix.trx`; это не итог проверки.
+
+После исправления:
+
+- Главное окно прокручивается целиком; конечная высота внутренней компоновки сохраняет ограниченный viewport и виртуализацию DataGrid. При 640×343 DIP внешний viewport равен 282 DIP, область фильтров — 70 DIP. Проверены полная видимость общего поиска, последнего расширенного фильтра и обеих кнопок пагинации после соответствующей прокрутки; привязки команд пагинации сохранены.
+- Форма входа прокручивается целиком, включая заголовок, поля и действия. При 360×360 DIP viewport равен 241 DIP даже с ошибкой длиной 7700 символов. В обычном и LocalTest-виде проверены видимость и редактирование адреса с клавиатурным фокусом, прокрутка полного текста ошибки до конца, доступность и сохранение IsDefault у кнопки входа. Ошибка не обрезается и по-прежнему объявляется через LiveSetting.
+- Регрессии добавлены в существующий единый STA smoke-тест, поэтому число клиентских тестов остаётся 25. Все прежние проверки окон, блокировки закрытия/редактирования, карточки, прав и загрузок проходят.
+
+Отдельный прогон и снимки: `artifacts/test-results/small-work-area/client-small-work-area.trx`, `artifacts/ui-small-work-area/*.png`. Малые размеры заданы реально показанным окнам с пониженными оконными минимумами, как после ограничения рабочей областью; физические настройки монитора/DPI не менялись.
+
+Логика авторизации, LocalTest, подтверждения и пользовательские данные не изменялись. Тесты PostgreSQL работали только в новых случайно названных БД; собственный portable-кластер после прогона остановлен. Настоящий вход в demo в этой итерации не повторялся; предыдущий GUI smoke приведён ниже. Публикации не было, прежние пакеты не актуализированы.
+
+## Предыдущая проверка интерфейса и компактных окон — 11.11.2026
+
+`dotnet build Journal.sln -c Release` — **0 предупреждений, 0 ошибок**. `scripts/Test.ps1 -Integration` — **123 пройдено, 0 ошибок, 0 пропусков**: 98 серверных/контрактных, включая 15 PostgreSQL/HTTP-интеграций, и 25 клиентских. Точные отчёты: `artifacts/test-results/LATEST.txt`.
+
+- STA-тест реально показывает все окна, проверяет нативные кнопки и границы монитора, сворачивание/разворачивание и запрет нативного закрытия во время операции. Расчёты геометрии покрыты при DPI 100–300% и смещённых рабочих областях.
+- При размере главного окна 760×520 DIP таблица имеет высоту 144 DIP, фильтры — видимую область 62 DIP; дополнительные действия доступны в меню переполнения однострочной панели.
+- При размере карточки 620×440 DIP таблица вложений имеет высоту 142 DIP и полностью помещается в видимую область вкладки после прокрутки. Нижние кнопки остаются доступны; пояснение об обязательности полей перенесено в прокручиваемые реквизиты. Предупреждения и подтверждения сохранены.
+- Подпись «Дата регистрации *» постоянная, связана с DatePicker и проверена с заполненной/пустой датой и фокусом клавиатуры.
+- **Настоящий LocalTest GUI smoke прошёл**: исходный Release-клиент, вход без пароля, журнал, новая несохранённая карточка, вкладка файлов и прокрутка, выход и завершение клиента с кодом 0. Физическая проверка: DPI 120 (125%), рабочая область 1536×824 DIP; начальные размеры главного окна 1360×780 DIP, компактные 760×520 и 620×440 DIP; нативные рамки/кнопки и положения в рабочей области подтверждены. В компактных окнах высота обеих таблиц через UI Automation — 178 физических пикселей (142,4 DIP).
+
+Журнал GUI: `artifacts/ui-design-final/localtest-gui.txt`; клиентские снимки на синтетических данных: `artifacts/ui-design-final/*.png`; регрессионный прогон: `artifacts/test-results/ui-design-final/client-layout.trx`. Локальный проверочный сценарий: `.local/ui-review/Smoke-LocalUi.ps1`.
+
+Документы, вложения, пароли и права в demo GUI не сохранялись и не изменялись; штатные вход/выход создают служебные сеансы и аудит. Интеграционные тесты использовали новые случайные БД, без очистки существующих. Запущенные проверкой сервер и portable PostgreSQL остановлены. Публикация не выполнялась: прежние EXE/ZIP/установщик в `artifacts` не являются актуальной поставкой.
+
+Не проверялись физический перенос между мониторами с разным DPI, все CRUD-сценарии через GUI, реальный принтер и установка. Visual Studio-профили вручную не запускались.
+
+## Предыдущая проверка локального тестового входа (до переработки интерфейса)
+
+Проверено 11.11.2026 после исправления изоляции цели БД: **114 тестов пройдено, 0 ошибок, 0 пропусков** — 98 серверных/контрактных (в том числе 15 реальных PostgreSQL/HTTP-интеграций) и 16 клиентских. Добавлено 13 проверок изоляции к прежнему прогону 101/101. Release-сборка — 0 предупреждений/ошибок. Этот результат предшествует итоговой проверке интерфейса выше.
+
+Подготовка demo-БД проверена повторным запуском; реальный Kestrel слушал только `127.0.0.1:5080`, вход/административный запрос/logout через HTTP и отказы 401/403 проверены. Реальное окно WPF показало отключённый пароль; полная GUI end-to-end-проверка **не засчитана** из-за таймаута UI Automation, альтернативная команда повтора запрещена средой. Ручной запуск обоих LocalTest-профилей в Visual Studio остаётся проверкой на рабочем месте. Старые опубликованные EXE этим прогоном не перепубликовывались.
+
+## Команды
+
+```powershell
+dotnet build Journal.sln -c Release
+dotnet test Journal.sln -c Release
+.\scripts\Test.ps1 -Integration
+dotnet list Journal.sln package --vulnerable --include-transitive
+# После публикации, в интерактивном Windows-сеансе:
+.\scripts\Smoke-Client.ps1
+```
+
+Все SQLite/HTTP-интеграции выполняются и обычным `dotnet test`, без внешней СУБД, `JOURNAL_TEST_POSTGRES` и пропусков. Ключ `-Integration` сохранён для совместимости. `Test.ps1` больше не запускает/останавливает PostgreSQL. Старый `Start-TestPostgres.ps1` отказывает до действий.
+
+Fixture создаёт новый файл `.local/test-runs/sqlite_<GUID>/journal.db` и отдельные вложения в `files/`; дополнительные изоляционные сценарии — только под тем же новым каталогом прогона. Тесты не открывают рабочую/demo-БД. БД/файлы остаются для проверки, автоматически не удаляются. Каталоги чужих прогонов также не очищаются.
+
+## Автоматическое покрытие
+
+- LocalTest: явный opt-in, отказ запуска в Production/Staging, запрет дополнительных Kestrel endpoints/автоматических forwarded headers, IPv4/IPv6/mapped-loopback, отказ при неизвестном/сетевом адресе и DNS-rebinding Host, browser/proxy-заголовки и обязательный специальный заголовок.
+- Изоляция цели БД/файлов: разрешены только `<content root>/.local/local-test/journal.db` и `.../files`. Другие пути, UNC, memory/URI/shared-cache и PostgreSQL-строки отвергаются. Регрессии точки входа для LocalTest/PrepareOnly проверяют отказ до инициализации; положительный тест использует собственный новый content root, без обхода валидатора через DI.
+- Реальная SQLite/HTTP: отдельный тестовый администратор без bootstrap-пароля, идемпотентный повторный запуск без изменения пользователя/аудита, отсутствие захвата существующего логина, сохранность обычного пользователя/пароля/сессии, защита последнего обычного администратора, отсутствие повторного включения отключённого тестового аккаунта. Тестовый токен не работает без заголовка/флага, по сети и в Production; logout его отзывает. Парольный вход для тестового пользователя закрыт даже после сброса пароля администратором.
+- Формат тестового токена имеет префикс, несовместимый с прежней проверкой 64 hex-символов; обычные токены не меняются. Новый сервер не принимает legacy hex-сеанс для помеченного тестового пользователя даже при разрешённом локальном запросе.
+- Клиент: отдельный маршрут с пустым `{}` без пароля, заголовок сохраняется на последующих запросах, удалённый HTTPS отвергается до отправки, обычный вход всё ещё передаёт пароль. STA-проверка окна: обычный режим сохраняет поля, локальный показывает предупреждение и не требует ввода пароля.
+- Дата регистрации по умолчанию/обязательность, неизменный год, дубли назначений, ограничения видимости, JSON null, слабые пароли.
+- Минимальная карточка без всех необязательных реквизитов: название отсутствует/пустое/пробельное/null; отправитель, содержание, входящие дата и номер, сотрудники/передачи и вложения могут отсутствовать. Ограничения длины заданного текста и корректность ссылок сохраняются.
+- SQLite/API: создание с одной датой и телом `{}`, очистка реквизитов, нормализация null-текста в `""`, сохранение номера/истории, чтение/поиск/экспорт минимальной записи, отказ при null/неверной регистрационной дате. Повтор миграции не меняет запись/счётчик/аудит; прямой тест INSERT с пропущенными необязательными полями проверяет defaults и откатывается.
+- Солёные проверяемые PBKDF2-хеши, хеширование bearer-токенов в БД, смена пароля и отзыв сеансов, блокировка после 5 ошибок.
+- Параметризация SQL, литеральные `%` в поиске, белый список сортировки, страницы/диапазоны, один сотрудник и его дата в одном EXISTS.
+- Проверка имён файлов, traversal/ADS/зарезервированные имена, разрешение любых расширений.
+- XLSX: все XML-части корректны, отсутствуют формулы, экранирование, очистка недопустимых XML-символов. Содержание и список сотрудников разбиваются каждый на четыре ячейки без потери текста/разрыва суррогатных пар; проверены границы 32766/32767, список длиной 107500, лимит каждой ячейки, диапазон фильтра A–Q и явный отказ 422 вместо обрезания чрезмерного поля.
+- **40 одновременных регистраций** в одном году: номера 1–40 без повторов; независимый следующий год начинается с 1; после удаления всех 40 следующий номер — 41, история удалённого документа сохранена.
+- Откат создания при невалидной ссылке без частичного документа/номера; невозможность поменять год и перезаписать новую версию старой; нельзя окончательно удалить неархивный документ.
+- Настоящая SQLite: видимость в деталях/поиске/экспорте/файлах, потоковая загрузка и лимит, очередь удаления, nullable-даты/отключённые сотрудники, конкурентное лишение прав последних администраторов, append-only-триггеры аудита.
+- Очередь: 100 первых путей стабильно возвращают файловую ошибку, но 101-й удаляемый файл обрабатывается следующим проходом; ошибки остаются на повторную попытку, а не теряются.
+- HTTP/TestServer: 401 без входа, 403 на изменение/аудит/файлы читателем, 404 для чужой карточки/файла, отсутствие чужих данных в rows/export; загрузка/скачивание, архив/восстановление/удаление и история; ошибочные/повторные фильтры и null; отзыв доступа при отключении; запрет сетевых соединений в Production при разрешённом loopback HTTP.
+- WPF STA smoke: загрузка ресурсов MaterialDesign и построение **всех окон**, включая главную карточку и администрирование; дата назначения по умолчанию, отключение файлов до первого сохранения; запрет небезопасных URL, ISO-кодирование фильтров.
+- Клиентская гонка после загрузки/удаления вложения: если промежуточный GET уже увидел чужое более новое изменение, он не подменяет edit-version при старых полях формы; требуется заново открыть карточку, чтобы не затереть чужую правку.
+- Отложенный ответ сохранения: всё время ожидания редактирование выключено, доступны уведомления привязок; в реально показанной STA-карточке проверены readonly текста, отключение дат, назначений и видимости, затем их разблокирование.
+- WPF: название без маркера обязательности, сохранение новой карточки с пустым названием и остальными пустыми реквизитами отправляет корректный запрос. XLSX сохраняет номер/дату записи без названия и остальных текстов.
+- Управляемый HTTP-поток: заголовки приходят сразу, тело зависает. Проверены общий тайм-аут успешного и ошибочного ответа, явная отмена вызывающим кодом, сохранность прежнего файла и удаление `.part`. Тесты не ждут рабочие 15 минут, а используют короткий тайм-аут внедрённого тестового HttpClient.
+- Скачивание с именами назначения длиной 220/255 символов, локальные имена открытия с сохранением расширений, включая предельную длину расширения и файл без расширения. Все записи тестов — только в сгенерированных каталогах проекта.
+
+TRX-отчёты `Test.ps1` сохраняет в `artifacts/test-results/`. Отдельный файл `artifacts/package-audit.json` при проверке разработчиком содержит отчёт NuGet по известным уязвимостям; отсутствие уязвимостей в каталоге NuGet не означает отсутствия всех возможных ошибок.
+
+## Что проверить на рабочем месте вручную
+
+1. Права локального каталога БД/вложений под вашей учётной записью Windows, свободное место и запуск после перезагрузки; не сетевой/облачный диск.
+2. Реальные окна WPF: изменения, история, видимость и отключение аккаунта на одном компьютере. Полная ручная GUI-приёмка именно SQLite-версии ещё нужна.
+3. Открытие PDF/DOCX/скриптов штатными программами после предупреждения; антивирус/политики Office; очень большие локальные файлы.
+4. Excel/LibreOffice открывает экспорт без запроса восстановления; большой журнал и Unicode. Автотесты проверяют OpenXML-структуру, но не запускают Office.
+5. Реальная печать и Print to PDF: размеры страниц, поля, большие многостраничные содержания. Принтер в автоматических тестах не используется.
+6. Новая публикация/установка/обновление/удаление клиента, сохранение конфигурации. Старые пакеты не актуальны, новая SQLite-публикация создаётся в `artifacts/sqlite/`. Установщик в этой итерации не проверен установкой.
+
+Полного нагрузочного тестирования, аудита инфраструктуры и ручной приёмки всех экранов нет. Автоматические тесты не заменяют эти проверки.

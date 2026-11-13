@@ -1,0 +1,768 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Journal.Client;
+using Journal.Contracts;
+using Journal.Data;
+using Microsoft.EntityFrameworkCore;
+using MaterialDesignThemes.Wpf;
+using Xunit.Abstractions;
+
+namespace Journal.Client.Tests;
+
+public class ClientTests(ITestOutputHelper output)
+{
+    [Fact]
+    public async Task Wpf_resources_and_all_windows_load_on_an_sta_thread()
+    {
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var posted = new List<DispatcherOperation>();
+                void CaptureStartup(object? sender, DispatcherHookEventArgs e) => posted.Add(e.Operation);
+                Dispatcher.CurrentDispatcher.Hooks.OperationPosted += CaptureStartup;
+                App app;
+                try { app = new App(); }
+                finally { Dispatcher.CurrentDispatcher.Hooks.OperationPosted -= CaptureStartup; }
+                // Pump real bindings/rendering without running the application's startup entry point.
+                Assert.True(Assert.Single(posted, op => op.Priority == DispatcherPriority.Send).Abort());
+                app.InitializeComponent();
+                using var data = new ClientDatabase();
+                var api = data.Journal;
+                var savedDocument = api.Save(null, new DocumentWrite { IncomingNumber = "ИСХ-104", Sender = "Администрация города", Title = "О согласовании документа" }).GetAwaiter().GetResult();
+                var employee = new EmployeeInfo(Guid.NewGuid(), "Сотрудник", true);
+                var editor = new DocumentEditorViewModel(api, null, [employee]);
+                var stagedPath = Path.Combine(Path.GetDirectoryName(data.Configuration["Storage:Root"])!, "Пример вложения.txt");
+                File.WriteAllText(stagedPath, "Синтетическое вложение");
+                editor.StageFile(stagedPath);
+                Window[] windows = [new MainWindow(api), new EmployeeWindow(api, null), new RegisteredMailSettingsWindow(api, ""),
+                    new RegistrationCorrectionWindow(api, savedDocument),
+                    new PdfSuggestionsWindow(new PdfImportResult("Синтетический текст первой страницы", "Локальный OCR — проверка подсказок",
+                        new PdfSuggestions("Подсказка отправителя", "О согласовании", new DateOnly(2026, 11, 12), "104"), "Сверьте с оригиналом; почерк надёжно не определяется."),
+                        new DocumentEditorViewModel(api, savedDocument, [])), new DocumentEditorWindow(editor)];
+                foreach (var name in new[] { "LoginWindow", "PasswordWindow", "UserWindow", "UserChoice" })
+                    Assert.Null(typeof(App).Assembly.GetType("Journal.Client." + name));
+                Assert.Equal("", ((TextBox)windows[2].FindName("Root")).Text);
+                Assert.Contains("Только локально", editor.CopySummary);
+                Assert.False(editor.CanCopy);
+                Assert.False(editor.CanCorrectRegistration); Assert.True(editor.CanEditRegistrationDate);
+                Assert.Equal(savedDocument.Number.ToString(), ((TextBox)windows[3].FindName("Number")).Text);
+                Assert.Equal(savedDocument.Year.ToString(), ((TextBox)windows[3].FindName("Year")).Text);
+                Assert.Equal(savedDocument.RegistrationDate.ToDateTime(TimeOnly.MinValue), ((DatePicker)windows[3].FindName("RegistrationDate")).SelectedDate);
+                Assert.Equal("", ((TextBox)windows[3].FindName("Reason")).Text);
+                Assert.Equal(Visibility.Collapsed, ((CheckBox)windows[3].FindName("KeepFolder")).Visibility);
+                Assert.Null(windows[4].FindName("UseSender"));
+                Assert.Null(windows[4].FindName("RecognizedText"));
+                Assert.False(((Button)windows[4].FindName("SelectSender")).IsEnabled);
+                Assert.False(((Button)windows[4].FindName("SelectTitle")).IsEnabled);
+                Assert.False(((TextBox)windows[4].FindName("SenderValue")).IsReadOnly);
+                foreach (var window in windows)
+                {
+                    window.Measure(new Size(1200, 850)); window.Arrange(new Rect(0, 0, 1200, 850)); window.UpdateLayout();
+                    Assert.NotNull(window.Content);
+                    Assert.NotNull(window.TryFindResource("MaterialDesignOutlinedTextBox"));
+                    Assert.NotNull(window.TryFindResource("MaterialDesign.Brush.Primary"));
+                    Assert.Equal(WindowStyle.SingleBorderWindow, window.WindowStyle);
+                    Assert.Equal(ResizeMode.CanResize, window.ResizeMode);
+                    if (window is not MainWindow) window.Owner = windows[0];
+                    window.Show();
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    WindowLayoutTests.AssertNativeChromeAndBounds(window);
+                    Capture(window, window.GetType().Name);
+                }
+                VerifyPdfSelection(api, windows[0]);
+                var main = (MainWindow)windows[0];
+                var searchField = (TextBox)main.FindName("SearchBox");
+                Assert.Equal(48, searchField.ActualHeight, 1);
+                Assert.True(((TextBox)windows[4].FindName("SenderValue")).ActualHeight >= 70);
+                var mainVm = (MainViewModel)main.DataContext;
+                WaitUntilIdle(mainVm);
+                Assert.Single(mainVm.Documents);
+                var mainTabs = (TabControl)main.FindName("Tabs");
+                Assert.Equal(3, mainTabs.Items.Count);
+                Assert.All(mainTabs.Items.OfType<TabItem>(), tab => Assert.Equal(Visibility.Visible, tab.Visibility));
+                Assert.DoesNotContain(Descendants<Button>(main), b => Equals(b.Content, "Выйти") || Equals(b.Content, "Сменить пароль"));
+                for (var i = 0; i < mainTabs.Items.Count; i++)
+                {
+                    mainTabs.SelectedIndex = i;
+                    main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Capture(main, $"Main-tab-{i}");
+                }
+                mainTabs.SelectedIndex = 0;
+                main.Dispatcher.Invoke(() => VerifyJournalWorkspace(main));
+                VerifyCompactDialogs(windows[1..4]);
+                Assert.Equal(DateTime.Today, Assert.Single(editor.Employees).TransferDate);
+                Assert.Equal(DateTime.Today, editor.RegistrationDate);
+                Assert.False(editor.CanManageFiles); Assert.True(editor.CanSave);
+                windows[5].Show();
+                windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var tabs = ((DockPanel)windows[5].Content).Children.OfType<TabControl>().Single();
+                var fields = (StackPanel)((ScrollViewer)((TabItem)tabs.Items[0]).Content).Content;
+                var titleBox = fields.Children.OfType<TextBox>().Single(t => Equals(HintAssist.GetHint(t), "Название"));
+                Assert.DoesNotContain(fields.Children.OfType<TextBox>(), t => HintAssist.GetHint(t)?.ToString()?.Contains('*') == true);
+                var dates = new[] { (DatePicker)windows[5].FindName("RegistrationDatePicker"), (DatePicker)windows[5].FindName("IncomingDatePicker") };
+                var assignments = (ItemsControl)windows[5].FindName("Assignments");
+                Assert.Equal(new[] { "Реквизиты", "Передача", "Файлы" }, tabs.Items.OfType<TabItem>().Select(t => t.Header));
+                Assert.Same(ApplicationCommands.Save, ((Button)windows[5].FindName("SaveDocumentAction")).Command);
+                Assert.DoesNotContain(tabs.Items.OfType<TabItem>(), t => Equals(t.Header, "Видимость"));
+                windows[5].Width = windows[5].MinWidth; windows[5].Height = windows[5].MinHeight;
+                windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(((ScrollViewer)((TabItem)tabs.Items[0]).Content).ScrollableHeight > 0);
+                var registrationLabel = (Label)windows[5].FindName("RegistrationDateLabel");
+                var registrationPicker = (DatePicker)windows[5].FindName("RegistrationDatePicker");
+                Assert.Equal("Дата регистрации *", registrationLabel.Content);
+                Assert.Same(registrationPicker, registrationLabel.Target);
+                foreach (var date in new DateTime?[] { null, DateTime.Today })
+                {
+                    editor.RegistrationDate = date;
+                    registrationPicker.Focus();
+                    windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.True(registrationLabel.IsVisible);
+                    Assert.True(registrationLabel.ActualHeight >= 16);
+                    var labelBounds = registrationLabel.TransformToAncestor((Visual)((TabItem)tabs.Items[0]).Content).TransformBounds(new Rect(registrationLabel.RenderSize));
+                    Assert.True(new Rect(((ScrollViewer)((TabItem)tabs.Items[0]).Content).RenderSize).Contains(labelBounds));
+                }
+                output.WriteLine("Registration label is visible and associated with its picker, both with a date and empty, including keyboard focus.");
+                Capture(windows[5], "Editor-compact");
+                foreach (TabItem tab in tabs.Items)
+                {
+                    tabs.SelectedItem = tab;
+                    windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Capture(windows[5], $"Editor-tab-{tabs.SelectedIndex}");
+                }
+                var files = (ScrollViewer)windows[5].FindName("FilesScroll");
+                var attachments = (DataGrid)windows[5].FindName("AttachmentsGrid");
+                var fileActions = (WrapPanel)windows[5].FindName("FileActions");
+                Assert.InRange(fileActions.Children.OfType<Button>().Count(), 1, 5);
+                var sharedDetails = (Expander)windows[5].FindName("SharedCopyDetails");
+                Assert.False(sharedDetails.IsExpanded);
+                ChangeExpansionAndWait(sharedDetails, expanded: true);
+                var detailsScroll = (ScrollViewer)windows[5].FindName("FileDetailsScroll");
+                foreach (var action in new[] { "SharedCopyAction", "MoveFolderAction" })
+                {
+                    var button = (Button)windows[5].FindName(action);
+                    Assert.True(button.IsVisible && button.Focusable); Assert.False(button.IsEnabled);
+                    button.BringIntoView();
+                    windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    AssertInViewport(button, detailsScroll); AssertInViewport(button, files);
+                }
+                var fileMenu = ((Button)windows[5].FindName("MoreFileActions")).ContextMenu;
+                ((Button)windows[5].FindName("MoreFileActions")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(fileMenu.IsOpen);
+                Assert.False(Assert.Single(fileMenu.Items.OfType<MenuItem>()).IsEnabled);
+                editor.SelectedAttachment = editor.Attachments[0];
+                windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(editor.CanDeleteAttachment); Assert.False(editor.CanReadAttachment);
+                Assert.True(Assert.Single(fileMenu.Items.OfType<MenuItem>()).IsEnabled);
+                fileMenu.IsOpen = false;
+                ChangeExpansionAndWait(sharedDetails, expanded: false);
+                Assert.True(attachments.ActualHeight >= 142, $"Attachments height: {attachments.ActualHeight}");
+                Assert.True(files.ViewportHeight >= 142, $"Files viewport: {files.ViewportHeight}");
+                Assert.Single(attachments.Items);
+                var attachmentScroll = Descendants<ScrollViewer>(attachments).First();
+                Assert.True(attachmentScroll.ScrollableWidth > 0);
+                foreach (var column in new[] { attachments.Columns[0], attachments.Columns[^1] })
+                {
+                    attachments.ScrollIntoView(editor.Attachments[0], column);
+                    windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    var cell = Descendants<DataGridCell>(attachments).Single(c => c.Column == column);
+                    cell.BringIntoView();
+                    windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    AssertInViewport(cell, attachmentScroll); AssertInViewport(cell, files);
+                    Assert.True(cell.Focus());
+                }
+                output.WriteLine($"Editor compact {windows[5].ActualWidth:F0} x {windows[5].ActualHeight:F0}: attachments {attachments.ActualWidth:F0} x {attachments.ActualHeight:F0}, files viewport {files.ViewportHeight:F0}; rows reachable by inner/outer scrolling.");
+                Capture(windows[5], "Editor-files-compact-scrolled");
+                VerifySharedCopyDisclosure(api, savedDocument, main);
+                tabs.SelectedIndex = 0;
+                editor.IsBusy = true;
+                windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(titleBox.IsReadOnly); Assert.All(dates, d => Assert.False(d.IsEnabled));
+                Assert.False(assignments.IsEnabled);
+                WindowLayoutTests.RequestNativeClose(windows[5]);
+                Assert.True(windows[5].IsVisible);
+                editor.IsBusy = false;
+                windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.False(titleBox.IsReadOnly); Assert.All(dates, d => Assert.True(d.IsEnabled));
+                Assert.True(assignments.IsEnabled);
+                var original = new DocumentDetail { Id = Guid.NewGuid(), Version = 1, Title = "Старое название", RegistrationDate = new DateOnly(2026, 1, 1), Year = 2026 };
+                var versioned = new DocumentEditorViewModel(api, original, []);
+                Assert.Throws<InvalidOperationException>(() => versioned.Apply(new DocumentDetail { Id = original.Id, Version = 3, Title = "Чужое изменение" }));
+                Assert.Equal(1, versioned.Current!.Version); Assert.Equal("Старое название", versioned.Title);
+                versioned.Apply(new DocumentDetail { Id = original.Id, Version = 2, Title = original.Title });
+                Assert.Equal(2, versioned.Current.Version);
+                versioned.ApplyCopyStatus(new DocumentDetail { Id = original.Id, Version = 2,
+                    SharedCopy = new SharedCopyInfo(@"D:\Test\2026\1", false, 0, 1, "Нет диска", DateTimeOffset.UtcNow) });
+                Assert.Contains("Нет диска", versioned.CopySummary); Assert.Contains("Повторить", versioned.CopyAction);
+                Assert.True(versioned.CanCopy);
+                Assert.Throws<InvalidOperationException>(() => versioned.ApplyCopyStatus(new DocumentDetail { Id = original.Id, Version = 3 }));
+                Assert.Equal(2, versioned.Current.Version);
+                using var other = new LocalJournal(data.Configuration);
+                other.OpenLocal().GetAwaiter().GetResult();
+                var editable = new DocumentEditorViewModel(other, new DocumentDetail
+                { Id = Guid.NewGuid(), Year = 2026, Number = 1, RegistrationDate = new DateOnly(2026, 1, 1) }, [employee]);
+                Assert.False(editable.IsReadOnly); editable.IsDirty = true; Assert.True(editable.CanSave);
+                var readOnly = new DocumentEditorViewModel(other, new DocumentDetail
+                { Id = Guid.NewGuid(), Year = 2026, Number = 1, RegistrationDate = new DateOnly(2026, 1, 1), IsArchived = true, Employees = [new Assignment(employee.Id, null)] }, [employee]);
+                Assert.True(readOnly.IsReadOnly); Assert.False(readOnly.CanSave); Assert.False(readOnly.CanManageFiles);
+                Assert.Null(Assert.Single(readOnly.Employees).TransferDate);
+                mainVm.IsBusy = true;
+                WindowLayoutTests.RequestNativeClose(main);
+                Assert.True(main.IsVisible);
+                mainVm.IsBusy = false;
+                main.Width = 1440; main.Height = 900;
+                WindowLayout.Fit(main, center: true);
+                main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                WindowLayoutTests.AssertNativeChromeAndBounds(main);
+                foreach (var window in windows)
+                {
+                    window.WindowState = WindowState.Maximized;
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.Equal(WindowState.Maximized, window.WindowState);
+                    window.WindowState = WindowState.Minimized;
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    Assert.Equal(WindowState.Minimized, window.WindowState);
+                    window.WindowState = WindowState.Normal;
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                }
+                editor.IsDirty = false;
+                app.Shutdown(); complete.SetResult();
+            }
+            catch (Exception ex) { complete.SetException(ex); }
+        });
+        thread.SetApartmentState(ApartmentState.STA); thread.Start();
+        await complete.Task;
+    }
+
+    private void VerifyJournalWorkspace(MainWindow main)
+    {
+        var vm = (MainViewModel)main.DataContext;
+        var grid = (DataGrid)main.FindName("DocumentsGrid");
+        var workspace = (Grid)main.FindName("JournalWorkspace");
+        var actions = (WrapPanel)main.FindName("DocumentActions");
+        var search = (TextBox)main.FindName("SearchBox");
+        var filtersButton = (Button)main.FindName("FiltersAction");
+        Assert.Equal(4, actions.Children.Count);
+        Assert.Same(vm.SearchCommand, Assert.Single(search.InputBindings.OfType<KeyBinding>()).Command);
+        Assert.Same(ApplicationCommands.Open, Assert.Single(grid.InputBindings.OfType<KeyBinding>()).Command);
+        Assert.Contains(main.CommandBindings.OfType<CommandBinding>(), b => b.Command == ApplicationCommands.Find);
+        Assert.Contains(main.InputBindings.OfType<KeyBinding>(), b => b.Key == Key.F5 && b.Command == vm.RefreshCommand);
+        foreach (var (width, height, minimumShare) in new[] { (1360d, 780d, .70), (760d, 520d, .55) })
+        {
+            main.Width = width; main.Height = height;
+            main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.InRange(grid.ActualHeight / workspace.ActualHeight, minimumShare, 1);
+            Assert.InRange(grid.ActualHeight / ((FrameworkElement)main.Content).ActualHeight, width == 760 ? .45 : .60, 1);
+            Assert.True(grid.ActualHeight >= 142);
+            Assert.Equal(48, search.ActualHeight, 1);
+            Assert.Equal(44, actions.ActualHeight, 1);
+            Assert.All(actions.Children.OfType<Button>(), b => Assert.True(b.IsVisible && b.Focusable));
+            output.WriteLine($"Journal {width} x {height}: table {grid.ActualHeight:F0}/{workspace.ActualHeight:F0} DIP ({grid.ActualHeight / workspace.ActualHeight:P0} of workspace).");
+            Capture(main, width == 760 ? "Main-compact" : "Main-table-first");
+        }
+        Assert.Contains(Descendants<ScrollViewer>(grid), s => s.ScrollableWidth > 0);
+        var more = (Button)main.FindName("MoreDocumentActions");
+        Assert.NotNull(new ButtonAutomationPeer(more).GetPattern(PatternInterface.Invoke));
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var menu = more.ContextMenu;
+        Assert.True(menu.IsOpen); Assert.Same(vm, menu.DataContext);
+        var items = menu.Items.OfType<MenuItem>().ToArray();
+        Assert.Equal(7, items.Length);
+        Assert.All(items, item => Assert.True(item.IsVisible && item.Focusable));
+        Assert.Same(vm.ArchiveCommand, items[1].Command); Assert.Same(vm.RestoreCommand, items[2].Command); Assert.Same(vm.DeleteCommand, items[3].Command);
+        vm.SelectedDocument = null;
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.All(items.Take(4), item => Assert.False(item.IsEnabled));
+        vm.SelectedDocument = vm.Documents[0];
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.True(items[0].IsEnabled); Assert.False(items[3].IsEnabled);
+        Assert.Contains("только из архива", items[3].Header.ToString());
+        var archived = vm.Documents[0] with { Id = Guid.NewGuid(), IsArchived = true };
+        vm.Documents.Add(archived); vm.SelectedDocument = archived;
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.True(items[3].IsEnabled);
+        vm.Documents.Remove(archived); menu.IsOpen = false;
+
+        var originalFilter = vm.AppliedFilter;
+        var tableHeight = grid.ActualHeight;
+        var checkFilters = main.Dispatcher.InvokeAsync(() =>
+        {
+            var dialog = Application.Current.Windows.OfType<SearchFiltersWindow>().Single(w => w.IsVisible);
+            try
+            {
+                Assert.Same(main, dialog.Owner); Assert.Same(vm, dialog.DataContext);
+                WindowLayoutTests.AssertNativeChromeAndBounds(dialog);
+                dialog.Width = 430; dialog.Height = 360;
+                main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var scroll = (ScrollViewer)dialog.FindName("FiltersScroll");
+                Assert.True(scroll.ScrollableHeight > 0); Assert.True(scroll.ViewportHeight >= 100);
+                var applied = (TextBlock)dialog.FindName("AppliedFilters");
+                var appliedScroll = (ScrollViewer)dialog.FindName("AppliedFiltersScroll");
+                Assert.True(appliedScroll.IsVisible); Assert.Equal(vm.AppliedFilterSummary, applied.Text);
+                Assert.True(appliedScroll.TransformToAncestor(dialog).Transform(new Point()).X <
+                    ((Button)dialog.FindName("ApplyFilters")).TransformToAncestor(dialog).Transform(new Point()).X);
+                Assert.Equal(tableHeight, grid.ActualHeight, 1);
+                var sender = Descendants<TextBox>(dialog).Single(t => Equals(HintAssist.GetHint(t), "Отправитель"));
+                sender.Text = "Администрация";
+                var state = Descendants<ComboBox>(dialog).Single(c => Equals(HintAssist.GetHint(c), "Состояние"));
+                state.SelectedValue = "all";
+                var date = Descendants<DatePicker>(dialog).Single(d => Equals(HintAssist.GetHint(d), "Регистрация с"));
+                Assert.Equal(search.ActualHeight, date.ActualHeight, 1); Assert.Equal(search.ActualHeight, state.ActualHeight, 1);
+                foreach (var field in new FrameworkElement[] { sender, (ComboBox)dialog.FindName("PageSizeChoice") })
+                {
+                    field.BringIntoView(); field.Focus();
+                    main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                    AssertInViewport(field, scroll); Assert.True(field.IsKeyboardFocusWithin);
+                }
+                Assert.All(Descendants<TextBox>(dialog).Where(t => t.TemplatedParent is null && HintAssist.GetHint(t)?.ToString() is { Length: > 0 }), t => Assert.NotEmpty(AutomationProperties.GetName(t)));
+                Capture(dialog, "Filters-compact-scrolled");
+            }
+            finally { dialog.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        filtersButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        checkFilters.Task.GetAwaiter().GetResult();
+        Assert.Same(originalFilter, vm.AppliedFilter); Assert.True(vm.HasPendingFilters);
+        Assert.True(((TextBlock)main.FindName("PendingFiltersStatus")).IsVisible);
+        var apply = new SearchFiltersWindow(vm) { Owner = main };
+        apply.Show();
+        Assert.Equal("all", vm.Archive); Assert.Equal(50, vm.PageSize); Assert.Equal("number", vm.Sort);
+        ((Button)apply.FindName("ApplyFilters")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitUntilIdle(vm); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.False(apply.IsVisible); Assert.False(vm.HasPendingFilters);
+        Assert.Equal("Администрация", vm.AppliedFilter!.Sender); Assert.Equal("all", vm.AppliedFilter.Archive);
+        Assert.Single(vm.Documents);
+        Assert.Contains("2", filtersButton.Content.ToString());
+        Assert.Contains("Все", ((TextBlock)main.FindName("AppliedFiltersStatus")).Text);
+        Assert.Contains("Отправитель: Администрация", vm.AppliedFilterSummary);
+        vm.Sender = "Не применять";
+        var refresh = vm.RefreshCommand.ExecuteAsync(null); WaitUntilIdle(vm); refresh.GetAwaiter().GetResult();
+        Assert.Equal("Администрация", vm.AppliedFilter.Sender); Assert.True(vm.HasPendingFilters); Assert.Single(vm.Documents);
+        var reset = new SearchFiltersWindow(vm) { Owner = main };
+        reset.Show();
+        ((Button)reset.FindName("ResetFilters")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitUntilIdle(vm); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.False(reset.IsVisible); Assert.False(vm.HasPendingFilters);
+        Assert.Equal("active", vm.AppliedFilter.Archive); Assert.Equal("", vm.Sender);
+        Assert.Contains("0", filtersButton.Content.ToString());
+        Assert.Equal(Visibility.Collapsed, ((TextBlock)main.FindName("PendingFiltersStatus")).Visibility);
+
+        var previousMinimum = new Size(main.MinWidth, main.MinHeight);
+        main.MinWidth = 640; main.MinHeight = 343; main.Width = 640; main.Height = 343; main.FontSize = 18;
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        var outer = (ScrollViewer)main.FindName("MainScroll");
+        Assert.True(outer.ScrollableHeight > 0);
+        search.BringIntoView();
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        AssertInViewport(search, outer);
+        var pagination = workspace.Children.OfType<DockPanel>().Single();
+        outer.ScrollToBottom();
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.All(Descendants<Button>(pagination), button => AssertInViewport(button, outer));
+        Assert.InRange(grid.ActualHeight, 142, 420);
+        Capture(main, "Main-640x343-large-font");
+        main.MinWidth = previousMinimum.Width; main.MinHeight = previousMinimum.Height;
+        main.Width = 1360; main.Height = 780; main.FontSize = 14; outer.ScrollToTop();
+    }
+
+    private static void VerifyCompactDialogs(IEnumerable<Window> windows)
+    {
+        foreach (var window in windows)
+        {
+            var minimum = new Size(window.MinWidth, window.MinHeight);
+            window.MinWidth = 400; window.MinHeight = 343; window.Width = 400; window.Height = 343;
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var scroll = Descendants<ScrollViewer>(window).First(s => s.Content is StackPanel);
+            Assert.True(scroll.ViewportHeight >= 60);
+            foreach (var field in ((Panel)scroll.Content).Children.OfType<FrameworkElement>())
+            {
+                if (field.Visibility != Visibility.Visible || field.ActualHeight > scroll.ViewportHeight) continue;
+                field.BringIntoView();
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                AssertInViewport(field, scroll);
+            }
+            var buttons = Descendants<Button>(window).Where(b => b.IsCancel || Equals(b.Content, "Сохранить") || b.Name == "Save").ToArray();
+            Assert.Equal(2, buttons.Length); Assert.All(buttons, b => Assert.True(b.IsVisible && b.Focusable));
+            var root = (FrameworkElement)window.Content;
+            Assert.All(buttons, b => Assert.True(new Rect(root.RenderSize).Contains(b.TransformToAncestor(root).TransformBounds(new Rect(b.RenderSize)))));
+            Capture(window, window.GetType().Name + "-compact");
+            window.MinWidth = minimum.Width; window.MinHeight = minimum.Height;
+        }
+    }
+
+    private static void VerifySharedCopyDisclosure(LocalJournal api, DocumentDetail document, Window owner)
+    {
+        var editor = new DocumentEditorViewModel(api, document, []);
+        var window = new DocumentEditorWindow(editor) { Owner = owner, Width = 640, Height = 480 };
+        window.Show();
+        try
+        {
+            ((TabControl)window.FindName("DocumentTabs")).SelectedItem = window.FindName("FilesTab");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var details = (Expander)window.FindName("SharedCopyDetails");
+            ChangeExpansionAndWait(details, expanded: true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
+                SharedCopy = new SharedCopyInfo(@"D:\Synthetic\2025\1", true, 0, 1, "Синтетическая ошибка", DateTimeOffset.UtcNow)
+                { RegistrationMismatch = true, MoveTargetFolder = @"D:\Synthetic\2026\2" } }));
+            Assert.True(details.IsExpanded); Assert.Contains("остановлено", details.Header.ToString());
+            var status = (TextBlock)window.FindName("SharedCopyStatus");
+            Assert.Contains(@"D:\Synthetic\2025\1", status.Text); Assert.Contains(@"D:\Synthetic\2026\2", status.Text);
+            var move = (Button)window.FindName("MoveFolderAction");
+            Assert.True(move.IsEnabled); Assert.False(((Button)window.FindName("SharedCopyAction")).IsEnabled);
+            var scroll = (ScrollViewer)window.FindName("FileDetailsScroll");
+            move.BringIntoView(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            AssertInViewport(move, scroll); Assert.True(move.Focus());
+            ChangeExpansionAndWait(details, expanded: false);
+            Assert.Contains("остановлено", details.Header.ToString());
+            Capture(window, "Editor-copy-attention");
+        }
+        finally { window.Close(); }
+    }
+
+    private static void VerifyPdfSelection(LocalJournal api, Window owner)
+    {
+        PdfTextLine[] lines = [new("Первая строка", .1, .1, .03, Width: .45), new("Вторая строка", .1, .15, .03, Width: .4),
+            new("Тема со страницы", .1, .35, .03, Width: .6), new(new string('Ж', 501), .1, .7, .03, Width: .7),
+            new("11.11.2026 № 04-04/151", .1, .5, .03, Width: .5)];
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+        {
+            drawing.DrawRectangle(Brushes.White, null, new Rect(0, 0, 600, 800));
+            foreach (var line in lines.Take(3))
+                drawing.DrawText(new FormattedText(line.Text, System.Globalization.CultureInfo.GetCultureInfo("ru-RU"), FlowDirection.LeftToRight,
+                    new Typeface("Arial"), 16, Brushes.Black, 1), new Point(line.Left * 600, line.Top * 800));
+        }
+        var image = new RenderTargetBitmap(600, 800, 96, 96, PixelFormats.Pbgra32); image.Render(visual); image.Freeze();
+        var result = new PdfImportResult("Синтетический текст", "Только синтетический PDF", new("Автоподсказка отправителя", "Автоподсказка темы"), "Проверьте текст.")
+            { PageImage = image, Lines = lines, CanSelectText = true };
+        var empty = new PdfSuggestionsWindow(result, new DocumentEditorViewModel(api, null, []));
+        Assert.Null(empty.Selection);
+        Assert.Contains("добавится во вложения", ((TextBlock)empty.FindName("ApplyNotice")).Text);
+        empty.Dispatcher.InvokeAsync(() => ((Button)empty.FindName("ApplySelection")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        Assert.True(empty.ShowDialog());
+        Assert.Equal(new PdfSuggestions("Автоподсказка отправителя", "Автоподсказка темы"), empty.Selection);
+        var editor = new DocumentEditorViewModel(api, null, []) { Sender = "Ручной отправитель карточки", Title = "Ручная тема карточки", Content = "Содержание карточки" };
+        var preview = new PdfSuggestionsWindow(result, editor) { Owner = owner };
+        var sender = (TextBox)preview.FindName("SenderValue"); var title = (TextBox)preview.FindName("TitleValue");
+        var selectSender = (Button)preview.FindName("SelectSender"); var selectTitle = (Button)preview.FindName("SelectTitle");
+        var status = (TextBlock)preview.FindName("SelectionStatus");
+        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var operation = preview.Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                Assert.All(new[] { selectSender, selectTitle }, button =>
+                {
+                    Assert.True(button.IsEnabled); Assert.True(button.Focusable);
+                    Assert.NotEmpty(AutomationProperties.GetName(button));
+                    Assert.NotNull(new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke));
+                });
+                preview.SelectRegion(new(0, 0, 1, 1));
+                Assert.Equal("Автоподсказка отправителя", sender.Text);
+                Click(selectSender); preview.SelectRegion(new(.08, .08, .5, .13));
+                Assert.Equal("Первая строка Вторая строка", sender.Text);
+                Assert.Equal("Автоподсказка темы", title.Text);
+                Click(selectTitle); preview.SelectRegion(new(.08, .33, .65, .08));
+                Assert.Equal("Тема со страницы", title.Text);
+                sender.Text = "Исправленный отправитель";
+                Click(selectSender); preview.SelectRegion(new(.8, .8, .1, .1));
+                Assert.Equal("Исправленный отправитель", sender.Text);
+                Assert.Contains("нет целых", status.Text);
+                Click(selectSender); preview.SelectRegion(new(1.1, .1, .2, .1));
+                Assert.Equal("Исправленный отправитель", sender.Text);
+                Click(selectTitle); preview.SelectRegion(new(.08, .68, .75, .08));
+                Assert.Equal("Тема со страницы", title.Text); Assert.Contains("500", status.Text);
+                var date = (TextBox)preview.FindName("DateValue"); var number = (TextBox)preview.FindName("NumberValue");
+                date.Text = "12112026"; Assert.Equal("12.11.2026", date.Text);
+                Click((Button)preview.FindName("SelectDate")); preview.SelectRegion(new(.08, .48, .6, .08));
+                Assert.Equal("11.11.2026", date.Text);
+                Click((Button)preview.FindName("SelectNumber")); preview.SelectRegion(new(.08, .48, .6, .08));
+                Assert.Equal("04-04/151", number.Text);
+                date.Clear(); number.Clear();
+
+                var layer = (Canvas)preview.FindName("SelectionLayer"); var page = (Image)preview.FindName("PageImage");
+                var scroll = (ScrollViewer)preview.FindName("PreviewScroll"); var zoom = (Slider)preview.FindName("Zoom");
+                preview.MinWidth = 640;
+                foreach (var width in new[] { 1200d, 760d, 640d })
+                {
+                    preview.Width = width;
+                    preview.Height = width <= 760 ? preview.MinHeight : 820;
+                    foreach (var scale in new[] { 1d, 3d })
+                    {
+                        zoom.Value = scale;
+                        preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        scroll.ScrollToHorizontalOffset(60); scroll.ScrollToVerticalOffset(150);
+                        preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        Assert.Equal(new Rect(layer.RenderSize), page.TransformToVisual(layer).TransformBounds(new Rect(page.RenderSize)));
+                        Assert.True(scroll.ViewportHeight >= 60, $"PDF {width}, {scale}×: preview viewport {scroll.ViewportHeight}");
+                        var layout = (Grid)preview.FindName("PdfLayout");
+                        var fields = (ScrollViewer)preview.FindName("FieldsScroll");
+                        Assert.Equal(width == 640 ? 2 : 0, Grid.GetRow(fields));
+                        Assert.True(fields.ViewportHeight >= 100);
+                        Assert.True(layout.ActualWidth > 0);
+                        var root = (FrameworkElement)preview.Content;
+                        Assert.True(new Rect(root.RenderSize).Contains(status.TransformToAncestor(root).TransformBounds(new Rect(status.RenderSize))));
+                        var first = layer.TranslatePoint(new(layer.ActualWidth * .1, layer.ActualHeight * .1), scroll);
+                        var last = layer.TranslatePoint(new(layer.ActualWidth * .6, layer.ActualHeight * .2), scroll);
+                        var area = PdfTextSelection.Normalize(scroll.TranslatePoint(last, layer), scroll.TranslatePoint(first, layer), layer.RenderSize);
+                        Assert.Equal(.1, area.Left, 8); Assert.Equal(.1, area.Top, 8);
+                        Assert.Equal(.5, area.Width, 8); Assert.Equal(.1, area.Height, 8);
+                        Assert.True(PdfTextSelection.Normalize(new(-30, 20), new(-1, 80), layer.RenderSize).IsEmpty);
+                        if (scale > 1) { Assert.True(scroll.HorizontalOffset > 0); Assert.True(scroll.VerticalOffset > 0); }
+                    }
+                }
+                title.BringIntoView();
+                preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(title.Focus()); Assert.False(title.IsReadOnly); Assert.Equal(500, title.MaxLength);
+                var fieldsScroll = (ScrollViewer)preview.FindName("FieldsScroll");
+                AssertInViewport(title, fieldsScroll);
+                var apply = (Button)preview.FindName("ApplySelection");
+                apply.BringIntoView(); preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                AssertInViewport(apply, (ScrollViewer)preview.FindName("PdfScroll"));
+                Capture(preview, "PDF-stacked-compact");
+                title.SelectAll(); title.SelectedText = "Ручная правка темы";
+                Assert.Null(preview.Selection);
+                Click((Button)preview.FindName("ApplySelection"));
+            }
+            finally { if (preview.IsVisible) preview.Close(); }
+        });
+        var applied = preview.ShowDialog();
+        operation.Task.GetAwaiter().GetResult();
+        Assert.True(applied);
+        Assert.Equal(new PdfSuggestions("Исправленный отправитель", "Ручная правка темы"), preview.Selection);
+        Assert.Equal("Ручной отправитель карточки", editor.Sender); Assert.Equal("Ручная тема карточки", editor.Title);
+        editor.ApplyPdfSuggestions(preview.Selection!);
+        Assert.Equal("Ручной отправитель карточки", editor.Sender); Assert.Equal("Ручная тема карточки", editor.Title);
+        Assert.Equal("Содержание карточки", editor.Content); Assert.Empty(editor.Attachments);
+    }
+
+    [Fact]
+    public async Task Main_filter_badges_track_applied_conditions_without_applying_drafts_on_refresh()
+    {
+        using var data = new ClientDatabase();
+        await data.Journal.Save(null, new());
+        await data.Journal.SaveEmployee(null, new("Синтетический сотрудник", true));
+        var vm = new MainViewModel(data.Journal);
+        await vm.Initialize();
+        var original = vm.AppliedFilter;
+        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 0", vm.FilterButtonText);
+        var notifications = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.HasPendingFilters)) notifications++; };
+        vm.Text = "Поиск"; vm.Year = "2026"; vm.Number = "1";
+        vm.DateFrom = new(2026, 1, 1); vm.DateTo = new(2026, 12, 31);
+        vm.IncomingFrom = new(2026, 2, 1); vm.IncomingTo = new(2026, 2, 28);
+        vm.IncomingNumber = "ИСХ-1"; vm.Sender = "Отправитель"; vm.Title = "Тема"; vm.Content = "Содержание";
+        vm.Employee = vm.EmployeeOptions.Single(e => e.Id != Guid.Empty);
+        vm.TransferFrom = new(2026, 3, 1); vm.TransferTo = new(2026, 3, 31);
+        vm.Archive = "all"; vm.Sort = "title"; vm.Descending = false; vm.PageSize = 25;
+        Assert.Equal(18, notifications); Assert.True(vm.HasPendingFilters);
+        Assert.Same(original, vm.AppliedFilter); Assert.Equal("Фильтры · 0", vm.FilterButtonText);
+        await vm.RefreshCommand.ExecuteAsync(null);
+        Assert.True(vm.HasPendingFilters); Assert.Single(vm.Documents); Assert.Same(original, vm.AppliedFilter);
+        await vm.SearchCommand.ExecuteAsync(null);
+        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 12", vm.FilterButtonText);
+        Assert.Equal("title", vm.AppliedFilter!.Sort); Assert.Equal(25, vm.AppliedFilter.PageSize);
+        foreach (var text in new[] { "Поиск: Поиск", "Год: 2026", "№ регистрации: 1", "01.01.2026", "28.02.2026", "31.03.2026",
+            "ИСХ-1", "Отправитель", "Тема", "Содержание", "Синтетический сотрудник", "Состояние: Все", "↑", "25 строк" })
+            Assert.Contains(text, vm.AppliedFilterSummary);
+        await vm.ResetCommand.ExecuteAsync(null);
+        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 0", vm.FilterButtonText); Assert.Single(vm.Documents);
+        Assert.All(new[] { vm.Text, vm.Year, vm.Number, vm.IncomingNumber, vm.Sender, vm.Title, vm.Content }, Assert.Empty);
+        Assert.All(new[] { vm.DateFrom, vm.DateTo, vm.IncomingFrom, vm.IncomingTo, vm.TransferFrom, vm.TransferTo }, date => Assert.Null(date));
+        Assert.Equal(Guid.Empty, vm.Employee!.Id); Assert.Equal("active", vm.Archive);
+        Assert.Equal("number", vm.Sort); Assert.True(vm.Descending); Assert.Equal(50, vm.PageSize);
+    }
+
+    [Fact]
+    public async Task Attachment_actions_distinguish_pending_saved_dirty_busy_and_archived_files()
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        var path = Path.Combine(Path.GetDirectoryName(data.Configuration["Storage:Root"])!, "synthetic-attachment.txt");
+        File.WriteAllText(path, "Синтетическое вложение");
+        editor.StageFile(path); editor.SelectedAttachment = Assert.Single(editor.Attachments);
+        Assert.True(editor.CanDeleteAttachment); Assert.False(editor.CanReadAttachment);
+        await editor.SaveCommand.ExecuteAsync(null);
+        editor.SelectedAttachment = Assert.Single(editor.Attachments);
+        Assert.True(editor.CanReadAttachment); Assert.True(editor.CanDeleteAttachment);
+        editor.IsDirty = true;
+        Assert.True(editor.CanReadAttachment); Assert.False(editor.CanDeleteAttachment); Assert.False(editor.CanAddFiles);
+        editor.IsBusy = true;
+        Assert.False(editor.CanReadAttachment); Assert.False(editor.CanDeleteAttachment);
+        editor.IsBusy = editor.IsDirty = false;
+        var archived = await data.Journal.GetDocument(editor.Current!.Id);
+        archived.IsArchived = true;
+        var archiveEditor = new DocumentEditorViewModel(data.Journal, archived, []) { SelectedAttachment = archived.Attachments[0] };
+        Assert.True(archiveEditor.CanReadAttachment); Assert.False(archiveEditor.CanDeleteAttachment); Assert.False(archiveEditor.CanAddFiles);
+        editor.SelectedAttachment = null;
+        Assert.False(editor.CanReadAttachment); Assert.False(editor.CanDeleteAttachment);
+        Assert.Equal("Синтетическое вложение", File.ReadAllText(path));
+    }
+
+    [Theory][InlineData("")][InlineData("Несохранённые правки")]
+    public async Task Editor_blocks_editing_until_the_pending_save_has_finished(string title)
+    {
+        using var data = new ClientDatabase();
+        var api = data.Journal;
+        await using var db = data.Source.CreateDbContext();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var busy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var editor = new DocumentEditorViewModel(api, null, []) { Title = title };
+        var notifications = new List<string?>();
+        editor.PropertyChanged += (_, e) =>
+        {
+            notifications.Add(e.PropertyName);
+            if (e.PropertyName == nameof(editor.CanManageFiles) && editor.IsBusy) busy.TrySetResult();
+        };
+        var pending = Task.Run(() => editor.SaveCommand.ExecuteAsync(null));
+        try
+        {
+            await busy.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(editor.IsBusy); Assert.False(editor.CanEdit); Assert.True(editor.IsReadOnly);
+            Assert.False(editor.CanSave); Assert.False(editor.CanManageFiles);
+            Assert.Contains(nameof(editor.CanEdit), notifications); Assert.Contains(nameof(editor.IsReadOnly), notifications);
+        }
+        finally
+        {
+            await transaction.RollbackAsync();
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.False(editor.IsBusy); Assert.True(editor.CanEdit); Assert.False(editor.IsReadOnly);
+        Assert.False(editor.CanSave); Assert.False(editor.IsDirty);
+        Assert.Equal(editor.Title, editor.Current!.Title);
+        Assert.Equal(title, editor.Current.Title);
+        Assert.Empty(editor.Current.Sender); Assert.Empty(editor.Current.IncomingNumber); Assert.Empty(editor.Current.Content);
+        Assert.Null(editor.Current.IncomingDate); Assert.Empty(editor.Current.Employees);
+    }
+
+    [Fact] public async Task Editor_separates_registration_correction_from_normal_editing_and_applies_the_new_date_and_version()
+    {
+        using var data = new ClientDatabase(); var journal = data.Journal;
+        var original = await journal.Save(null, new() { RegistrationDate = new(2466, 1, 1), Title = "Не менять" });
+        var editor = new DocumentEditorViewModel(journal, original, []);
+        Assert.False(editor.CanEditRegistrationDate); Assert.True(editor.CanCorrectRegistration);
+        editor.IsDirty = true; Assert.False(editor.CanCorrectRegistration); editor.IsDirty = false;
+        editor.IsBusy = true; Assert.False(editor.CanCorrectRegistration); editor.IsBusy = false;
+        var result = await journal.CorrectRegistration(original.Id, new(new(2467, 2, 3), 2467, 20, "Исправление", original.Version));
+        editor.Apply(result);
+        Assert.Equal(new DateTime(2467, 2, 3), editor.RegistrationDate); Assert.Equal(20, editor.Current!.Number);
+        Assert.Equal(original.Version + 1, editor.Current.Version); Assert.False(editor.IsDirty); Assert.False(editor.CanSave);
+        Assert.Equal("Не менять", editor.Title); Assert.False(editor.CanEditRegistrationDate);
+        editor.ApplyCopyStatus(new DocumentDetail { Id = result.Id, Version = result.Version,
+            SharedCopy = new SharedCopyInfo(@"D:\Previous\2466\1", true, 1, 1, null, null) { RegistrationMismatch = true } });
+        Assert.False(editor.CanCopy); Assert.Contains("папка осталась прежней", editor.CopySummary); Assert.Contains("остановлено", editor.CopySummary);
+    }
+
+    [Fact] public async Task Editor_exposes_a_separate_confirmed_move_with_both_paths_and_pending_retry_without_losing_attachments()
+    {
+        using var data = new ClientDatabase(); var journal = data.Journal;
+        var d = await journal.Save(null, new());
+        var attachment = new AttachmentInfo(Guid.NewGuid(), "pending.bin", 2, DateTimeOffset.UtcNow);
+        var copy = new SharedCopyInfo(@"D:\Test\2025\1", true, 0, 1, null, null)
+        { RegistrationMismatch = true, MoveTargetFolder = @"D:\Test\2026\25" };
+        d.SharedCopy = copy; d.Attachments = [attachment];
+        var editor = new DocumentEditorViewModel(journal, d, []);
+        Assert.True(editor.CanMoveFolder); Assert.False(editor.CanCopy); Assert.Contains("Перенести", editor.MoveAction);
+        var confirmation = DocumentEditorWindow.MoveConfirmation(d);
+        Assert.Contains(copy.Folder, confirmation); Assert.Contains(copy.MoveTargetFolder, confirmation); Assert.Contains("не объединяются", confirmation); Assert.Contains("отдельное действие", confirmation);
+        editor.IsDirty = true; Assert.False(editor.CanMoveFolder); editor.IsDirty = false;
+        editor.IsBusy = true; Assert.False(editor.CanMoveFolder); editor.IsBusy = false;
+        editor.ApplyCopyStatus(new DocumentDetail { Id = d.Id, Version = d.Version, Attachments = [attachment],
+            SharedCopy = copy with { MovePending = true, MoveError = "Нет диска", MoveAttemptAt = DateTimeOffset.UtcNow } });
+        Assert.True(editor.CanMoveFolder); Assert.False(editor.CanCorrectRegistration); Assert.False(editor.CanCopy);
+        Assert.Contains("Повторить перенос", editor.MoveAction); Assert.Contains("Нет диска", editor.CopySummary); Assert.Contains("может уже быть", editor.CopySummary);
+        Assert.Equal(attachment, Assert.Single(editor.Attachments)); Assert.False(editor.IsDirty);
+        editor.ApplyCopyStatus(new DocumentDetail { Id = d.Id, Version = d.Version, Attachments = [attachment], SharedCopy = copy with
+            { Folder = copy.MoveTargetFolder!, RegistrationMismatch = false, MovePending = false } });
+        Assert.False(editor.CanMoveFolder); Assert.True(editor.CanCopy); Assert.True(editor.CanCorrectRegistration); Assert.Equal(attachment, Assert.Single(editor.Attachments));
+    }
+
+    private static void ChangeExpansionAndWait(Expander expander, bool expanded, Action? change = null)
+    {
+        expander.ApplyTemplate();
+        var frame = new DispatcherFrame();
+        bool HasSettled()
+        {
+            if (expander.IsExpanded != expanded || expander.Template.FindName("PART_Content", expander) is not FrameworkElement content) return false;
+            return expanded ? content.IsVisible && content.ActualHeight > 0 &&
+                expander.Template.FindName("ContentPanel", expander) is UIElement { Opacity: 1 }
+                : content.Visibility == Visibility.Collapsed;
+        }
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) => { if (HasSettled() || DateTime.UtcNow >= deadline) frame.Continue = false; };
+        try
+        {
+            if (change is not null) change();
+            else
+            {
+                var provider = Assert.IsAssignableFrom<System.Windows.Automation.Provider.IExpandCollapseProvider>(new ExpanderAutomationPeer(expander).GetPattern(PatternInterface.ExpandCollapse));
+                if (expanded) provider.Expand(); else provider.Collapse();
+            }
+            // MaterialDesign changes content visibility on an animation tick, not when the dispatcher first becomes idle.
+            if (!HasSettled()) { timer.Start(); Dispatcher.PushFrame(frame); }
+            Assert.True(HasSettled(), $"{expander.Name}: transition to {(expanded ? "Expanded" : "Collapsed")} did not complete; IsExpanded={expander.IsExpanded}, visible={expander.IsVisible}.");
+            Assert.Equal(expanded, expander.IsExpanded);
+            expander.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        }
+        finally { timer.Stop(); }
+    }
+
+    private static void WaitUntilIdle(MainViewModel vm)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        timer.Tick += (_, _) =>
+        {
+            if (!vm.IsBusy || DateTime.UtcNow > deadline) frame.Continue = false;
+        };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        Assert.False(vm.IsBusy);
+    }
+
+    private static void Capture(Window window, string name)
+    {
+        if (Environment.GetEnvironmentVariable("JOURNAL_UI_CAPTURE_DIR") is not { Length: > 0 } directory) return;
+        Directory.CreateDirectory(directory);
+        var view = (FrameworkElement)window.Content;
+        var image = new RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth), (int)Math.Ceiling(view.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+        {
+            var bounds = new Rect(0, 0, view.ActualWidth, view.ActualHeight);
+            drawing.DrawRectangle(window.Background, null, bounds);
+            drawing.DrawRectangle(new VisualBrush(view), null, bounds);
+        }
+        image.Render(visual);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(image));
+        using var file = File.Create(Path.Combine(directory, name + ".png")); encoder.Save(file);
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var descendant in Descendants<T>(child)) yield return descendant;
+        }
+    }
+
+    private static void AssertInViewport(FrameworkElement element, ScrollViewer scroll)
+    {
+        var presenter = (ScrollContentPresenter)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
+        var bounds = element.TransformToAncestor(presenter).TransformBounds(new Rect(element.RenderSize));
+        var viewport = new Rect(presenter.RenderSize); viewport.Inflate(1, 1);
+        Assert.True(viewport.Contains(bounds), $"{element.Name} bounds {bounds} outside {scroll.Name} viewport {viewport}");
+    }
+
+}

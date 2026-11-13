@@ -1,0 +1,199 @@
+using System.Collections.ObjectModel;
+using Journal.Data;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Journal.Contracts;
+
+namespace Journal.Client;
+
+public partial class MainViewModel(LocalJournal journal) : ObservableObject
+{
+    public LocalJournal Journal { get; } = journal;
+    public string Account => "Локальный журнал — без авторизации";
+    public ObservableCollection<DocumentRow> Documents { get; } = [];
+    public ObservableCollection<EmployeeInfo> EmployeeOptions { get; } = [];
+    public ObservableCollection<EmployeeInfo> Staff { get; } = [];
+    public ObservableCollection<AuditRow> History { get; } = [];
+    public Dictionary<string, string> Archives { get; } = new() { ["active"] = "Текущие", ["archived"] = "Архив", ["all"] = "Все" };
+    public Dictionary<string, string> Sorts { get; } = new() { ["number"] = "Регистрационный номер", ["date"] = "Дата регистрации", ["incomingDate"] = "Дата входящего", ["incomingNumber"] = "№ входящего", ["sender"] = "Отправитель", ["title"] = "Название" };
+    public int[] PageSizes { get; } = [25, 50, 100, 200];
+    public DocumentFilter? AppliedFilter { get; private set; }
+    private object? appliedDraft;
+    private object Draft => (Text, Year, Number, DateFrom, DateTo, IncomingFrom, IncomingTo, IncomingNumber,
+        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, Sort, Descending, PageSize);
+    public bool HasPendingFilters => appliedDraft is not null && !appliedDraft.Equals(Draft);
+    public string FilterButtonText => $"Фильтры · {AppliedConditions.Count}";
+    public string AppliedSearchSummary => AppliedFilter is { } f
+        ? $"Применено: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
+    public string AppliedFilterSummary => AppliedFilter is { } f
+        ? string.Join("\n", new[] { $"Состояние: {Archives[f.Archive]}" }.Concat(AppliedConditions)
+            .Append($"Порядок: {Sorts[f.Sort]} {(f.Descending ? "↓" : "↑")} · {f.PageSize} строк на странице")) : "Поиск ещё не выполнен";
+    private List<string> AppliedConditions
+    {
+        get
+        {
+            var conditions = new List<string>();
+            if (AppliedFilter is not { } f) return conditions;
+            void TextCondition(string label, string? value) { if (!string.IsNullOrWhiteSpace(value)) conditions.Add($"{label}: {value}"); }
+            void Period(string label, DateOnly? from, DateOnly? to) { if (from.HasValue || to.HasValue) conditions.Add($"{label}: {from?.ToString("dd.MM.yyyy") ?? "…"} — {to?.ToString("dd.MM.yyyy") ?? "…"}"); }
+            TextCondition("Поиск", f.Text); TextCondition("Год", f.Year?.ToString()); TextCondition("№ регистрации", f.Number?.ToString());
+            Period("Регистрация", f.DateFrom, f.DateTo);
+            TextCondition("Отправитель", f.Sender); TextCondition("Название", f.Title); TextCondition("Содержание", f.Content);
+            TextCondition("№ входящего", f.IncomingNumber); Period("Дата входящего", f.IncomingFrom, f.IncomingTo);
+            if (f.EmployeeId is { } id) conditions.Add($"Сотрудник: {EmployeeOptions.FirstOrDefault(e => e.Id == id)?.FullName ?? id.ToString()}");
+            Period("Передача", f.TransferFrom, f.TransferTo);
+            if (f.Archive != "active") conditions.Add($"Состояние: {Archives[f.Archive]}");
+            return conditions;
+        }
+    }
+    private int auditPage = 1;
+    private long documentTotal;
+    private long auditTotal;
+
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsIdle))] private bool isBusy;
+    public bool IsIdle => !IsBusy;
+    [ObservableProperty] private string status = "Готово";
+    [ObservableProperty] private string auditStatus = "";
+    [ObservableProperty] private string auditScope = "Документ и период (UTC)";
+    [ObservableProperty] private DocumentRow? selectedDocument;
+    [ObservableProperty] private EmployeeInfo? selectedStaff;
+    [ObservableProperty] private AuditRow? selectedAudit;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string text = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string year = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string number = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? dateFrom;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? dateTo;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? incomingFrom;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? incomingTo;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string incomingNumber = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string sender = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string title = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string content = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private EmployeeInfo? employee;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? transferFrom;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? transferTo;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string archive = "active";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string sort = "number";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private bool descending = true;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private int pageSize = 50;
+    [ObservableProperty] private string auditDocumentId = "";
+    [ObservableProperty] private string auditText = "";
+    [ObservableProperty] private DateTime? auditFrom;
+    [ObservableProperty] private DateTime? auditTo;
+
+    public async Task Work(Func<Task> action)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try { await Ui.Run(action); }
+        finally { IsBusy = false; }
+    }
+
+    public Task Initialize() => Work(async () =>
+    {
+        await LoadDirectories();
+        await SearchCore(BuildFilter(), applyDraft: true);
+        await AuditCore();
+    });
+
+    public async Task LoadDirectories()
+    {
+        var selected = Employee?.Id;
+        var staff = await Journal.Employees();
+        Staff.Clear(); EmployeeOptions.Clear();
+        EmployeeOptions.Add(new EmployeeInfo(Guid.Empty, "Все сотрудники", true));
+        foreach (var e in staff) { Staff.Add(e); EmployeeOptions.Add(e); }
+        Employee = EmployeeOptions.FirstOrDefault(e => e.Id == selected) ?? EmployeeOptions[0];
+    }
+
+    private static DateOnly? Date(DateTime? value) => value.HasValue ? DateOnly.FromDateTime(value.Value) : null;
+    private DocumentFilter BuildFilter()
+    {
+        int? y = string.IsNullOrWhiteSpace(Year) ? null : int.TryParse(Year, out var parsedYear) ? parsedYear : throw new ArgumentException("Год должен быть числом.");
+        long? n = string.IsNullOrWhiteSpace(Number) ? null : long.TryParse(Number, out var parsedNumber) ? parsedNumber : throw new ArgumentException("Номер должен быть числом.");
+        var f = new DocumentFilter
+        {
+            Text = Text, Year = y, Number = n, DateFrom = Date(DateFrom), DateTo = Date(DateTo), IncomingFrom = Date(IncomingFrom),
+            IncomingTo = Date(IncomingTo), IncomingNumber = IncomingNumber, Sender = Sender, Title = Title, Content = Content,
+            EmployeeId = Employee?.Id == Guid.Empty ? null : Employee?.Id, TransferFrom = Date(TransferFrom), TransferTo = Date(TransferTo),
+            Archive = Archive, Sort = Sort, Descending = Descending, PageSize = PageSize
+        };
+        if (Rules.Validate(f) is { } error) throw new ArgumentException(error);
+        return f;
+    }
+
+    private async Task SearchCore(DocumentFilter f, bool applyDraft = false)
+    {
+        var result = await Journal.Search(f);
+        if (result.Items.Count == 0 && f.Page > 1)
+        {
+            f.Page = Math.Max(1, (int)Math.Ceiling((double)result.Total / f.PageSize));
+            result = await Journal.Search(f);
+        }
+        Documents.Clear();
+        foreach (var row in result.Items) Documents.Add(row);
+        documentTotal = result.Total;
+        AppliedFilter = f;
+        if (applyDraft) appliedDraft = Draft;
+        OnPropertyChanged(nameof(HasPendingFilters)); OnPropertyChanged(nameof(FilterButtonText));
+        OnPropertyChanged(nameof(AppliedSearchSummary)); OnPropertyChanged(nameof(AppliedFilterSummary));
+        Status = $"Найдено: {result.Total} · Страница {f.Page} из {Math.Max(1, (long)Math.Ceiling((double)result.Total / f.PageSize))}";
+    }
+
+    [RelayCommand] private Task SearchAsync() => Work(() => SearchCore(BuildFilter(), applyDraft: true));
+    [RelayCommand] private Task RefreshAsync() => Work(() => SearchCore(AppliedFilter ?? BuildFilter()));
+    [RelayCommand] private Task PreviousAsync() => Work(async () =>
+    {
+        if (AppliedFilter is not { Page: > 1 } f) return;
+        var old = f.Page; f.Page--;
+        try { await SearchCore(f); } catch { f.Page = old; throw; }
+    });
+    [RelayCommand] private Task NextAsync() => Work(async () =>
+    {
+        if (AppliedFilter is not { } f || (long)f.Page * f.PageSize >= documentTotal) return;
+        var old = f.Page; f.Page++;
+        try { await SearchCore(f); } catch { f.Page = old; throw; }
+    });
+    [RelayCommand] private Task ResetAsync()
+    {
+        Text = Year = Number = IncomingNumber = Sender = Title = Content = "";
+        DateFrom = DateTo = IncomingFrom = IncomingTo = TransferFrom = TransferTo = null;
+        Employee = EmployeeOptions.FirstOrDefault(); Archive = "active"; Sort = "number"; Descending = true; PageSize = 50;
+        return SearchAsync();
+    }
+
+    [RelayCommand] private Task ArchiveAsync() => ChangeState("archive", "Отправить выбранный документ в архив?");
+    [RelayCommand] private Task RestoreAsync() => ChangeState("restore", "Восстановить выбранный документ из архива?");
+    private Task ChangeState(string action, string question) => Work(async () =>
+    {
+        if (SelectedDocument is not { } row || !Ui.Confirm(question)) return;
+        await Journal.Archive(row.Id, row.Version, action == "archive");
+        await SearchCore(AppliedFilter ?? BuildFilter());
+    });
+    [RelayCommand] private Task DeleteAsync() => Work(async () =>
+    {
+        if (SelectedDocument is not { } row || !Ui.Confirm($"ОКОНЧАТЕЛЬНО удалить документ № {row.Number}/{row.Year} и его ЛОКАЛЬНЫЕ вложения?\nПапка и готовые копии на общем диске останутся. Нескопированные файлы будут утрачены. Восстановить документ нельзя. Номер не освободится, история сохранится.")) return;
+        await Journal.Delete(row.Id, row.Version);
+        await SearchCore(AppliedFilter ?? BuildFilter());
+    });
+
+    [RelayCommand] private Task AuditSearchAsync() => Work(async () => { auditPage = 1; await AuditCore(); });
+    [RelayCommand] private Task AuditPreviousAsync() => Work(async () => { if (auditPage > 1) { auditPage--; await AuditCore(); } });
+    [RelayCommand] private Task AuditNextAsync() => Work(async () => { if ((long)auditPage * 50 < auditTotal) { auditPage++; await AuditCore(); } });
+    private async Task AuditCore()
+    {
+        Guid? id = string.IsNullOrWhiteSpace(AuditDocumentId) ? null : Guid.TryParse(AuditDocumentId, out var parsed) ? parsed : throw new ArgumentException("ID документа должен быть GUID. Для поиска по номеру используйте текстовый поиск истории.");
+        var result = await Journal.History(new AuditFilter { DocumentId = id, Text = AuditText, From = Date(AuditFrom), To = Date(AuditTo), Page = auditPage });
+        History.Clear();
+        foreach (var row in result.Items) History.Add(row);
+        auditTotal = result.Total;
+        AuditScope = $"Документ и период (UTC) · {(id.HasValue ? "один документ" : "все документы")}" + (AuditFrom.HasValue || AuditTo.HasValue ? " · задан период" : "");
+        AuditStatus = $"Событий: {result.Total}. Страница {auditPage} из {Math.Max(1, (long)Math.Ceiling(result.Total / 50.0))}. Даты фильтра — UTC.";
+    }
+
+    public Task ShowDocumentHistory(Guid id)
+    {
+        AuditDocumentId = id.ToString(); AuditText = ""; auditPage = 1;
+        return Work(AuditCore);
+    }
+}
