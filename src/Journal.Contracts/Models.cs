@@ -56,7 +56,10 @@ public sealed class DocumentDetail
 
 public sealed record DocumentRow(Guid Id, long Number, int Year, DateOnly RegistrationDate,
     DateOnly? IncomingDate, string IncomingNumber, string Sender, string Title, string Content,
-    string Employees, bool IsArchived, int Version);
+    string Employees, bool IsArchived, int Version)
+{
+    public string EmployeeNames { get; init; } = "";
+}
 public sealed record Page<T>(List<T> Items, long Total, int PageNumber, int PageSize);
 
 public sealed class DocumentFilter

@@ -149,6 +149,7 @@ public sealed class SqliteRegressionTests(SqliteFixture f)
         var matched = await f.Documents.Search(new DocumentFilter { Year = 2186, EmployeeId = second, TransferFrom = date, TransferTo = date });
         Assert.Equal(2, matched.Total);
         Assert.All(matched.Items, row => Assert.Equal("Иванов — 02.05.2186; Яковлев", row.Employees));
+        Assert.All(matched.Items, row => Assert.Equal("Иванов; Яковлев", row.EmployeeNames));
         foreach (var descending in new[] { true, false })
         {
             var sorted = await f.Documents.Search(new DocumentFilter { Year = 2186, Sort = "incomingDate", Descending = descending, PageSize = 1 });

@@ -27,19 +27,24 @@ public sealed class DocumentStore(Db source)
         }
         var ids = documents.Select(d => d.Id).ToArray();
         var employees = new Dictionary<Guid, StringBuilder>();
+        var employeeNames = new Dictionary<Guid, StringBuilder>();
         await foreach (var assignment in db.DocumentEmployees.AsNoTracking().Where(a => ids.Contains(a.DocumentId))
             .OrderBy(a => a.Employee.FullName).ThenBy(a => a.EmployeeId)
             .Select(a => new { a.DocumentId, a.Employee.FullName, a.TransferDate }).AsAsyncEnumerable())
         {
             if (!employees.TryGetValue(assignment.DocumentId, out var text)) employees[assignment.DocumentId] = text = new StringBuilder();
+            if (!employeeNames.TryGetValue(assignment.DocumentId, out var names)) employeeNames[assignment.DocumentId] = names = new StringBuilder();
             var entry = assignment.FullName + (assignment.TransferDate.HasValue ? " — " + assignment.TransferDate.Value.ToString("dd.MM.yyyy") : "");
             chars += entry.Length + (text.Length > 0 ? 2 : 0);
             if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
             if (text.Length > 0) text.Append("; ");
             text.Append(entry);
+            if (names.Length > 0) names.Append("; ");
+            names.Append(assignment.FullName);
         }
         var rows = documents.Select(d => new DocumentRow(d.Id, d.RegistrationNumber, d.RegistrationYear, d.RegistrationDate,
-            d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)).ToList();
+            d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)
+            { EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "" }).ToList();
         await tx.CommitAsync();
         return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
     }

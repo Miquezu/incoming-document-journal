@@ -60,7 +60,9 @@
        <DataGridTextColumn Header="№ входящего" Binding="{Binding IncomingNumber}" Width="120" MinWidth="120"/>
        <DataGridTextColumn Header="Отправитель" Binding="{Binding Sender}" Width="180" MinWidth="180"/>
        <DataGridTextColumn Header="Название" Binding="{Binding Title}" Width="*" MinWidth="240"/>
-       <DataGridTextColumn Header="Сотрудники / передача" Binding="{Binding Employees}" Width="240" MinWidth="240"/>
+        <DataGridTextColumn Header="Сотрудники" Binding="{Binding EmployeeNames}" Width="240" MinWidth="240">
+         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding Employees}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
        <DataGridCheckBoxColumn Header="Архив" Binding="{Binding IsArchived}" Width="70" MinWidth="70"/>
       </DataGrid.Columns>
      </DataGrid>
