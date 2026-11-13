@@ -87,8 +87,8 @@
        </Expander>
       </StackPanel></ScrollViewer>
       <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" MinHeight="142" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}" AutomationProperties.Name="Вложения документа"><DataGrid.Columns>
-       <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="240"/><DataGridTextColumn Header="Байт" Binding="{Binding Size, StringFormat=N0}" Width="130" MinWidth="130"/><DataGridTextColumn Header="Добавлен" Binding="{Binding AddedAt, StringFormat=dd.MM.yyyy HH:mm zzz}" Width="200" MinWidth="200"/>
-       <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="220" MinWidth="160"/><DataGridTextColumn Header="Имя общей копии" Binding="{Binding CopyName}" Width="220" MinWidth="160"/><DataGridTextColumn Header="Ошибка копирования" Binding="{Binding CopyError}" Width="300" MinWidth="160"/>
+        <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="240" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Байт" Binding="{Binding Size, StringFormat=N0}" Width="130" MinWidth="130" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Добавлен" Binding="{Binding AddedAt, StringFormat=dd.MM.yyyy HH:mm zzz}" Width="200" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
+        <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="220" MinWidth="160" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Имя общей копии" Binding="{Binding CopyName}" Width="220" MinWidth="160" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Ошибка копирования" Binding="{Binding CopyError}" Width="300" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
      </DataGrid.Columns></DataGrid>
      </Grid>
     </ScrollViewer>

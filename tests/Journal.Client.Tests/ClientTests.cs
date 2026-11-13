@@ -86,6 +86,12 @@ public class ClientTests(ITestOutputHelper output)
                 var mainVm = (MainViewModel)main.DataContext;
                 WaitUntilIdle(mainVm);
                 Assert.Single(mainVm.Documents);
+                var documentsGrid = (DataGrid)main.FindName("DocumentsGrid");
+                documentsGrid.ScrollIntoView(mainVm.Documents[0]);
+                main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var titleCell = (TextBlock)documentsGrid.Columns.Single(c => Equals(c.Header, "Название")).GetCellContent(mainVm.Documents[0]);
+                Assert.Equal("О согласовании документа", titleCell.Text);
+                Assert.Equal(titleCell.Text, titleCell.ToolTip);
                 var mainTabs = (TabControl)main.FindName("Tabs");
                 Assert.Equal(3, mainTabs.Items.Count);
                 Assert.All(mainTabs.Items.OfType<TabItem>(), tab => Assert.Equal(Visibility.Visible, tab.Visibility));
