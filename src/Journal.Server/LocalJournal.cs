@@ -89,7 +89,7 @@ public sealed class LocalJournal : IDisposable
     public Task<Page<AuditRow>> History(AuditFilter filter) => WithActor(_ => documents.History(filter));
     public Task<List<DocumentRow>> Rows(DocumentFilter filter) => WithActor(async _ => (await documents.Search(filter, true)).Items);
     public Task SaveEmployee(Guid? id, EmployeeWrite value) => WithActor(actor => documents.SaveEmployee(id ?? Guid.NewGuid(), value, id is null, actor));
-    public Task<string> RegisteredMailRoot() => WithActor(_ => registeredMail.Root());
+    public Task<string> RegisteredMailRoot(bool outgoing = false) => WithActor(_ => registeredMail.Root(outgoing));
     public Task SetRegisteredMailRoot(string root) => WithActor(actor => registeredMail.SetRoot(root, actor));
     public Task<string?> ConfirmSharedCopy(Guid id, int version, string expectedRoot) => WithActor(async actor =>
     {
@@ -119,7 +119,7 @@ public sealed class LocalJournal : IDisposable
     public Task Export(DocumentFilter filter, string destination) => WithActor(async _ =>
     {
         var rows = (await documents.Search(filter, true)).Items;
-        await using var input = new MemoryStream(ExcelExport.Create(rows));
+        await using var input = new MemoryStream(ExcelExport.Create(rows, filter.IsOutgoing));
         await WriteFile(input, destination, TimeSpan.FromMinutes(15));
     });
 

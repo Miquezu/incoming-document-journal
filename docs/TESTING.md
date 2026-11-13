@@ -1,5 +1,53 @@
 # Проверки
 
+## Исходящие документы — текущая проверка, 13.11.2026
+
+Итоговая Release-сборка после последних правок XAML/подсказок: **0 ошибок и предупреждений**. Запущены только выбранные тесты: **31 SQLite/файловый + 13 клиентских = 44 успешных**, **0 ошибок и пропусков**. Полный набор не запускался. Итоговые свидетельства: `artifacts/test-results/outgoing-documents/{data-verified.trx,client-verified.trx,migration-forward-verified.sql}`. История изменений — в GitHub; более ранние результаты ниже не заменяют эти проверки.
+
+- **9 новых проверок данных исходящих:** единая параллельная годовая последовательность для 01–07 отдельно от входящих; новый год/удаление; валидация и SQL-защита кода/раздела/счётчиков; русскоязычный поиск/литеральные `%` и `_`/код-номер; архив/восстановление/Excel и stale-версии; исправления кода/даты/номера, аудит/резервации и полный откат при ошибке аудита; недоступная папка, локальное скачивание и явный повтор после перезапуска; соседний корень/коллизии имён/сохранность исходников; отказ присвоить чужую папку/неверный показанный корень; pending-перенос после смены только кода и второй локальный перенос с неизменным маркером.
+- **22 выбранные регрессии входящих:** необязательные поля и перезапуск схемы; 40 параллельных номеров и отсутствие повторной выдачи; русскоязычный поиск; SQL-ограничения/append-only аудит; сохранность файлов/очереди/счётчиков; отказ неизвестной более новой схеме; отсутствие авторизации и сохранность наследуемых аккаунтов/сеансов/списков; экспорт всего фильтра; исправление регистрации/срок/резервации; миграции из прежних схем; подтверждённые копии/коллизии/повтор; локальный NTFS-перенос/потерянное SQLite-подтверждение и безопасное скачивание/экспорт. Запущены отдельные методы, не все классы.
+- **Клиент:** три новых проверки исходящей карточки с отложенным вложением, защиты регистрации/кода/исполнителя при применении PDF и сброса фильтров при переключении разделов. Прежние проверки фильтров, busy/dirty/archive/версий, исправления и отдельного переноса также прошли. STA-тест реально показал входящие и исходящие окна, проверил столбцы разделов, код, поля адресата/исполнителя и PDF-проверку без ошибочной автоподстановки отправителя. Компактная таблица осталась **74% / 57%** рабочей области при 1360×780 / 760×520 DIP, прежние assertions сохранены. Проверены один синтетический текстовый PDF, сохранность заполненных полей/вложений и один настоящий локальный OCR синтетического русского скана. Личные PDF/`TemporaryLocalProbe` не запускались.
+- **Миграция:** `has-pending-model-changes` не нашёл расхождений. Forward SQL просмотрен: одна транзакция, добавление полей/двух таблиц, замена уникального индекса/триггеров, без пересоздания таблиц документов/истории и без UPDATE/DELETE пользовательских строк. SQL только сгенерирован, к рабочей БД не применялся. Тест перехода с `RegisteredMailMoves` сохраняет прежние карточку/версию/время/историю/хеш/связи/файловый ключ/blob/план входящей папки; `integrity_check` даёт `ok`, `foreign_key_check` — 0 нарушений, разрушительный Down отклоняется.
+
+В первом повторе STA-проверки обнаружена ошибка нового тестового вызова: переключение раздела запускалось вне контекста WPF Dispatcher, хотя обработчики приложения выполняются в нём. Вызов приведён к существующему образцу `Dispatcher.Invoke`; отдельный повтор и итоговый объединённый клиентский запуск успешны. Тайм-аут/проверки не ослаблялись. Неуспешный `client-attempt1.trx` и последующий отдельный `client-wpf-attempt2.trx` оставлены для диагностики, не являются итоговыми результатами.
+
+Воспроизведение только этой выборки:
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore
+$dataFilter = @(
+  'FullyQualifiedName~OutgoingDocumentTests',
+  'FullyQualifiedName~SqliteTests.Existing_EF_schema',
+  'FullyQualifiedName~SqliteTests.Optional_fields',
+  'FullyQualifiedName~SqliteTests.Parallel_numbers',
+  'FullyQualifiedName~SqliteRegressionTests.Cyrillic_search',
+  'FullyQualifiedName~SqliteRegressionTests.Database_constraints',
+  'FullyQualifiedName~SqliteRegressionTests.Restart_preserves',
+  'FullyQualifiedName~SqliteRegressionTests.Unknown_newer_schema',
+  'FullyQualifiedName~LocalJournalTests.Opens_without_accounts',
+  'FullyQualifiedName~LocalJournalTests.Legacy_accounts',
+  'FullyQualifiedName~LocalJournalTests.Rows_and_excel',
+  'FullyQualifiedName~RegistrationCorrectionTests.Invalid_requests',
+  'FullyQualifiedName~RegistrationCorrectionTests.Used_numbers',
+  'FullyQualifiedName~RegistrationCorrectionTests.Migration_preserves',
+  'FullyQualifiedName~RegistrationCorrectionTests.Deadline_comes',
+  'FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all',
+  'FullyQualifiedName~RegisteredMailTests.Offline_root_preserves',
+  'FullyQualifiedName~RegisteredMailTests.Additive_migration',
+  'FullyQualifiedName~RegisteredMailMoveTests.Separate_move_preserves',
+  'FullyQualifiedName~RegisteredMailMoveTests.Lost_SQLite_ack',
+  'FullyQualifiedName~RegisteredMailMoveTests.Additive_migration',
+  'FullyQualifiedName~OutputSafetyTests.Normal_download_and_export'
+) -join '|'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $dataFilter --logger 'trx;LogFileName=data-verified.trx' --results-directory artifacts/test-results/outgoing-documents
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName~OutgoingClientTests|FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Main_filter_badges|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_blocks_editing|FullyQualifiedName~ClientTests.Attachment_actions|FullyQualifiedName~PdfImportTests.Applying_confirmed_suggestions|FullyQualifiedName~PdfImportTests.Text_pdf_reads_first_page_only|FullyQualifiedName~PdfImportTests.Local_ocr_reads_a_synthetic_russian_scan' --logger 'trx;LogFileName=client-verified.trx' --results-directory artifacts/test-results/outgoing-documents
+dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+# Генерация SQL, не обновление рабочей SQLite:
+dotnet ef migrations script 20261112145045_RegisteredMailMoves 20261113091731_OutgoingDocuments --project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/outgoing-documents/migration-forward-verified.sql
+```
+
+**Ограничения:** все базы/файлы новые, изолированные в `.local/test-runs/`; пользовательские данные и прежние каталоги не открывались/не удалялись. Недоступность сети моделировалась отсутствующим локальным каталогом, потеря подтверждения — тестовым состоянием/отказом SQLite; это не физическое отключение сервера, питания или процесса. **Настоящие SMB/ACL/DFS/переподключение не проверялись; SMB-перенос намеренно не реализован и не поддерживается.** Перенос проверялся только на локальной NTFS. Ручная приёмка всех диалогов/физической мышью/экранным диктором, принтер/Office, аппаратная смена DPI, рабочая миграция, публикация/установка и полный набор не выполнялись. `REPORT.md` не изменялся.
+
 ## Редизайн интерфейса — 13.11.2026
 
 `dotnet build Journal.sln -c Release --no-restore --nologo`: **0 ошибок и предупреждений**. Только целевые **20 клиентских/компоновочных проверок**, все успешны, без пропусков; весь набор не запускался. После объединённого прогона STA-тест повторён отдельно **без сохранения снимков** и тоже успешен.

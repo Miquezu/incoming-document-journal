@@ -16,8 +16,17 @@ public partial class MainWindow : Window
     public MainWindow(LocalJournal journal)
     {
         vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm;
+        UpdateSectionColumns();
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.IsOutgoing)) UpdateSectionColumns(); };
         Loaded += async (_, _) => await vm.Initialize();
         Closing += (_, e) => { if (vm.IsBusy) e.Cancel = true; };
+    }
+
+    private void UpdateSectionColumns()
+    {
+        IncomingDateColumn.Visibility = IncomingNumberColumn.Visibility = SenderColumn.Visibility = vm.IsOutgoing ? Visibility.Collapsed : Visibility.Visible;
+        RecipientColumn.Visibility = ExecutorColumn.Visibility = vm.IsOutgoing ? Visibility.Visible : Visibility.Collapsed;
+        TitleColumn.Header = vm.TitleLabel;
     }
 
     private async Task OpenDocument(Guid? id)
@@ -27,7 +36,7 @@ public partial class MainWindow : Window
         {
             var document = id.HasValue ? await vm.Journal.GetDocument(id.Value) : null;
             var staff = await vm.Journal.Employees();
-            new DocumentEditorWindow(new DocumentEditorViewModel(vm.Journal, document, staff)) { Owner = this }.ShowDialog();
+            new DocumentEditorWindow(new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing)) { Owner = this }.ShowDialog();
         });
         await vm.RefreshCommand.ExecuteAsync(null);
     }
@@ -75,7 +84,7 @@ public partial class MainWindow : Window
     private async void OnExport(object sender, RoutedEventArgs e)
     {
         if (vm.AppliedFilter is null) return;
-        var dialog = new SaveFileDialog { Filter = "Книга Excel|*.xlsx", FileName = $"Журнал-{DateTime.Today:yyyy-MM-dd}.xlsx", DefaultExt = ".xlsx" };
+        var dialog = new SaveFileDialog { Filter = "Книга Excel|*.xlsx", FileName = $"{vm.SectionName}-{DateTime.Today:yyyy-MM-dd}.xlsx", DefaultExt = ".xlsx" };
         if (dialog.ShowDialog(this) != true) return;
         await vm.Work(() => vm.Journal.Export(vm.AppliedFilter, dialog.FileName));
     }
@@ -91,16 +100,19 @@ public partial class MainWindow : Window
             if (dialog.ShowDialog() != true) return;
             var document = new FlowDocument { FontFamily = new FontFamily("Segoe UI"), FontSize = 10, PagePadding = new Thickness(20),
                 PageWidth = dialog.PrintableAreaWidth, PageHeight = dialog.PrintableAreaHeight, ColumnWidth = dialog.PrintableAreaWidth };
-            document.Blocks.Add(new Paragraph(new Bold(new Run($"Журнал входящих документов · {DateTime.Now:dd.MM.yyyy HH:mm} · записей: {rows.Count}"))));
+            document.Blocks.Add(new Paragraph(new Bold(new Run($"{vm.WindowTitle} · {DateTime.Now:dd.MM.yyyy HH:mm} · записей: {rows.Count}"))));
             var table = new Table { CellSpacing = 0 };
             foreach (var width in new[] { 65, 75, 110, 130, 300, 170, 45 }) table.Columns.Add(new TableColumn { Width = new GridLength(width, GridUnitType.Star) });
             var group = new TableRowGroup(); table.RowGroups.Add(group);
-            group.Rows.Add(PrintRow(["№/год", "Регистрация", "Входящий", "Отправитель", "Название / содержание", "Сотрудники / передача", "Архив"], true));
+            group.Rows.Add(PrintRow(vm.AppliedFilter.IsOutgoing
+                ? ["№ / год", "Дата", "ФИО исполнителя", "Кому", "Тема / содержание", "Сотрудники / передача", "Архив"]
+                : ["№/год", "Регистрация", "Входящий", "Отправитель", "Название / содержание", "Сотрудники / передача", "Архив"], true));
             foreach (var row in rows)
-                group.Rows.Add(PrintRow([$"{row.Number}/{row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"),
-                    $"{row.IncomingNumber}\n{row.IncomingDate:dd.MM.yyyy}", row.Sender, row.Title + "\n" + row.Content, row.Employees, row.IsArchived ? "Да" : "Нет"], false));
+                group.Rows.Add(PrintRow([$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"),
+                    row.IsOutgoing ? row.Executor : $"{row.IncomingNumber}\n{row.IncomingDate:dd.MM.yyyy}", row.IsOutgoing ? row.Recipient : row.Sender,
+                    row.Title + "\n" + row.Content, row.Employees, row.IsArchived ? "Да" : "Нет"], false));
             document.Blocks.Add(table);
-            dialog.PrintDocument(((IDocumentPaginatorSource)document).DocumentPaginator, "Журнал входящих документов");
+            dialog.PrintDocument(((IDocumentPaginatorSource)document).DocumentPaginator, vm.WindowTitle);
         });
     }
 

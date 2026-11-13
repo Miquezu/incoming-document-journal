@@ -21,15 +21,18 @@
    <WrapPanel>
     <ComboBox ItemsSource="{Binding Archives}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding Archive}" md:HintAssist.Hint="Состояние" Width="200"/>
     <TextBox Text="{Binding Year, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Год" Width="120"/>
-    <TextBox Text="{Binding Number, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ регистрации" Width="180"/>
+     <TextBox Text="{Binding Number, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ регистрации" Width="180"/>
+     <ComboBox ItemsSource="{Binding FilterCodes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding NomenclatureCode}" md:HintAssist.Hint="Код номенклатуры" Width="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
     <DatePicker SelectedDate="{Binding DateFrom}" md:HintAssist.Hint="Регистрация с"/><DatePicker SelectedDate="{Binding DateTo}" md:HintAssist.Hint="Регистрация по"/>
    </WrapPanel>
-   <TextBlock Text="Реквизиты отправителя" Style="{StaticResource GroupTitle}"/>
-   <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Отправитель"/>
-   <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Название"/>
+    <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+    <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Отправитель" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
+    <TextBox Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Кому" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+    <TextBox Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="ФИО исполнителя" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+    <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="{Binding TitleLabel}"/>
    <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Содержание"/>
-   <WrapPanel>
-    <TextBox Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ входящего" Width="180"/>
+    <WrapPanel Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}">
+     <TextBox Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ входящего" Width="180"/>
     <DatePicker SelectedDate="{Binding IncomingFrom}" md:HintAssist.Hint="Входящий с"/><DatePicker SelectedDate="{Binding IncomingTo}" md:HintAssist.Hint="Входящий по"/>
    </WrapPanel>
    <TextBlock Text="Передача" Style="{StaticResource GroupTitle}"/>

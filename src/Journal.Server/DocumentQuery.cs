@@ -7,7 +7,8 @@ public static class DocumentQuery
     public static IOrderedQueryable<Document> Build(IQueryable<Document> documents, DocumentFilter f)
     {
         if (Rules.Validate(f) is { } error) throw new ApiError(400, error);
-        var q = documents;
+        var q = documents.Where(d => d.IsOutgoing == f.IsOutgoing);
+        if (!string.IsNullOrEmpty(f.NomenclatureCode)) q = q.Where(d => d.NomenclatureCode == f.NomenclatureCode);
         if (f.Year.HasValue) q = q.Where(d => d.RegistrationYear == f.Year);
         if (f.Number.HasValue) q = q.Where(d => d.RegistrationNumber == f.Number);
         if (f.DateFrom.HasValue) q = q.Where(d => d.RegistrationDate >= f.DateFrom);
@@ -29,6 +30,16 @@ public static class DocumentQuery
             var text = f.Title.Trim().ToLowerInvariant();
             q = q.Where(d => d.Title.ToLower().Contains(text));
         }
+        if (!string.IsNullOrWhiteSpace(f.Recipient))
+        {
+            var text = f.Recipient.Trim().ToLowerInvariant();
+            q = q.Where(d => d.Recipient.ToLower().Contains(text));
+        }
+        if (!string.IsNullOrWhiteSpace(f.Executor))
+        {
+            var text = f.Executor.Trim().ToLowerInvariant();
+            q = q.Where(d => d.Executor.ToLower().Contains(text));
+        }
         if (!string.IsNullOrWhiteSpace(f.Content))
         {
             var text = f.Content.Trim().ToLowerInvariant();
@@ -37,7 +48,9 @@ public static class DocumentQuery
         if (!string.IsNullOrWhiteSpace(f.Text))
         {
             var text = f.Text.Trim().ToLowerInvariant();
-            q = q.Where(d => (d.Sender + " " + d.Title + " " + d.Content + " " + d.IncomingNumber + " " + d.RegistrationNumber).ToLower().Contains(text));
+            q = f.IsOutgoing
+                ? q.Where(d => (d.Recipient + " " + d.Title + " " + d.Content + " " + d.Executor + " " + d.NomenclatureCode + "/" + d.RegistrationNumber).ToLower().Contains(text))
+                : q.Where(d => (d.Sender + " " + d.Title + " " + d.Content + " " + d.IncomingNumber + " " + d.RegistrationNumber).ToLower().Contains(text));
         }
         if (f.EmployeeId.HasValue || f.TransferFrom.HasValue || f.TransferTo.HasValue)
             q = q.Where(d => d.Assignments.Any(a => (!f.EmployeeId.HasValue || a.EmployeeId == f.EmployeeId) &&
@@ -51,6 +64,8 @@ public static class DocumentQuery
             "incomingNumber" => f.Descending ? q.OrderByDescending(d => d.IncomingNumber) : q.OrderBy(d => d.IncomingNumber),
             "sender" => f.Descending ? q.OrderByDescending(d => d.Sender) : q.OrderBy(d => d.Sender),
             "title" => f.Descending ? q.OrderByDescending(d => d.Title) : q.OrderBy(d => d.Title),
+            "recipient" => f.Descending ? q.OrderByDescending(d => d.Recipient) : q.OrderBy(d => d.Recipient),
+            "executor" => f.Descending ? q.OrderByDescending(d => d.Executor) : q.OrderBy(d => d.Executor),
             _ => throw new ApiError(400, "Неизвестная сортировка.")
         };
         return f.Descending ? sorted.ThenByDescending(d => d.Id) : sorted.ThenBy(d => d.Id);

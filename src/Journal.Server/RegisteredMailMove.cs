@@ -37,19 +37,23 @@ internal sealed partial class RegisteredMailStore
                 ?? throw new ApiError(409, "Общая папка ещё не привязана. Перенос не требуется.");
             SaveDestination.SharedPath(plan.Root);
             if (plan.Year is < 1900 or > 9999 || plan.Number <= 0 || plan.OwnerYear is < 1900 or > 9999 || plan.OwnerNumber is <= 0 ||
-                plan.MoveYear.HasValue != plan.MoveNumber.HasValue || plan.OwnerYear.HasValue != plan.OwnerNumber.HasValue)
+                plan.MoveYear.HasValue != plan.MoveNumber.HasValue || plan.OwnerYear.HasValue != plan.OwnerNumber.HasValue ||
+                !ValidFolderCode(plan.NomenclatureCode) || plan.OwnerCode is not null && !ValidFolderCode(plan.OwnerCode) ||
+                plan.MoveCode is not null && !ValidFolderCode(plan.MoveCode))
                 throw new ApiError(409, "Повреждены реквизиты привязки общей папки. Перенос запрещён; обратитесь к администратору.");
             var targetYear = plan.MoveYear ?? document.Year;
             var targetNumber = plan.MoveNumber ?? document.Number;
-            if (targetYear != document.Year || targetNumber != document.Number ||
-                !plan.Path.Equals(expectedSource, StringComparison.Ordinal) || !plan.PathFor(targetYear, targetNumber).Equals(expectedTarget, StringComparison.Ordinal))
+            var targetCode = plan.MoveCode ?? document.NomenclatureCode;
+            if (targetYear != document.Year || targetNumber != document.Number || targetCode != document.NomenclatureCode ||
+                !plan.Path.Equals(expectedSource, StringComparison.Ordinal) || !plan.PathFor(targetYear, targetNumber, targetCode).Equals(expectedTarget, StringComparison.Ordinal))
                 throw new ApiError(409, "Пути или регистрация изменились после показа подтверждения. Откройте карточку заново и подтвердите актуальные пути. Ничего не перемещалось.");
-            if (plan.Year == targetYear && plan.Number == targetNumber)
+            if (plan.Year == targetYear && plan.Number == targetNumber && plan.NomenclatureCode == targetCode)
                 throw new ApiError(409, "Папка уже соответствует регистрации. Обновите карточку; повторный перенос не требуется.");
             if (!plan.MoveYear.HasValue)
             {
                 plan.OwnerYear ??= plan.Year; plan.OwnerNumber ??= plan.Number;
-                plan.MoveYear = targetYear; plan.MoveNumber = targetNumber;
+                plan.OwnerCode ??= plan.NomenclatureCode;
+                plan.MoveYear = targetYear; plan.MoveNumber = targetNumber; plan.MoveCode = targetCode;
                 db.AddAudit(actor, "Подтверждение переноса общей папки", new { Source = expectedSource, Target = expectedTarget }, document);
             }
             plan.MoveAttemptAt = DateTimeOffset.UtcNow;
@@ -63,7 +67,7 @@ internal sealed partial class RegisteredMailStore
             var resolved = Path.GetDirectoryName(root.Path)!;
             if (plan.ResolvedRoot is not null && !plan.ResolvedRoot.Equals(resolved, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Корень теперь указывает на другой диск/ресурс. Восстановите прежнее подключение; перенос остановлен.");
-            var targetPath = Path.Combine(resolved, plan.MoveYear!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), plan.MoveNumber!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var targetPath = Path.Combine(resolved, plan.MoveYear!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.MoveCode ?? "", plan.MoveNumber!.Value));
             var targetParent = Path.GetDirectoryName(targetPath)!;
             if (Directory.Exists(targetParent))
             {
@@ -80,7 +84,7 @@ internal sealed partial class RegisteredMailStore
                 }
             }
 
-            var sourcePath = Path.Combine(resolved, plan.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), plan.Number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var sourcePath = Path.Combine(resolved, plan.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.NomenclatureCode, plan.Number));
             using var original = DirectoryDestination(sourcePath);
             using var directory = original.OpenDirectoryForMove()
                 ?? throw new IOException("Прежняя папка не найдена, а завершённый перенос не подтверждён. Ничего не создано и не удалено. Восстановите прежнюю папку/подключение и повторите перенос; локальные вложения доступны.");
@@ -105,10 +109,10 @@ internal sealed partial class RegisteredMailStore
             try
             {
                 await using var db = source.CreateDbContext();
-                var updated = await db.RegisteredMailFolders.Where(f => f.DocumentId == id && f.MoveYear == plan.MoveYear && f.MoveNumber == plan.MoveNumber)
+                var updated = await db.RegisteredMailFolders.Where(f => f.DocumentId == id && f.MoveYear == plan.MoveYear && f.MoveNumber == plan.MoveNumber && f.MoveCode == plan.MoveCode)
                     .ExecuteUpdateAsync(u => u.SetProperty(f => f.MoveError, message));
                 if (updated == 0 && await db.RegisteredMailFolders.AnyAsync(f => f.DocumentId == id && f.Token == plan.Token && f.Root == plan.Root &&
-                    f.Year == plan.MoveYear && f.Number == plan.MoveNumber && f.MoveYear == null))
+                    f.Year == plan.MoveYear && f.Number == plan.MoveNumber && f.NomenclatureCode == (plan.MoveCode ?? "") && f.MoveYear == null))
                     return null; // Another instance already verified and committed this exact transfer.
             }
             catch (Exception statusError) when (statusError is DbUpdateException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
@@ -118,6 +122,7 @@ internal sealed partial class RegisteredMailStore
     }
 
     private SaveDestination DirectoryDestination(string path) => new(path, source.DatabasePath, storageRoot, allowNetwork: true, canonical: true, directoryTarget: true);
+    private static bool ValidFolderCode(string code) => code == "" || Registration.Codes.Contains(code);
 
     private static async Task<FileStream> OpenMoveOwner(SaveDestination directory, RegisteredMailFolder plan)
     {
@@ -151,8 +156,9 @@ internal sealed partial class RegisteredMailStore
         var current = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == plan.DocumentId);
         if (current is null || current.Token != plan.Token || current.Year != plan.Year || current.Number != plan.Number ||
             current.MoveYear != plan.MoveYear || current.MoveNumber != plan.MoveNumber || current.Root != plan.Root ||
+            current.NomenclatureCode != plan.NomenclatureCode || current.MoveCode != plan.MoveCode || current.OwnerCode != plan.OwnerCode ||
             current.OwnerYear != plan.OwnerYear || current.OwnerNumber != plan.OwnerNumber ||
-            !await db.Documents.AnyAsync(d => d.Id == plan.DocumentId && d.RegistrationYear == plan.MoveYear && d.RegistrationNumber == plan.MoveNumber))
+            !await db.Documents.AnyAsync(d => d.Id == plan.DocumentId && d.RegistrationYear == plan.MoveYear && d.RegistrationNumber == plan.MoveNumber && d.NomenclatureCode == (plan.MoveCode ?? "")))
             throw new IOException("План переноса изменился. Обновите карточку; файлы не перезаписывались.");
         return current;
     }
@@ -166,7 +172,8 @@ internal sealed partial class RegisteredMailStore
             throw new IOException("Идентификатор переноса изменился. Обновите карточку и повторите перенос.");
         var before = current.Path;
         current.Year = current.MoveYear!.Value; current.Number = current.MoveNumber!.Value;
-        current.MoveYear = null; current.MoveNumber = null; current.MoveDirectoryId = null; current.MoveError = null;
+        current.NomenclatureCode = current.MoveCode ?? "";
+        current.MoveYear = null; current.MoveNumber = null; current.MoveCode = null; current.MoveDirectoryId = null; current.MoveError = null;
         current.FolderReady = true; current.LastError = null;
         await db.SaveChangesAsync();
         var document = await DocumentStore.Read(db, plan.DocumentId);

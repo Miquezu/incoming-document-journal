@@ -85,7 +85,7 @@ public partial class DocumentEditorWindow : Window
         var preview = new PdfSuggestionsWindow(result, vm) { Owner = this, Title = "Проверка подсказок: " + Path.GetFileName(path) };
         if (preview.ShowDialog() != true || preview.Selection is not { } selection) return;
         var filled = new List<string>();
-        if (selection.Sender is not null && !string.IsNullOrWhiteSpace(vm.Sender)) filled.Add("отправитель");
+        if (selection.Sender is not null && !string.IsNullOrWhiteSpace(vm.IsOutgoing ? vm.Recipient : vm.Sender)) filled.Add(vm.IsOutgoing ? "кому" : "отправитель");
         if (selection.Title is not null && !string.IsNullOrWhiteSpace(vm.Title)) filled.Add("название");
         if (selection.IncomingDate.HasValue && vm.IncomingDate.HasValue) filled.Add("дата входящего");
         if (selection.IncomingNumber is not null && !string.IsNullOrWhiteSpace(vm.IncomingNumber)) filled.Add("№ входящего");
@@ -102,9 +102,9 @@ public partial class DocumentEditorWindow : Window
             string? warning;
             if (vm.Current.SharedCopy is null)
             {
-                var root = await vm.Journal.RegisteredMailRoot();
+                var root = await vm.Journal.RegisteredMailRoot(vm.IsOutgoing);
                 if (string.IsNullOrWhiteSpace(root)) throw new InvalidOperationException("Карточка сохранена локально. Общая папка не настроена: выберите её в настройках журнала, затем нажмите «Подтвердить регистрацию и копировать» на вкладке «Файлы».");
-                if (!Ui.Confirm($"Карточка уже сохранена с номером № {vm.Current.Number}/{vm.Current.Year}. Подтвердить регистрацию и копирование всех её вложений?\n\nПапка: {Path.Combine(root, vm.Current.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), vm.Current.Number.ToString(System.Globalization.CultureInfo.InvariantCulture))}\nДобавляемые впоследствии файлы тоже будут копироваться. Исходники останутся на месте. Доступ к копиям определяется правами Windows. Отказ не отменяет сохранение номера.")) return;
+                if (!Ui.Confirm($"Карточка уже сохранена с номером № {vm.Current.DisplayNumber} за {vm.Current.Year} год. Подтвердить регистрацию и копирование всех её вложений?\n\nПапка: {Path.Combine(root, vm.Current.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), vm.Current.FolderName)}\nДобавляемые впоследствии файлы тоже будут копироваться. Исходники останутся на месте. Доступ к копиям определяется правами Windows. Отказ не отменяет сохранение номера.")) return;
                 warning = await vm.Journal.ConfirmSharedCopy(vm.Current.Id, vm.Current.Version, root);
             }
             else warning = await vm.Journal.RetrySharedCopy(vm.Current.Id);
@@ -114,7 +114,7 @@ public partial class DocumentEditorWindow : Window
     }
     private void CopyWarning(string error) => MessageBox.Show(this, "Карточка и успешно добавленные вложения сохранены локально. Общая копия не завершена. Не добавляйте те же файлы повторно. " +
         (vm.Current?.SharedCopy?.RegistrationMismatch == true
-            ? "После исправления года/номера копирование остановлено. Используйте отдельное действие «Перенести папку…»/«Повторить перенос папки…» с подтверждением обоих путей. Не переименовывайте папку вручную."
+            ? "После исправления регистрационного года/номера или кода исходящего копирование остановлено. Используйте отдельное действие «Перенести папку…»/«Повторить перенос папки…» с подтверждением обоих путей. Не переименовывайте папку вручную."
             : "Используйте «Повторить копирование» на вкладке «Файлы».") + "\n\n" + error,
         "Внимание: общая копия не завершена", MessageBoxButton.OK, MessageBoxImage.Warning);
 
@@ -134,7 +134,7 @@ public partial class DocumentEditorWindow : Window
     }
 
     internal static string MoveConfirmation(DocumentDetail document) =>
-        $"{(document.SharedCopy?.MovePending == true ? "Повторить/восстановить подтверждённый перенос" : "Перенести отдельную общую папку документа")} № {document.Number}/{document.Year}?\n\n" +
+        $"{(document.SharedCopy?.MovePending == true ? "Повторить/восстановить подтверждённый перенос" : "Перенести отдельную общую папку документа")} № {document.DisplayNumber} за {document.Year} год?\n\n" +
         $"ИЗ: {document.SharedCopy!.Folder}\nВ: {document.SharedCopy.MoveTargetFolder}\n\n" +
         "Поддерживается только локальная NTFS. Перенос по SMB/сетевому диску, на FAT/FAT32/exFAT и других ФС запрещён; сетевое копирование — отдельная операция.\n\n" +
         "Перемещается весь принадлежащий карточке каталог вместе с содержимым, не корень общей папки. Занятое назначение не заменяется, папки не объединяются. Локальные вложения и исходники остаются на месте. Копирование — отдельное действие после переноса. " +

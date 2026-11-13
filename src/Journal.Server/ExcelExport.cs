@@ -10,7 +10,7 @@ public static class ExcelExport
 {
     private const string Ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-    public static byte[] Create(IReadOnlyList<DocumentRow> rows)
+    public static byte[] Create(IReadOnlyList<DocumentRow> rows, bool outgoing = false)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))
@@ -48,7 +48,11 @@ public static class ExcelExport
             xml.WriteStartElement("pane", Ns); xml.WriteAttributeString("ySplit", "1"); xml.WriteAttributeString("topLeftCell", "A2"); xml.WriteAttributeString("state", "frozen"); xml.WriteEndElement();
             xml.WriteEndElement(); xml.WriteEndElement();
             xml.WriteStartElement("sheetData", Ns);
-            WriteRow(xml, 1, ["Год", "№ регистрации", "Дата регистрации", "Дата входящего", "№ входящего", "Отправитель", "Название",
+            WriteRow(xml, 1, outgoing
+                ? ["Год", "№ регистрации", "Дата", "Код номенклатуры", "ФИО исполнителя", "Кому", "Тема",
+                    "Содержание (1)", "Содержание (2)", "Содержание (3)", "Содержание (4)", "Сотрудники / передача (1)",
+                    "Сотрудники / передача (2)", "Сотрудники / передача (3)", "Сотрудники / передача (4)", "Архив", "ID"]
+                : ["Год", "№ регистрации", "Дата регистрации", "Дата входящего", "№ входящего", "Отправитель", "Название",
                 "Содержание (1)", "Содержание (2)", "Содержание (3)", "Содержание (4)", "Сотрудники / передача (1)",
                 "Сотрудники / передача (2)", "Сотрудники / передача (3)", "Сотрудники / передача (4)", "Архив", "ID"]);
             var index = 2;
@@ -56,9 +60,9 @@ public static class ExcelExport
             {
                 var chunks = CellChunks(row.Content);
                 var employees = CellChunks(row.Employees);
-                WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.Number.ToString(CultureInfo.InvariantCulture),
-                    row.RegistrationDate.ToString("dd.MM.yyyy"), row.IncomingDate?.ToString("dd.MM.yyyy") ?? "", row.IncomingNumber,
-                    row.Sender, row.Title, chunks[0], chunks[1], chunks[2], chunks[3], employees[0], employees[1], employees[2], employees[3],
+                WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.DisplayNumber,
+                    row.RegistrationDate.ToString("dd.MM.yyyy"), outgoing ? row.NomenclatureCode : row.IncomingDate?.ToString("dd.MM.yyyy") ?? "", outgoing ? row.Executor : row.IncomingNumber,
+                    outgoing ? row.Recipient : row.Sender, row.Title, chunks[0], chunks[1], chunks[2], chunks[3], employees[0], employees[1], employees[2], employees[3],
                     row.IsArchived ? "Да" : "Нет", row.Id.ToString()]);
             }
             xml.WriteEndElement();

@@ -144,6 +144,19 @@ namespace Journal.Data.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("document_id");
 
+                    b.Property<bool>("IsOutgoing")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_outgoing");
+
+                    b.Property<string>("NomenclatureCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("nomenclature_code");
+
                     b.Property<long?>("RegistrationNumber")
                         .HasColumnType("INTEGER")
                         .HasColumnName("registration_number");
@@ -190,6 +203,14 @@ namespace Journal.Data.Migrations
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("(unixepoch('now') * 10000000 + 621355968000000000)");
 
+                    b.Property<string>("Executor")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("executor");
+
                     b.Property<DateOnly?>("IncomingDate")
                         .HasColumnType("TEXT")
                         .HasColumnName("incoming_date");
@@ -207,6 +228,28 @@ namespace Journal.Data.Migrations
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false)
                         .HasColumnName("is_archived");
+
+                    b.Property<bool>("IsOutgoing")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_outgoing");
+
+                    b.Property<string>("NomenclatureCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("nomenclature_code");
+
+                    b.Property<string>("Recipient")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("recipient");
 
                     b.Property<DateOnly>("RegistrationDate")
                         .HasColumnType("TEXT")
@@ -251,16 +294,24 @@ namespace Journal.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("RegistrationYear", "RegistrationNumber")
+                    b.HasIndex("IsOutgoing", "RegistrationYear", "RegistrationNumber")
                         .IsUnique();
 
                     b.ToTable("documents", null, t =>
                         {
                             t.HasTrigger("immutable_registration");
 
+                            t.HasTrigger("reserve_outgoing_insert");
+
+                            t.HasTrigger("reserve_outgoing_update");
+
                             t.HasTrigger("reserve_registration_insert");
 
                             t.HasTrigger("reserve_registration_update");
+
+                            t.HasTrigger("validate_document_kind_insert");
+
+                            t.HasTrigger("validate_document_kind_update");
 
                             t.HasCheckConstraint("document_version", "version > 0");
 
@@ -351,6 +402,50 @@ namespace Journal.Data.Migrations
                     b.ToTable("file_deletions", (string)null);
                 });
 
+            modelBuilder.Entity("Journal.Data.OutgoingAnnualCounter", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("LastNumber")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("last_number");
+
+                    b.HasKey("Year");
+
+                    b.ToTable("outgoing_annual_counters", null, t =>
+                        {
+                            t.HasTrigger("protect_outgoing_counter_delete");
+
+                            t.HasTrigger("protect_outgoing_counter_update");
+
+                            t.HasCheckConstraint("outgoing_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Journal.Data.OutgoingRegistrationReservation", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("Number")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("number");
+
+                    b.HasKey("Year", "Number");
+
+                    b.ToTable("outgoing_registration_reservations", null, t =>
+                        {
+                            t.HasTrigger("protect_outgoing_reservation_delete");
+
+                            t.HasTrigger("protect_outgoing_reservation_update");
+
+                            t.HasCheckConstraint("outgoing_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                        });
+                });
+
             modelBuilder.Entity("Journal.Data.RegisteredMailFolder", b =>
                 {
                     b.Property<Guid>("DocumentId")
@@ -373,6 +468,10 @@ namespace Journal.Data.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("move_attempt_at");
 
+                    b.Property<string>("MoveCode")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("move_code");
+
                     b.Property<string>("MoveDirectoryId")
                         .HasColumnType("TEXT")
                         .HasColumnName("move_directory_id");
@@ -389,9 +488,20 @@ namespace Journal.Data.Migrations
                         .HasColumnType("INTEGER")
                         .HasColumnName("move_year");
 
+                    b.Property<string>("NomenclatureCode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("nomenclature_code");
+
                     b.Property<long>("Number")
                         .HasColumnType("INTEGER")
                         .HasColumnName("registration_number");
+
+                    b.Property<string>("OwnerCode")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("owner_code");
 
                     b.Property<long?>("OwnerNumber")
                         .HasColumnType("INTEGER")
@@ -409,6 +519,10 @@ namespace Journal.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT")
                         .HasColumnName("root");
+
+                    b.Property<string>("SiblingSourceRoot")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("sibling_source_root");
 
                     b.Property<string>("Token")
                         .IsRequired()

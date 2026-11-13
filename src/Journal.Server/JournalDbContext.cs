@@ -15,6 +15,8 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
     public DbSet<Employee> Employees => Set<Employee>();
     public DbSet<AnnualCounter> AnnualCounters => Set<AnnualCounter>();
     public DbSet<RegistrationReservation> RegistrationReservations => Set<RegistrationReservation>();
+    public DbSet<OutgoingAnnualCounter> OutgoingAnnualCounters => Set<OutgoingAnnualCounter>();
+    public DbSet<OutgoingRegistrationReservation> OutgoingRegistrationReservations => Set<OutgoingRegistrationReservation>();
     public DbSet<Document> Documents => Set<Document>();
     public DbSet<DocumentUser> DocumentUsers => Set<DocumentUser>();
     public DbSet<DocumentEmployee> DocumentEmployees => Set<DocumentEmployee>();
@@ -79,6 +81,24 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             });
             e.HasKey(x => new { x.Year, x.Number });
         });
+        model.Entity<OutgoingAnnualCounter>(e =>
+        {
+            e.ToTable("outgoing_annual_counters", t =>
+            {
+                t.HasCheckConstraint("outgoing_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                t.HasTrigger("protect_outgoing_counter_update"); t.HasTrigger("protect_outgoing_counter_delete");
+            });
+            e.HasKey(x => x.Year); e.Property(x => x.Year).ValueGeneratedNever();
+        });
+        model.Entity<OutgoingRegistrationReservation>(e =>
+        {
+            e.ToTable("outgoing_registration_reservations", t =>
+            {
+                t.HasCheckConstraint("outgoing_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                t.HasTrigger("protect_outgoing_reservation_update"); t.HasTrigger("protect_outgoing_reservation_delete");
+            });
+            e.HasKey(x => new { x.Year, x.Number });
+        });
         model.Entity<Document>(e =>
         {
             e.ToTable("documents", t =>
@@ -88,8 +108,16 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
                 t.HasTrigger("immutable_registration");
                 t.HasTrigger("reserve_registration_insert");
                 t.HasTrigger("reserve_registration_update");
+                t.HasTrigger("validate_document_kind_insert");
+                t.HasTrigger("validate_document_kind_update");
+                t.HasTrigger("reserve_outgoing_insert");
+                t.HasTrigger("reserve_outgoing_update");
             });
-            e.HasIndex(x => new { x.RegistrationYear, x.RegistrationNumber }).IsUnique();
+            e.HasIndex(x => new { x.IsOutgoing, x.RegistrationYear, x.RegistrationNumber }).IsUnique();
+            e.Property(x => x.IsOutgoing).HasDefaultValue(false);
+            e.Property(x => x.NomenclatureCode).HasMaxLength(2).HasDefaultValue("");
+            e.Property(x => x.Recipient).HasMaxLength(500).HasDefaultValue("");
+            e.Property(x => x.Executor).HasMaxLength(200).HasDefaultValue("");
             e.Property(x => x.IncomingNumber).HasMaxLength(100).HasDefaultValue("");
             e.Property(x => x.Sender).HasMaxLength(500).HasDefaultValue("");
             e.Property(x => x.Title).HasMaxLength(500).HasDefaultValue("");
@@ -129,6 +157,8 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.ToTable("audit", t => { t.HasTrigger("protect_audit_update"); t.HasTrigger("protect_audit_delete"); });
             e.HasIndex(x => new { x.DocumentId, x.Id });
             e.Property(x => x.At).HasDefaultValueSql(now);
+            e.Property(x => x.IsOutgoing).HasDefaultValue(false);
+            e.Property(x => x.NomenclatureCode).HasDefaultValue("");
         });
         model.Entity<FileDeletion>(e => { e.ToTable("file_deletions"); e.HasKey(x => x.StorageKey); e.Property(x => x.QueuedAt).HasDefaultValueSql(now); });
         model.Entity<RegisteredMailSetting>(e =>
@@ -141,12 +171,14 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.ToTable("registered_mail_folders"); e.HasKey(x => x.DocumentId);
             e.HasOne(x => x.Document).WithOne(x => x.CopyFolder).HasForeignKey<RegisteredMailFolder>(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
             e.HasIndex(x => x.Token).IsUnique();
+            e.Property(x => x.NomenclatureCode).HasDefaultValue("");
         });
     }
 
     public void AddAudit(AuditActor actor, string action, object data, DocumentDetail? document = null) => Audit.Add(new AuditEntry
     {
         DocumentId = document?.Id, RegistrationYear = document?.Year, RegistrationNumber = document?.Number,
+        IsOutgoing = document?.IsOutgoing ?? false, NomenclatureCode = document?.NomenclatureCode ?? "",
         ActorId = actor.Id, Actor = $"{actor.FullName} ({actor.Login})", Action = action,
         Data = JsonSerializer.Serialize(data, AuditJson)
     });
@@ -201,6 +233,10 @@ public sealed class RegistrationReservation
 public sealed class Document
 {
     [Column("id")] public Guid Id { get; set; } = Guid.NewGuid();
+    [Column("is_outgoing")] public bool IsOutgoing { get; set; }
+    [Column("nomenclature_code")] public string NomenclatureCode { get; set; } = "";
+    [Column("recipient")] public string Recipient { get; set; } = "";
+    [Column("executor")] public string Executor { get; set; } = "";
     [Column("registration_year")] public int RegistrationYear { get; set; }
     [Column("registration_number")] public long RegistrationNumber { get; set; }
     [Column("registration_date")] public DateOnly RegistrationDate { get; set; }
@@ -254,6 +290,8 @@ public sealed class Attachment
 public sealed class AuditEntry
 {
     [Column("id")] public long Id { get; set; }
+    [Column("is_outgoing")] public bool IsOutgoing { get; set; }
+    [Column("nomenclature_code")] public string NomenclatureCode { get; set; } = "";
     [Column("document_id")] public Guid? DocumentId { get; set; }
     [Column("registration_year")] public int? RegistrationYear { get; set; }
     [Column("registration_number")] public long? RegistrationNumber { get; set; }
@@ -280,6 +318,10 @@ public sealed class RegisteredMailSetting
 public sealed class RegisteredMailFolder
 {
     [Column("document_id")] public Guid DocumentId { get; set; }
+    [Column("nomenclature_code")] public string NomenclatureCode { get; set; } = "";
+    [Column("owner_code")] public string? OwnerCode { get; set; }
+    [Column("move_code")] public string? MoveCode { get; set; }
+    [Column("sibling_source_root")] public string? SiblingSourceRoot { get; set; }
     [Column("root")] public string Root { get; set; } = "";
     [Column("registration_year")] public int Year { get; set; }
     [Column("registration_number")] public long Number { get; set; }
@@ -298,5 +340,17 @@ public sealed class RegisteredMailFolder
     [Column("move_attempt_at")] public DateTimeOffset? MoveAttemptAt { get; set; }
     public Document Document { get; set; } = null!;
     [NotMapped] public string Path => PathFor(Year, Number);
-    public string PathFor(int year, long number) => System.IO.Path.Combine(Root, year.ToString(System.Globalization.CultureInfo.InvariantCulture), number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    public string PathFor(int year, long number, string? code = null) => System.IO.Path.Combine(Root, year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(code ?? NomenclatureCode, number));
+}
+
+public sealed class OutgoingAnnualCounter
+{
+    [Column("year")] public int Year { get; set; }
+    [Column("last_number")] public long LastNumber { get; set; }
+}
+
+public sealed class OutgoingRegistrationReservation
+{
+    [Column("year")] public int Year { get; set; }
+    [Column("number")] public long Number { get; set; }
 }

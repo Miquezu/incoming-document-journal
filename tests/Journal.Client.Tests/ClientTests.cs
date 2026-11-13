@@ -220,6 +220,7 @@ public class ClientTests(ITestOutputHelper output)
                 { Id = Guid.NewGuid(), Year = 2026, Number = 1, RegistrationDate = new DateOnly(2026, 1, 1), IsArchived = true, Employees = [new Assignment(employee.Id, null)] }, [employee]);
                 Assert.True(readOnly.IsReadOnly); Assert.False(readOnly.CanSave); Assert.False(readOnly.CanManageFiles);
                 Assert.Null(Assert.Single(readOnly.Employees).TransferDate);
+                main.Dispatcher.Invoke(() => VerifyOutgoingWindows(api, main));
                 mainVm.IsBusy = true;
                 WindowLayoutTests.RequestNativeClose(main);
                 Assert.True(main.IsVisible);
@@ -376,6 +377,43 @@ public class ClientTests(ITestOutputHelper output)
         Capture(main, "Main-640x343-large-font");
         main.MinWidth = previousMinimum.Width; main.MinHeight = previousMinimum.Height;
         main.Width = 1360; main.Height = 780; main.FontSize = 14; outer.ScrollToTop();
+    }
+
+    private static void VerifyOutgoingWindows(LocalJournal api, MainWindow main)
+    {
+        var saved = api.Save(null, new() { IsOutgoing = true, NomenclatureCode = "06", Recipient = "Синтетический адресат", Executor = "Синтетический исполнитель" }).GetAwaiter().GetResult();
+        var vm = (MainViewModel)main.DataContext;
+        var search = vm.OutgoingCommand.ExecuteAsync(null); WaitUntilIdle(vm); search.GetAwaiter().GetResult();
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.Equal("Журнал исходящих документов", main.Title); Assert.Equal(saved.Id, Assert.Single(vm.Documents).Id);
+        Assert.Equal(Visibility.Visible, ((DataGridColumn)main.FindName("RecipientColumn")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("SenderColumn")).Visibility);
+        Assert.Equal("Тема", ((DataGridColumn)main.FindName("TitleColumn")).Header);
+        var editor = new DocumentEditorViewModel(api, saved, []);
+        var card = new DocumentEditorWindow(editor) { Owner = main };
+        var correction = new RegistrationCorrectionWindow(api, saved) { Owner = main };
+        var preview = new PdfSuggestionsWindow(new("Синтетический текст", "Локально", new("Отправитель бланка", "Тема", new(2025, 1, 1), "99"), "Проверка"), editor) { Owner = main };
+        var filters = new SearchFiltersWindow(vm) { Owner = main };
+        foreach (var window in new Window[] { card, correction, preview, filters })
+        {
+            window.Show(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.NotNull(window.Content);
+        }
+        Assert.True(((TextBox)card.FindName("RecipientBox")).IsVisible);
+        Assert.True(((TextBox)card.FindName("ExecutorBox")).IsVisible);
+        Assert.Equal("06", ((ComboBox)card.FindName("NomenclatureCodePicker")).SelectedItem);
+        Assert.False(((ComboBox)card.FindName("NomenclatureCodePicker")).IsEnabled);
+        Assert.Equal(Registration.Codes, ((ComboBox)correction.FindName("Code")).ItemsSource);
+        Assert.Equal("06", ((ComboBox)correction.FindName("Code")).SelectedItem);
+        Assert.Empty(((TextBox)preview.FindName("SenderValue")).Text);
+        Assert.Contains("Кому", ((Label)preview.FindName("PartyLabel")).Content.ToString());
+        Assert.Equal(Visibility.Collapsed, ((StackPanel)preview.FindName("IncomingFields")).Visibility);
+        Assert.Empty(((TextBox)preview.FindName("DateValue")).Text); Assert.Empty(((TextBox)preview.FindName("NumberValue")).Text);
+        foreach (var window in new Window[] { card, correction, preview, filters }) window.Close();
+        search = vm.IncomingCommand.ExecuteAsync(null); WaitUntilIdle(vm); search.GetAwaiter().GetResult();
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.Equal("Журнал входящих документов", main.Title);
+        Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("RecipientColumn")).Visibility);
     }
 
     private static void VerifyCompactDialogs(IEnumerable<Window> windows)

@@ -29,6 +29,18 @@ public partial class PdfSuggestionsWindow : Window
         TitleValue.Text = result.Suggestions.Title ?? "";
         DateValue.Text = result.Suggestions.IncomingDate?.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture) ?? "";
         NumberValue.Text = result.Suggestions.IncomingNumber ?? "";
+        if (editor.IsOutgoing)
+        {
+            // Incoming heuristics find the letterhead sender, not the recipient of our outgoing letter.
+            SenderValue.Text = DateValue.Text = NumberValue.Text = "";
+            PartyLabel.Content = "Кому (выберите адресата на PDF)";
+            SubjectLabel.Content = "Тема";
+            SelectSender.Content = "Выделить адресата на PDF";
+            System.Windows.Automation.AutomationProperties.SetName(SenderValue, "Предложенный адресат");
+            System.Windows.Automation.AutomationProperties.SetName(SelectSender, "Выделить адресата на PDF");
+            IncomingFields.Visibility = Visibility.Collapsed;
+            Notice.Text += " Исходящие: адресата выберите вручную на странице; дата, номер, код и ФИО исполнителя из OCR не назначаются.";
+        }
         PageImage.Source = result.PageImage;
         canSelect = result.CanSelectText && result.PageImage is not null && result.Lines.Count > 0;
         SelectSender.IsEnabled = SelectTitle.IsEnabled = SelectDate.IsEnabled = SelectNumber.IsEnabled = canSelect;

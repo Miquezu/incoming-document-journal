@@ -15,16 +15,24 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     public ObservableCollection<EmployeeInfo> Staff { get; } = [];
     public ObservableCollection<AuditRow> History { get; } = [];
     public Dictionary<string, string> Archives { get; } = new() { ["active"] = "Текущие", ["archived"] = "Архив", ["all"] = "Все" };
-    public Dictionary<string, string> Sorts { get; } = new() { ["number"] = "Регистрационный номер", ["date"] = "Дата регистрации", ["incomingDate"] = "Дата входящего", ["incomingNumber"] = "№ входящего", ["sender"] = "Отправитель", ["title"] = "Название" };
+    public Dictionary<string, string> Sorts => IsOutgoing
+        ? new() { ["number"] = "Регистрационный номер", ["date"] = "Дата", ["recipient"] = "Кому", ["title"] = "Тема", ["executor"] = "ФИО исполнителя" }
+        : new() { ["number"] = "Регистрационный номер", ["date"] = "Дата регистрации", ["incomingDate"] = "Дата входящего", ["incomingNumber"] = "№ входящего", ["sender"] = "Отправитель", ["title"] = "Название" };
+    public Dictionary<string, string> FilterCodes { get; } = new[] { "" }.Concat(Registration.Codes).ToDictionary(c => c, c => c == "" ? "Все коды" : c);
+    public string SectionName => IsOutgoing ? "Исходящие" : "Входящие";
+    public string WindowTitle => IsOutgoing ? "Журнал исходящих документов" : "Журнал входящих документов";
+    public bool IsIncoming => !IsOutgoing;
+    public string PartyHeading => IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
+    public string TitleLabel => IsOutgoing ? "Тема" : "Название";
     public int[] PageSizes { get; } = [25, 50, 100, 200];
     public DocumentFilter? AppliedFilter { get; private set; }
     private object? appliedDraft;
     private object Draft => (Text, Year, Number, DateFrom, DateTo, IncomingFrom, IncomingTo, IncomingNumber,
-        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, Sort, Descending, PageSize);
+        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, Sort, Descending, PageSize, IsOutgoing, NomenclatureCode, Recipient, Executor);
     public bool HasPendingFilters => appliedDraft is not null && !appliedDraft.Equals(Draft);
     public string FilterButtonText => $"Фильтры · {AppliedConditions.Count}";
     public string AppliedSearchSummary => AppliedFilter is { } f
-        ? $"Применено: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
+         ? $"{(f.IsOutgoing ? "Исходящие" : "Входящие")}: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
     public string AppliedFilterSummary => AppliedFilter is { } f
         ? string.Join("\n", new[] { $"Состояние: {Archives[f.Archive]}" }.Concat(AppliedConditions)
             .Append($"Порядок: {Sorts[f.Sort]} {(f.Descending ? "↓" : "↑")} · {f.PageSize} строк на странице")) : "Поиск ещё не выполнен";
@@ -38,7 +46,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
             void Period(string label, DateOnly? from, DateOnly? to) { if (from.HasValue || to.HasValue) conditions.Add($"{label}: {from?.ToString("dd.MM.yyyy") ?? "…"} — {to?.ToString("dd.MM.yyyy") ?? "…"}"); }
             TextCondition("Поиск", f.Text); TextCondition("Год", f.Year?.ToString()); TextCondition("№ регистрации", f.Number?.ToString());
             Period("Регистрация", f.DateFrom, f.DateTo);
-            TextCondition("Отправитель", f.Sender); TextCondition("Название", f.Title); TextCondition("Содержание", f.Content);
+            TextCondition("Отправитель", f.Sender); TextCondition(f.IsOutgoing ? "Тема" : "Название", f.Title); TextCondition("Содержание", f.Content);
+            TextCondition("Код", f.NomenclatureCode); TextCondition("Кому", f.Recipient); TextCondition("Исполнитель", f.Executor);
             TextCondition("№ входящего", f.IncomingNumber); Period("Дата входящего", f.IncomingFrom, f.IncomingTo);
             if (f.EmployeeId is { } id) conditions.Add($"Сотрудник: {EmployeeOptions.FirstOrDefault(e => e.Id == id)?.FullName ?? id.ToString()}");
             Period("Передача", f.TransferFrom, f.TransferTo);
@@ -51,6 +60,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     private long auditTotal;
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsIdle))] private bool isBusy;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsIncoming)), NotifyPropertyChangedFor(nameof(SectionName)), NotifyPropertyChangedFor(nameof(WindowTitle)),
+        NotifyPropertyChangedFor(nameof(Sorts)), NotifyPropertyChangedFor(nameof(PartyHeading)), NotifyPropertyChangedFor(nameof(TitleLabel))] private bool isOutgoing;
     public bool IsIdle => !IsBusy;
     [ObservableProperty] private string status = "Готово";
     [ObservableProperty] private string auditStatus = "";
@@ -69,6 +80,9 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string sender = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string title = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string content = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string nomenclatureCode = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string recipient = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string executor = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private EmployeeInfo? employee;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? transferFrom;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? transferTo;
@@ -113,6 +127,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         long? n = string.IsNullOrWhiteSpace(Number) ? null : long.TryParse(Number, out var parsedNumber) ? parsedNumber : throw new ArgumentException("Номер должен быть числом.");
         var f = new DocumentFilter
         {
+            IsOutgoing = IsOutgoing, NomenclatureCode = NomenclatureCode, Recipient = Recipient, Executor = Executor,
             Text = Text, Year = y, Number = n, DateFrom = Date(DateFrom), DateTo = Date(DateTo), IncomingFrom = Date(IncomingFrom),
             IncomingTo = Date(IncomingTo), IncomingNumber = IncomingNumber, Sender = Sender, Title = Title, Content = Content,
             EmployeeId = Employee?.Id == Guid.Empty ? null : Employee?.Id, TransferFrom = Date(TransferFrom), TransferTo = Date(TransferTo),
@@ -156,11 +171,27 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     });
     [RelayCommand] private Task ResetAsync()
     {
-        Text = Year = Number = IncomingNumber = Sender = Title = Content = "";
-        DateFrom = DateTo = IncomingFrom = IncomingTo = TransferFrom = TransferTo = null;
-        Employee = EmployeeOptions.FirstOrDefault(); Archive = "active"; Sort = "number"; Descending = true; PageSize = 50;
+        ResetDraft();
         return SearchAsync();
     }
+
+    private void ResetDraft()
+    {
+        Text = Year = Number = IncomingNumber = Sender = Title = Content = NomenclatureCode = Recipient = Executor = "";
+        DateFrom = DateTo = IncomingFrom = IncomingTo = TransferFrom = TransferTo = null;
+        Employee = EmployeeOptions.FirstOrDefault(); Archive = "active"; Sort = "number"; Descending = true; PageSize = 50;
+    }
+
+    [RelayCommand] private Task IncomingAsync() => SelectSection(false);
+    [RelayCommand] private Task OutgoingAsync() => SelectSection(true);
+    private Task SelectSection(bool outgoing) => Work(async () =>
+    {
+        if (IsOutgoing == outgoing) return;
+        SelectedDocument = null; Documents.Clear(); AppliedFilter = null; appliedDraft = null;
+        IsOutgoing = outgoing;
+        ResetDraft();
+        await SearchCore(BuildFilter(), applyDraft: true);
+    });
 
     [RelayCommand] private Task ArchiveAsync() => ChangeState("archive", "Отправить выбранный документ в архив?");
     [RelayCommand] private Task RestoreAsync() => ChangeState("restore", "Восстановить выбранный документ из архива?");
@@ -172,7 +203,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     });
     [RelayCommand] private Task DeleteAsync() => Work(async () =>
     {
-        if (SelectedDocument is not { } row || !Ui.Confirm($"ОКОНЧАТЕЛЬНО удалить документ № {row.Number}/{row.Year} и его ЛОКАЛЬНЫЕ вложения?\nПапка и готовые копии на общем диске останутся. Нескопированные файлы будут утрачены. Восстановить документ нельзя. Номер не освободится, история сохранится.")) return;
+        if (SelectedDocument is not { } row || !Ui.Confirm($"ОКОНЧАТЕЛЬНО удалить документ № {row.DisplayNumber} за {row.Year} год и его ЛОКАЛЬНЫЕ вложения?\nПапка и готовые копии на общем диске останутся. Нескопированные файлы будут утрачены. Восстановить документ нельзя. Номер не освободится, история сохранится.")) return;
         await Journal.Delete(row.Id, row.Version);
         await SearchCore(AppliedFilter ?? BuildFilter());
     });

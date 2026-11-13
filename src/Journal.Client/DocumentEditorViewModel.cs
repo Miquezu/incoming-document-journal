@@ -19,7 +19,16 @@ public partial class DocumentEditorViewModel : ObservableObject
 {
     public LocalJournal Journal { get; }
     public DocumentDetail? Current { get; private set; }
-    public string RegistrationIdentity => Current is null ? "Номер будет присвоен при сохранении" : $"№ {Current.Number}/{Current.Year} · версия {Current.Version}";
+    public bool IsOutgoing { get; }
+    public bool IsIncoming => !IsOutgoing;
+    public string EditorTitle => IsOutgoing ? "Карточка исходящего документа" : "Карточка входящего документа";
+    public string PartyHeading => IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
+    public string TitleLabel => IsOutgoing ? "Тема" : "Название";
+    public string RegistrationHelp => IsOutgoing ? "Выберите код 01–07 и дату. Последовательный номер общий для всех кодов в году, присваивается при сохранении. Текстовые поля необязательны."
+        : "Номер присваивается автоматически. Остальные реквизиты необязательны.";
+    public IReadOnlyList<string> NomenclatureCodes => Registration.Codes;
+    public string RegistrationIdentity => Current is null ? IsOutgoing ? $"Исходящий · {NomenclatureCode}/номер при сохранении" : "Номер будет присвоен при сохранении"
+        : $"№ {Current.DisplayNumber} · {Current.Year} · версия {Current.Version}";
     public string State => IsBusy ? "Выполняется операция — редактирование заблокировано" : Current?.IsArchived == true ? "Архив — доступно только чтение" : CanEdit ? "Редактирование" : "Только чтение";
     public bool CanEdit => !IsBusy && Current?.IsArchived != true;
     public bool CanEditRegistrationDate => CanEdit && Current is null;
@@ -46,7 +55,7 @@ public partial class DocumentEditorViewModel : ObservableObject
     public string CopySummary => Current?.SharedCopy is { } copy
         ? $"Общая папка (привязка): {copy.Folder}\n" + (copy.MovePending
             ? $"Перенос не подтверждён: проверьте/повторите отдельным действием. Папка может уже быть по новому пути: {copy.MoveTargetFolder}. Копирование остановлено. Последняя попытка переноса: {copy.MoveAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.MoveError}\n"
-            : copy.RegistrationMismatch ? $"ВНИМАНИЕ: год/номер исправлены, папка осталась прежней. Дальнейшее копирование остановлено. Доступен отдельный подтверждаемый перенос в: {copy.MoveTargetFolder}. Локальные файлы доступны.\n" : "") +
+            : copy.RegistrationMismatch ? $"ВНИМАНИЕ: регистрация исправлена, папка осталась прежней. Дальнейшее копирование остановлено. Доступен отдельный подтверждаемый перенос в: {copy.MoveTargetFolder}. Локальные файлы доступны.\n" : "") +
             $"{(copy.NeedsRetry ? "Общая копия требует внимания" : "Копирование завершено")}: {copy.Copied} из {copy.Total}. Последняя попытка: {copy.LastAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.LastError}"
         : "Только локально. Сохраните карточку и подтвердите регистрацию/копирование. Корневая папка задаётся в настройках журнала.";
     public ObservableCollection<AssignmentChoice> Employees { get; } = [];
@@ -60,18 +69,24 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty] private string sender = "";
     [ObservableProperty] private string title = "";
     [ObservableProperty] private string content = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity))] private string nomenclatureCode = "";
+    [ObservableProperty] private string recipient = "";
+    [ObservableProperty] private string executor = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment))] private AttachmentInfo? selectedAttachment;
 
-    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff)
+    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff, bool outgoing = false)
     {
         Journal = journal;
         Current = document;
+        IsOutgoing = document?.IsOutgoing ?? outgoing;
+        NomenclatureCode = document?.NomenclatureCode ?? (IsOutgoing ? "01" : "");
         if (document is not null)
         {
             RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
             IncomingDate = document.IncomingDate?.ToDateTime(TimeOnly.MinValue);
             IncomingNumber = document.IncomingNumber; Sender = document.Sender; Title = document.Title;
             Content = document.Content;
+            Recipient = document.Recipient; Executor = document.Executor;
             foreach (var file in document.Attachments) Attachments.Add(file);
         }
         foreach (var employee in staff.Where(e => e.IsActive || document?.Employees.Any(a => a.EmployeeId == e.Id) == true))
@@ -84,7 +99,8 @@ public partial class DocumentEditorViewModel : ObservableObject
         }
         PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(RegistrationDate) or nameof(IncomingDate) or nameof(IncomingNumber) or nameof(Sender) or nameof(Title) or nameof(Content)) IsDirty = true;
+            if (e.PropertyName is nameof(RegistrationDate) or nameof(IncomingDate) or nameof(IncomingNumber) or nameof(Sender) or nameof(Title) or nameof(Content)
+                or nameof(NomenclatureCode) or nameof(Recipient) or nameof(Executor)) IsDirty = true;
         };
     }
 
@@ -116,6 +132,12 @@ public partial class DocumentEditorViewModel : ObservableObject
     internal void ApplyPdfSuggestions(PdfSuggestions suggestions, bool replaceFilled = false)
     {
         if (!CanEdit) return;
+        if (IsOutgoing)
+        {
+            if (suggestions.Sender is not null && (replaceFilled || string.IsNullOrWhiteSpace(Recipient))) Recipient = suggestions.Sender;
+            if (suggestions.Title is not null && (replaceFilled || string.IsNullOrWhiteSpace(Title))) Title = suggestions.Title;
+            return; // PDF must never assign/correct our own registration, code or executor automatically.
+        }
         if (suggestions.Sender is not null && (replaceFilled || string.IsNullOrWhiteSpace(Sender))) Sender = suggestions.Sender;
         if (suggestions.Title is not null && (replaceFilled || string.IsNullOrWhiteSpace(Title))) Title = suggestions.Title;
         if (suggestions.IncomingDate.HasValue && (replaceFilled || IncomingDate is null)) IncomingDate = suggestions.IncomingDate.Value.ToDateTime(TimeOnly.MinValue);
@@ -135,6 +157,7 @@ public partial class DocumentEditorViewModel : ObservableObject
         if (!RegistrationDate.HasValue) throw new ArgumentException("Укажите дату регистрации.");
         var value = new DocumentWrite
         {
+            IsOutgoing = IsOutgoing, NomenclatureCode = NomenclatureCode, Recipient = Recipient, Executor = Executor,
             RegistrationDate = DateOnly.FromDateTime(RegistrationDate.Value),
             IncomingDate = IncomingDate.HasValue ? DateOnly.FromDateTime(IncomingDate.Value) : null,
             IncomingNumber = IncomingNumber, Sender = Sender, Title = Title, Content = Content,
@@ -165,6 +188,7 @@ public partial class DocumentEditorViewModel : ObservableObject
         Current = document;
         var dirty = IsDirty;
         RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
+        NomenclatureCode = document.NomenclatureCode;
         IsDirty = dirty;
         Attachments.Clear();
         foreach (var file in document.Attachments) Attachments.Add(file);

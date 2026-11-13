@@ -1,6 +1,6 @@
 <Window x:Class="Journal.Client.DocumentEditorWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
- Title="Карточка документа" Style="{StaticResource AppWindow}" Width="1040" Height="760" MinWidth="620" MinHeight="440" WindowStartupLocation="CenterOwner" Closing="OnClosing">
+  Title="{Binding EditorTitle}" Style="{StaticResource AppWindow}" Width="1040" Height="760" MinWidth="620" MinHeight="440" WindowStartupLocation="CenterOwner" Closing="OnClosing">
  <Window.CommandBindings><CommandBinding Command="ApplicationCommands.Save" Executed="OnSave" CanExecute="OnCanSave"/></Window.CommandBindings>
  <DockPanel Margin="12">
   <StackPanel DockPanel.Dock="Top" Margin="4,0,4,0">
@@ -17,21 +17,27 @@
    <TabItem Header="Реквизиты" Tag="TextBoxOutline">
     <ScrollViewer x:Name="RequisitesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,8,4,0"><StackPanel>
      <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
-     <WrapPanel x:Name="DocumentDates">
+      <WrapPanel x:Name="DocumentDates">
+       <StackPanel Width="220" Margin="4" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}">
+        <Label Content="Код номенклатуры *" Target="{Binding ElementName=NomenclatureCodePicker}" Padding="0" Margin="0,0,0,6"/>
+        <ComboBox x:Name="NomenclatureCodePicker" ItemsSource="{Binding NomenclatureCodes}" SelectedItem="{Binding NomenclatureCode}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Код номенклатуры 01–07"/>
+       </StackPanel>
       <StackPanel Width="184" Margin="4">
        <Label x:Name="RegistrationDateLabel" Content="Дата регистрации *" Target="{Binding ElementName=RegistrationDatePicker}" Padding="0" Margin="0,0,0,6"/>
        <DatePicker x:Name="RegistrationDatePicker" SelectedDate="{Binding RegistrationDate}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Дата регистрации *"/>
       </StackPanel>
       <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" VerticalAlignment="Bottom"/>
      </WrapPanel>
-     <TextBlock Text="Номер присваивается автоматически. Остальные реквизиты необязательны." Style="{StaticResource HelpText}"/>
-     <Expander Header="Когда можно исправить дату и номер" Margin="4,0,4,8">
-      <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
+      <TextBlock Text="{Binding RegistrationHelp}" Style="{StaticResource HelpText}"/>
+      <Expander Header="Когда можно исправить регистрацию" Margin="4,0,4,8">
+       <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера (или кода исходящего) останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
      </Expander>
-     <TextBlock Text="Реквизиты отправителя" Style="{StaticResource GroupTitle}"/>
-     <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Отправитель" MaxLength="500"/>
-     <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Название" MaxLength="500"/>
-     <WrapPanel>
+      <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+      <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Отправитель" MaxLength="500" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBox x:Name="RecipientBox" Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Кому" MaxLength="500" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBox x:Name="ExecutorBox" Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="ФИО исполнителя" MaxLength="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="{Binding TitleLabel}" MaxLength="500"/>
+      <WrapPanel Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}">
       <StackPanel Width="184" Margin="4">
        <Label Content="Дата входящего" Target="{Binding ElementName=IncomingDatePicker}" Padding="0" Margin="0,0,0,6"/>
        <DatePicker x:Name="IncomingDatePicker" SelectedDate="{Binding IncomingDate}" IsEnabled="{Binding CanEdit}" Margin="0" AutomationProperties.Name="Дата входящего"/>

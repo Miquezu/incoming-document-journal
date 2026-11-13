@@ -20,11 +20,26 @@ public sealed record SharedCopyInfo(string Folder, bool FolderReady, int Copied,
     public bool NeedsRetry => RegistrationMismatch || MovePending || !FolderReady || Copied != Total || LastError is not null;
 }
 
-public sealed record RegistrationCorrection(DateOnly RegistrationDate, int Year, long Number, string Reason, int Version, bool KeepExistingFolder = false);
+public sealed record RegistrationCorrection(DateOnly RegistrationDate, int Year, long Number, string Reason, int Version, bool KeepExistingFolder = false)
+{
+    public string? NomenclatureCode { get; init; }
+}
 public sealed record SharedFolderMove(int Version, string SourceFolder, string TargetFolder);
+
+public static class Registration
+{
+    public static IReadOnlyList<string> Codes { get; } = Array.AsReadOnly(new[] { "01", "02", "03", "04", "05", "06", "07" });
+    public static string Display(string code, long number) => string.IsNullOrEmpty(code)
+        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : code + "/" + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public static string Folder(string code, long number) => Display(code, number).Replace('/', '-');
+}
 
 public sealed class DocumentWrite
 {
+    public bool IsOutgoing { get; set; }
+    public string NomenclatureCode { get; set; } = "";
+    public string? Recipient { get; set; } = "";
+    public string? Executor { get; set; } = "";
     public DateOnly RegistrationDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
     public DateOnly? IncomingDate { get; set; }
     public string? IncomingNumber { get; set; } = "";
@@ -38,6 +53,12 @@ public sealed class DocumentWrite
 public sealed class DocumentDetail
 {
     public Guid Id { get; set; }
+    public bool IsOutgoing { get; set; }
+    public string NomenclatureCode { get; set; } = "";
+    public string Recipient { get; set; } = "";
+    public string Executor { get; set; } = "";
+    public string DisplayNumber => Registration.Display(NomenclatureCode, Number);
+    public string FolderName => Registration.Folder(NomenclatureCode, Number);
     public long Number { get; set; }
     public int Year { get; set; }
     public DateOnly RegistrationDate { get; set; }
@@ -59,11 +80,20 @@ public sealed record DocumentRow(Guid Id, long Number, int Year, DateOnly Regist
     string Employees, bool IsArchived, int Version)
 {
     public string EmployeeNames { get; init; } = "";
+    public bool IsOutgoing { get; init; }
+    public string NomenclatureCode { get; init; } = "";
+    public string Recipient { get; init; } = "";
+    public string Executor { get; init; } = "";
+    public string DisplayNumber => Registration.Display(NomenclatureCode, Number);
 }
 public sealed record Page<T>(List<T> Items, long Total, int PageNumber, int PageSize);
 
 public sealed class DocumentFilter
 {
+    public bool IsOutgoing { get; set; }
+    public string? NomenclatureCode { get; set; }
+    public string? Recipient { get; set; }
+    public string? Executor { get; set; }
     public string? Text { get; set; }
     public int? Year { get; set; }
     public long? Number { get; set; }
@@ -95,4 +125,10 @@ public sealed class AuditFilter
     public int PageSize { get; set; } = 50;
 }
 public sealed record AuditRow(long Id, Guid? DocumentId, int? Year, long? Number,
-    DateTimeOffset At, string Actor, string Action, string Data);
+    DateTimeOffset At, string Actor, string Action, string Data)
+{
+    public bool IsOutgoing { get; init; }
+    public string NomenclatureCode { get; init; } = "";
+    public string DisplayNumber => Number.HasValue ? Registration.Display(NomenclatureCode, Number.Value) : "";
+    public string Section => IsOutgoing ? "Исходящие" : "Входящие / общее";
+}

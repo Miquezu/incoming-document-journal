@@ -21,7 +21,7 @@ public sealed class DocumentStore(Db source)
         if (!all && offset > int.MaxValue) return new Page<DocumentRow>([], count, filter.Page, filter.PageSize);
         await foreach (var document in q.Skip(all ? 0 : (int)offset).Take(all ? 10000 : filter.PageSize).AsAsyncEnumerable())
         {
-            chars += document.Content.Length + document.Title.Length + document.Sender.Length;
+            chars += document.Content.Length + document.Title.Length + document.Sender.Length + document.Recipient.Length + document.Executor.Length;
             if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
             documents.Add(document);
         }
@@ -44,7 +44,8 @@ public sealed class DocumentStore(Db source)
         }
         var rows = documents.Select(d => new DocumentRow(d.Id, d.RegistrationNumber, d.RegistrationYear, d.RegistrationDate,
             d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)
-            { EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "" }).ToList();
+            { EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "", IsOutgoing = d.IsOutgoing,
+                NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor }).ToList();
         await tx.CommitAsync();
         return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
     }
@@ -57,6 +58,7 @@ public sealed class DocumentStore(Db source)
         return new DocumentDetail
         {
             Id = d.Id, Number = d.RegistrationNumber, Year = d.RegistrationYear, RegistrationDate = d.RegistrationDate,
+            IsOutgoing = d.IsOutgoing, NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor,
             IncomingDate = d.IncomingDate, IncomingNumber = d.IncomingNumber, Sender = d.Sender, Title = d.Title, Content = d.Content,
             IsArchived = d.IsArchived, Version = d.Version, CreatedAt = d.CreatedAt,
             Employees = d.Assignments.OrderBy(a => a.EmployeeId).Select(a => new Assignment(a.EmployeeId, a.TransferDate)).ToList(),
@@ -69,8 +71,8 @@ public sealed class DocumentStore(Db source)
                 d.Attachments.Count(a => a.CopiedAt.HasValue && a.CopyError is null), d.Attachments.Count,
                 folder.LastError, folder.LastAttemptAt)
                 {
-                    RegistrationMismatch = folder.Year != d.RegistrationYear || folder.Number != d.RegistrationNumber,
-                    MoveTargetFolder = folder.PathFor(folder.MoveYear ?? d.RegistrationYear, folder.MoveNumber ?? d.RegistrationNumber),
+                    RegistrationMismatch = folder.Year != d.RegistrationYear || folder.Number != d.RegistrationNumber || folder.NomenclatureCode != d.NomenclatureCode,
+                    MoveTargetFolder = folder.PathFor(folder.MoveYear ?? d.RegistrationYear, folder.MoveNumber ?? d.RegistrationNumber, folder.MoveCode ?? d.NomenclatureCode),
                     MovePending = folder.MoveYear.HasValue, MoveAttemptAt = folder.MoveAttemptAt,
                     MoveError = folder.MoveError
                 } : null
@@ -114,18 +116,22 @@ public sealed class DocumentStore(Db source)
         {
             before = await Read(db, docId);
             CheckVersion(before, value.Version);
+            if (value.IsOutgoing != before.IsOutgoing)
+                throw new ApiError(400, "Раздел зарегистрированного документа изменять нельзя.");
             if (Rules.Validate(value, before.Year) is { } yearError) throw new ApiError(400, yearError);
-            if (value.RegistrationDate != before.RegistrationDate)
-                throw new ApiError(400, "Для изменения даты регистрации используйте отдельное действие «Исправить регистрацию» с указанием причины.");
+            if (value.RegistrationDate != before.RegistrationDate || value.NomenclatureCode != before.NomenclatureCode)
+                throw new ApiError(400, "Для изменения даты регистрации или кода используйте отдельное действие «Исправить регистрацию» с указанием причины.");
         }
         Document document;
         if (id is null)
         {
-            var counter = await db.AnnualCounters.FindAsync(value.RegistrationDate.Year);
-            var lastNumber = counter?.LastNumber ?? 0;
+            var lastNumber = value.IsOutgoing
+                ? (await db.OutgoingAnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0
+                : (await db.AnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0;
             if (lastNumber == long.MaxValue) throw new ApiError(409, "Номера за этот год исчерпаны.");
             // SQLite triggers reserve the identity and raise the counter in the same transaction.
-            document = new Document { Id = docId, RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = lastNumber + 1 };
+            document = new Document { Id = docId, IsOutgoing = value.IsOutgoing, NomenclatureCode = value.NomenclatureCode,
+                RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = lastNumber + 1 };
             db.Documents.Add(document);
         }
         else
@@ -140,6 +146,8 @@ public sealed class DocumentStore(Db source)
         document.Sender = value.Sender?.Trim() ?? "";
         document.Title = value.Title?.Trim() ?? "";
         document.Content = value.Content ?? "";
+        document.Recipient = value.Recipient?.Trim() ?? "";
+        document.Executor = value.Executor?.Trim() ?? "";
         await Links(db, docId, value, before);
         await db.SaveChangesAsync();
         var after = await Read(db, docId);
@@ -166,18 +174,25 @@ public sealed class DocumentStore(Db source)
         var now = DateTimeOffset.UtcNow;
         if (!Rules.CanCorrectRegistration(before.CreatedAt, now))
             throw new ApiError(409, "Срок исправления истёк: доступны семь календарных дат по местному времени, день создания — первый. Изменение даты регистрации срок не продлевает.");
-        var identityChanged = before.Year != value.Year || before.Number != value.Number;
+        if (!before.IsOutgoing && value.NomenclatureCode is not null)
+            throw new ApiError(400, "Код номенклатуры есть только у исходящих документов.");
+        var code = value.NomenclatureCode ?? before.NomenclatureCode;
+        var sequenceChanged = before.Year != value.Year || before.Number != value.Number;
+        var identityChanged = sequenceChanged || before.NomenclatureCode != code;
         if (!identityChanged && before.RegistrationDate == value.RegistrationDate)
             throw new ApiError(400, "Регистрационные реквизиты не изменены.");
         if (identityChanged && before.SharedCopy is not null && !value.KeepExistingFolder)
             throw new ApiError(409, "Карточка привязана к общей папке. Подтвердите сохранение прежней папки с остановкой копирования. Перенос затем подтверждается отдельно на вкладке «Файлы».");
-        if (identityChanged && (await db.AnnualCounters.AnyAsync(c => c.Year == value.Year && c.ReservedThrough >= value.Number) ||
-            await db.RegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)))
+        if (sequenceChanged && (before.IsOutgoing
+            ? await db.OutgoingRegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)
+            : await db.AnnualCounters.AnyAsync(c => c.Year == value.Year && c.ReservedThrough >= value.Number) ||
+                await db.RegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)))
             throw new ApiError(409, "Этот номер за указанный год уже использован или зарезервирован. Повторная выдача запрещена, даже после исправления или удаления карточки.");
         var document = await db.Documents.SingleAsync(d => d.Id == id);
         document.RegistrationDate = value.RegistrationDate;
         document.RegistrationYear = value.Year;
         document.RegistrationNumber = value.Number;
+        document.NomenclatureCode = code;
         document.Version++;
         document.UpdatedAt = now;
         var connection = (SqliteConnection)db.Database.GetDbConnection();
@@ -273,7 +288,8 @@ public sealed class DocumentStore(Db source)
         var total = await q.LongCountAsync();
         var offset = ((long)f.Page - 1) * f.PageSize;
         var rows = offset > int.MaxValue ? [] : await q.OrderByDescending(a => a.Id).Skip((int)offset).Take(f.PageSize)
-            .Select(a => new AuditRow(a.Id, a.DocumentId, a.RegistrationYear, a.RegistrationNumber, a.At, a.Actor, a.Action, a.Data)).ToListAsync();
+            .Select(a => new AuditRow(a.Id, a.DocumentId, a.RegistrationYear, a.RegistrationNumber, a.At, a.Actor, a.Action, a.Data)
+                { IsOutgoing = a.IsOutgoing, NomenclatureCode = a.NomenclatureCode }).ToListAsync();
         await tx.CommitAsync();
         return new Page<AuditRow>(rows, total, f.Page, f.PageSize);
     }

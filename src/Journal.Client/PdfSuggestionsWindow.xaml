@@ -42,19 +42,21 @@
    <ScrollViewer Grid.Column="2" x:Name="FieldsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
     <TextBlock Text="Поля карточки" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
     <TextBlock Text="Применятся непустые значения; ненужные очистите. Замена заполненных полей потребует согласия." Style="{StaticResource HelpText}"/>
-     <Label Content="Отправитель" Target="{Binding ElementName=SenderValue}" Padding="4,0"/>
+      <Label x:Name="PartyLabel" Content="Отправитель" Target="{Binding ElementName=SenderValue}" Padding="4,0"/>
     <TextBox x:Name="SenderValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенный отправитель"/>
      <Button x:Name="SelectSender" Content="Выделить отправителя на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить отправителя на PDF" Margin="4,0,4,12"/>
-     <Label Content="Тема → название карточки" Target="{Binding ElementName=TitleValue}" Padding="4,0"/>
+      <Label x:Name="SubjectLabel" Content="Тема → название карточки" Target="{Binding ElementName=TitleValue}" Padding="4,0"/>
     <TextBox x:Name="TitleValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенная тема"/>
      <Button x:Name="SelectTitle" Content="Выделить тему на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить тему на PDF" Margin="4,0,4,12"/>
-     <Label Content="Дата входящего (дд.мм.гггг)" Target="{Binding ElementName=DateValue}" Padding="4,0"/>
+      <StackPanel x:Name="IncomingFields">
+      <Label Content="Дата входящего (дд.мм.гггг)" Target="{Binding ElementName=DateValue}" Padding="4,0"/>
      <TextBox x:Name="DateValue" MaxLength="10" TextChanged="OnDateChanged" AutomationProperties.Name="Предложенная дата входящего"/>
      <Button x:Name="SelectDate" Content="Выделить дату на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить дату на PDF" Margin="4,0,4,12"/>
      <Label Content="№ входящего отправителя" Target="{Binding ElementName=NumberValue}" Padding="4,0"/>
     <TextBox x:Name="NumberValue" MaxLength="100" AutomationProperties.Name="Предложенный номер отправителя"/>
      <Button x:Name="SelectNumber" Content="Выделить номер на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить номер на PDF" Margin="4,0,4,12"/>
-      <TextBlock Text="В сканах дату и номер выберите на странице или введите вручную. Почерк надёжно не определяется." Style="{StaticResource HelpText}"/>
+       <TextBlock Text="В сканах дату и номер выберите на странице или введите вручную. Почерк надёжно не определяется." Style="{StaticResource HelpText}"/>
+      </StackPanel>
      <Expander Header="Как работают подсказки" Margin="4,8">
       <StackPanel>
        <TextBlock Text="Нажмите кнопку нужного поля и обведите строки целиком. 1× — по ширине страницы; для чтения увеличьте масштаб и прокрутите PDF. Без мыши все значения можно ввести и исправить вручную." Style="{StaticResource HelpText}"/>
