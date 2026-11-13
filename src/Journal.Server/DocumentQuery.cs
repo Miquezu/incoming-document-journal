@@ -7,7 +7,20 @@ public static class DocumentQuery
     public static IOrderedQueryable<Document> Build(IQueryable<Document> documents, DocumentFilter f)
     {
         if (Rules.Validate(f) is { } error) throw new ApiError(400, error);
-        var q = documents.Where(d => d.IsOutgoing == f.IsOutgoing);
+        var q = documents.Where(d => d.IsOutgoing == f.IsOutgoing && d.IsMemo == f.IsMemo);
+        if (!string.IsNullOrEmpty(f.MemoType)) q = q.Where(d => d.MemoType == f.MemoType);
+        if (f.AuthorId.HasValue) q = q.Where(d => d.AuthorId == f.AuthorId);
+        if (f.AmountKopecks.HasValue) q = q.Where(d => d.AmountKopecks == f.AmountKopecks);
+        if (!string.IsNullOrWhiteSpace(f.TransferredTo))
+        {
+            var text = f.TransferredTo.Trim().ToLowerInvariant();
+            q = q.Where(d => (d.TransferredToId.HasValue ? d.TransferredToEmployee!.FullName : d.TransferredTo).ToLower().Contains(text));
+        }
+        if (!string.IsNullOrWhiteSpace(f.PaymentRecipient))
+        {
+            var text = f.PaymentRecipient.Trim().ToLowerInvariant();
+            q = q.Where(d => d.PaymentRecipient.ToLower().Contains(text));
+        }
         if (!string.IsNullOrEmpty(f.NomenclatureCode)) q = q.Where(d => d.NomenclatureCode == f.NomenclatureCode);
         if (f.Year.HasValue) q = q.Where(d => d.RegistrationYear == f.Year);
         if (f.Number.HasValue) q = q.Where(d => d.RegistrationNumber == f.Number);
@@ -48,7 +61,10 @@ public static class DocumentQuery
         if (!string.IsNullOrWhiteSpace(f.Text))
         {
             var text = f.Text.Trim().ToLowerInvariant();
-            q = f.IsOutgoing
+            q = f.IsMemo
+                ? q.Where(d => (d.Title + " " + d.PaymentRecipient + " " + d.Author!.FullName + " " +
+                    (d.TransferredToId.HasValue ? d.TransferredToEmployee!.FullName : d.TransferredTo) + " " + d.RegistrationNumber).ToLower().Contains(text))
+                : f.IsOutgoing
                 ? q.Where(d => (d.Recipient + " " + d.Title + " " + d.Content + " " + d.Executor + " " + d.NomenclatureCode + "/" + d.RegistrationNumber).ToLower().Contains(text))
                 : q.Where(d => (d.Sender + " " + d.Title + " " + d.Content + " " + d.IncomingNumber + " " + d.RegistrationNumber).ToLower().Contains(text));
         }
@@ -66,6 +82,11 @@ public static class DocumentQuery
             "title" => f.Descending ? q.OrderByDescending(d => d.Title) : q.OrderBy(d => d.Title),
             "recipient" => f.Descending ? q.OrderByDescending(d => d.Recipient) : q.OrderBy(d => d.Recipient),
             "executor" => f.Descending ? q.OrderByDescending(d => d.Executor) : q.OrderBy(d => d.Executor),
+            "memoType" => f.Descending ? q.OrderByDescending(d => d.MemoType) : q.OrderBy(d => d.MemoType),
+            "author" => f.Descending ? q.OrderByDescending(d => d.Author!.FullName) : q.OrderBy(d => d.Author!.FullName),
+            "transferredTo" => f.Descending ? q.OrderByDescending(d => d.TransferredToId.HasValue ? d.TransferredToEmployee!.FullName : d.TransferredTo) : q.OrderBy(d => d.TransferredToId.HasValue ? d.TransferredToEmployee!.FullName : d.TransferredTo),
+            "paymentRecipient" => f.Descending ? q.OrderByDescending(d => d.PaymentRecipient) : q.OrderBy(d => d.PaymentRecipient),
+            "amount" => f.Descending ? q.OrderByDescending(d => d.AmountKopecks) : q.OrderBy(d => d.AmountKopecks),
             _ => throw new ApiError(400, "Неизвестная сортировка.")
         };
         return f.Descending ? sorted.ThenByDescending(d => d.Id) : sorted.ThenBy(d => d.Id);

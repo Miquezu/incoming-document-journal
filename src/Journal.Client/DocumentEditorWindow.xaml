@@ -32,11 +32,21 @@
       <Expander Header="Когда можно исправить регистрацию" Margin="4,0,4,8">
        <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера (или кода исходящего) останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
      </Expander>
-      <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+       <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+       <StackPanel x:Name="MemoFields" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
+        <ComboBox x:Name="MemoTypePicker" ItemsSource="{Binding MemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Тип записки *"/>
+        <TextBlock Text="При смене типа и сохранении поля прежнего типа очищаются в карточке; прежние значения остаются в истории." Style="{StaticResource HelpText}"/>
+        <ComboBox x:Name="MemoAuthorPicker" ItemsSource="{Binding AuthorOptions}" DisplayMemberPath="Label" SelectedItem="{Binding Author}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Автор *"/>
+        <StackPanel Visibility="{Binding IsPayment, Converter={StaticResource VisibleWhenTrue}}">
+         <TextBox x:Name="PaymentRecipientBox" Text="{Binding PaymentRecipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Получатели платежа * (можно несколько)" MaxLength="2000" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="72" MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
+         <TextBox x:Name="AmountBox" Text="{Binding AmountText, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Общая сумма, руб. *" MaxLength="21"/>
+         <TextBlock Text="Положительная общая сумма, до двух знаков после запятой. Получатели перечисляются свободным текстом." Style="{StaticResource HelpText}"/>
+        </StackPanel>
+       </StackPanel>
       <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Отправитель" MaxLength="500" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
       <TextBox x:Name="RecipientBox" Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Кому" MaxLength="500" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
       <TextBox x:Name="ExecutorBox" Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="ФИО исполнителя" MaxLength="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
-      <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="{Binding TitleLabel}" MaxLength="500"/>
+       <TextBox x:Name="TitleBox" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="{Binding TitleLabel}" MaxLength="500" Visibility="{Binding ShowTitle, Converter={StaticResource VisibleWhenTrue}}"/>
       <WrapPanel Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}">
       <StackPanel Width="184" Margin="4">
        <Label Content="Дата входящего" Target="{Binding ElementName=IncomingDatePicker}" Padding="0" Margin="0,0,0,6"/>
@@ -47,17 +57,22 @@
        <TextBox x:Name="IncomingNumberBox" Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" MaxLength="100" Margin="0" AutomationProperties.Name="№ входящего отправителя"/>
       </StackPanel>
      </WrapPanel>
-     <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left"/>
-     <TextBlock Text="Первая страница, локально. Проверка и выбор значений — перед применением." Style="{StaticResource HelpText}"/>
-     <TextBlock Text="Содержание" Style="{StaticResource GroupTitle}"/>
-     <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Содержание (необязательно)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="100000"/>
+      <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBlock Text="Первая страница, локально. Проверка и выбор значений — перед применением." Style="{StaticResource HelpText}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBlock Text="Содержание" Style="{StaticResource GroupTitle}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Содержание (необязательно)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="100000" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
     </StackPanel></ScrollViewer>
    </TabItem>
    <TabItem x:Name="AssignmentsTab" Header="Передача" Tag="AccountMultipleOutline">
     <ScrollViewer x:Name="AssignmentsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><StackPanel>
-     <TextBlock Text="Сотрудники и даты передачи" Style="{StaticResource GroupTitle}"/>
-     <TextBlock Text="Назначения необязательны. Отметьте сотрудников; дату передачи можно очистить." Style="{StaticResource HelpText}"/>
-     <ItemsControl x:Name="Assignments" ItemsSource="{Binding Employees}" IsEnabled="{Binding CanEdit}"><ItemsControl.ItemTemplate><DataTemplate>
+      <StackPanel Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
+       <TextBlock Text="Кому передана" Style="{StaticResource GroupTitle}"/>
+       <TextBlock Text="Выберите сотрудника из списка или введите произвольный текст. Поле можно очистить; даты передачи нет." Style="{StaticResource HelpText}"/>
+       <ComboBox x:Name="MemoTransferPicker" ItemsSource="{Binding TransferOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding TransferredToEmployee}" Text="{Binding TransferredToText, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Кому передана (сотрудник или текст)"/>
+      </StackPanel>
+      <TextBlock Text="Сотрудники и даты передачи" Style="{StaticResource GroupTitle}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+      <TextBlock Text="Назначения необязательны. Отметьте сотрудников; дату передачи можно очистить." Style="{StaticResource HelpText}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+      <ItemsControl x:Name="Assignments" ItemsSource="{Binding Employees}" IsEnabled="{Binding CanEdit}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"><ItemsControl.ItemTemplate><DataTemplate>
       <DockPanel Margin="0,0,0,4"><DatePicker DockPanel.Dock="Right" SelectedDate="{Binding TransferDate}" IsEnabled="{Binding IsSelected}" md:HintAssist.Hint="Дата передачи"/>
        <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSelected}" VerticalAlignment="Center"/>
       </DockPanel>

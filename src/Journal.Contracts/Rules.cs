@@ -4,11 +4,31 @@ public static class Rules
 {
     public static string? Validate(DocumentWrite value, int? existingYear = null)
     {
+        if (value.IsMemo && value.IsOutgoing) return "Записка не может быть исходящим документом.";
+        if (value.IsMemo)
+        {
+            if (string.IsNullOrEmpty(value.MemoType) || !Memo.Types.ContainsKey(value.MemoType)) return "Выберите тип записки.";
+            if (value.AuthorId is null || value.AuthorId == Guid.Empty) return "Выберите автора из сотрудников.";
+            if (value.TransferredToId.HasValue && !string.IsNullOrWhiteSpace(value.TransferredTo))
+                return "Кому передана: выберите сотрудника или введите текст, не оба значения.";
+            if (value.MemoType == "payment" && (string.IsNullOrWhiteSpace(value.PaymentRecipient) || value.AmountKopecks is null or <= 0))
+                return "Для оплаты укажите получателя платежа и положительную общую сумму в рублях.";
+            if (value.MemoType == "report" && string.IsNullOrWhiteSpace(value.Title)) return "Укажите тему докладной.";
+            if (value.Employees?.Count > 0 || value.IncomingDate.HasValue || !string.IsNullOrEmpty(value.IncomingNumber) ||
+                !string.IsNullOrEmpty(value.Sender) || !string.IsNullOrEmpty(value.Recipient) || !string.IsNullOrEmpty(value.Executor) || !string.IsNullOrEmpty(value.Content))
+                return "У записки нет входящих/исходящих реквизитов, содержания и дат передачи.";
+            if (value.MemoType == "payment" && !string.IsNullOrEmpty(value.Title) ||
+                value.MemoType == "report" && (!string.IsNullOrEmpty(value.PaymentRecipient) || value.AmountKopecks.HasValue))
+                return "Реквизиты оплаты и тема докладной относятся к разным типам записки.";
+        }
+        else if (value.MemoType != "" || value.AuthorId.HasValue || value.TransferredToId.HasValue ||
+            !string.IsNullOrEmpty(value.TransferredTo) || !string.IsNullOrEmpty(value.PaymentRecipient) || value.AmountKopecks.HasValue)
+            return "Реквизиты записки доступны только в журнале записок.";
         if (value.IsOutgoing ? !Registration.Codes.Contains(value.NomenclatureCode) : value.NomenclatureCode != "")
             return "Для исходящих выберите код номенклатуры 01–07; у входящих код отсутствует.";
         if (value.Employees is null || value.Employees.Any(e => e is null))
             return "Списки документа не могут быть null; используйте пустой список.";
-        if (new[] { value.Title, value.Sender, value.IncomingNumber, value.Content, value.Recipient, value.Executor }.Any(s => s?.Contains('\0') == true))
+        if (new[] { value.Title, value.Sender, value.IncomingNumber, value.Content, value.Recipient, value.Executor, value.TransferredTo, value.PaymentRecipient }.Any(s => s?.Contains('\0') == true))
             return "Текстовые поля не могут содержать нулевой символ.";
         if (value.RegistrationDate == default) return "Укажите дату регистрации.";
         if (value.RegistrationDate.Year is < 1900 or > 9999) return "Год регистрации должен быть не ранее 1900.";
@@ -18,6 +38,8 @@ public static class Rules
             return "Превышена длина поля: название/отправитель — 500, входящий номер — 100, содержание — 100000 символов.";
         if (value.Recipient?.Length > 500 || value.Executor?.Length > 200)
             return "Кому — до 500 символов, ФИО исполнителя — до 200 символов.";
+        if (value.TransferredTo?.Length > 500 || value.PaymentRecipient?.Length > 2000)
+            return "Кому передана — до 500 символов, получатели платежа — до 2000 символов.";
         if (value.Employees.Count > 500) return "Слишком много назначений.";
         if (value.Employees.Select(e => e.EmployeeId).Distinct().Count() != value.Employees.Count)
             return "Сотрудник указан несколько раз.";
@@ -42,6 +64,11 @@ public static class Rules
 
     public static string? Validate(DocumentFilter f)
     {
+        if (f.IsMemo && f.IsOutgoing || !string.IsNullOrEmpty(f.MemoType) && (!f.IsMemo || !Memo.Types.ContainsKey(f.MemoType)))
+            return "Некорректный раздел или тип записки.";
+        if (f.AmountKopecks is <= 0) return "Сумма должна быть положительной.";
+        if (f.IsMemo && (f.TransferFrom.HasValue || f.TransferTo.HasValue || f.EmployeeId.HasValue))
+            return "У записок нет назначений с датой передачи; используйте автора и поле «Кому передана».";
         if (!string.IsNullOrEmpty(f.NomenclatureCode) && (!f.IsOutgoing || !Registration.Codes.Contains(f.NomenclatureCode)))
             return "Код номенклатуры 01–07 доступен только в исходящих.";
         if (f.Page < 1 || f.PageSize is < 1 or > 200) return "Недопустимый размер или номер страницы.";
@@ -49,7 +76,7 @@ public static class Rules
         if (f.DateFrom > f.DateTo || f.IncomingFrom > f.IncomingTo || f.TransferFrom > f.TransferTo)
             return "Начало периода позже окончания.";
         if (f.Archive is not ("active" or "archived" or "all")) return "Неизвестный режим архива.";
-        if (new[] { f.Text, f.Sender, f.Title, f.Content, f.IncomingNumber, f.Recipient, f.Executor }.Any(s => s?.Length > 500 || s?.Contains('\0') == true))
+        if (new[] { f.Text, f.Sender, f.Title, f.Content, f.IncomingNumber, f.Recipient, f.Executor, f.TransferredTo, f.PaymentRecipient }.Any(s => s?.Length > 500 || s?.Contains('\0') == true))
             return "Поисковая строка: максимум 500 символов, без нулевого символа.";
         return null;
     }

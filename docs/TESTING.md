@@ -1,6 +1,77 @@
 # Проверки
 
-## Исходящие документы — текущая проверка, 13.11.2026
+## Служебные и докладные записки — текущая проверка, 13.11.2026
+
+Итоговая Release-сборка решения: **0 ошибок и предупреждений**. Только выбранные проверки: **99 SQLite/файловых + 25 клиентских = 124 успешных**, **0 ошибок и пропусков**. После этого STA-тест окон повторён отдельно: **1/1 успешно** (повтор, не ещё один уникальный тест). Полный набор не запускался. Результаты: `artifacts/test-results/memo-documents/{build-final.log,data-final.trx,client-final.trx,client-wpf-repeat.trx,model-final.log,migration-forward-verified.sql,migration-structure-final.log}`. Более ранние разделы ниже — история, не замена этой проверки.
+
+- **23 новых случая данных записок:** единая параллельная годовая нумерация обоих типов отдельно от входящих/исходящих, новый год/удаление/резервации; точный ввод рублей, обе десятичные точки, предельный Int64, отказ дробной копейке/переполнению/нулю/экспоненте, `typeof(amount_kopecks)='integer'`; автор и передача сотруднику/текстом без даты, сохранение отключённых прежних ссылок, отказ новым/несуществующим и одновременным представлениям передачи; FK `RESTRICT` для обеих ролей.
+- **Поиск/сохранность:** русские строки/Ё, литеральные `%`/`_`, тип/автор/передача/получатели/точная сумма/тема, изоляция трёх журналов, архив/восстановление, stale-версия, XLSX A–K с точной текстовой суммой, история. Исправление резервирует номер для обоих типов, ошибка аудита откатывает регистрацию/счётчик/резервацию. Проверены локальные вложения/скачивание, недоступная папка и явный повтор после перезапуска, соседний корень, коллизии имён, сохранность исходников, отказ чужой папке и маркеру другого раздела, локальный NTFS-перенос с неизменным маркером.
+- **76 выбранных прежних случаев:** 9 исходящих, 44 общих правил/Excel/путей/поиска и 23 точечных SQLite/файловых регрессии входящих. Включены реальная SQLite/WAL/FK/перезапуск, 40 параллельных номеров, наследуемые аккаунты/сеансы/видимость/история, старые схемы, срок исправления/резервации, подтверждённые копии и восстановление переноса после потерянного SQLite-ack. Не все классы запускались целиком.
+- **Клиент:** три проверки моделей/печати записок, три исходящих, общий STA-показ окон/привязок, фильтры, busy/dirty/archive/версии/вложения/исправление/перенос; девять расчётов границ окон и три прежних сценария PDF-подсказок/очереди на синтетических данных. Настоящие WPF-окна проверены при создании/открытии/архиве записки, при передаче сотруднику, свободным текстом и очистке. Проверены отдельная вкладка, столбцы/фильтры, обязательные поля, отсутствие даты передачи/PDF-подсказок, сохранение через реальные bindings редактируемого ComboBox. Смена типа синхронизирует очищенные поля с сохранённой карточкой, не возвращает скрытый старый черновик. Прежние проверки компоновки/фокуса/прокрутки сохранены.
+- **Миграция:** `has-pending-model-changes` — расхождений нет. Forward SQL от `OutgoingDocuments` просмотрен: одна транзакция, добавление полей/двух таблиц/индексов/триггеров, nullable inline-FK; без перестройки документов/истории, изменения старых пользовательских строк, сброса счётчиков или обращения к папкам. На настоящей предыдущей схеме проверены прежние входящий/исходящий, авторы/JSON истории, ключ/blob/байты, отключённое назначение и pending-план исходящей папки. Rootpage таблиц документов/истории не меняется, оба новых FK имеют `RESTRICT`, `integrity_check` — `ok`, `foreign_key_check` — 0 нарушений, Down отклоняется. Также повторены миграции из более ранних схем. **К рабочей БД SQL не применялся.**
+
+Обнаруженные и исправленные проблемы:
+
+1. Первое переключение вкладок в STA-хосте теста выполнялось без `DispatcherSynchronizationContext`: обычный `Application` startup намеренно отменён, а async-продолжение попадало в рабочий поток и пыталось менять привязанную коллекцию. Хост теперь явно устанавливает/проверяет WPF-контекст, как настоящий UI message loop. Тайм-ауты и assertions не ослаблены; итоговый объединённый прогон и отдельный повтор успешны.
+2. При сохранённой смене типа записки модель окна удерживала скрытые поля прежнего типа и могла снова показать старую сумму/получателей. Теперь `Apply` синхронизирует сохранённые реквизиты; проверки обеих смен типа и UI усилены. Указаны обязательная тема и последствия смены типа, настройки общей папки описывают записки.
+3. Первая расширенная выборка данных дала **96 успешных / 2 ошибки** только из-за устаревшего точного списка миграций. Все три найденных списка дополнены новым ID, точное сравнение сохранено; добавлена в выборку третья проверка SQLite/WAL/FK. Диагностический `data-verified.trx` оставлен, **не является итогом**; окончательный результат — `data-final.trx`, 99/99.
+
+Воспроизведение итоговой выборки:
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+$dataFilter = @(
+  'FullyQualifiedName~MemoDocumentTests',
+  'FullyQualifiedName~OutgoingDocumentTests',
+  'FullyQualifiedName~RulesTests',
+  'FullyQualifiedName~SqliteTests.Existing_EF_schema',
+  'FullyQualifiedName~SqliteTests.Optional_fields',
+  'FullyQualifiedName~SqliteTests.Parallel_numbers',
+  'FullyQualifiedName~SqliteRegressionTests.Real_Sqlite',
+  'FullyQualifiedName~SqliteRegressionTests.Cyrillic_search',
+  'FullyQualifiedName~SqliteRegressionTests.Database_constraints',
+  'FullyQualifiedName~SqliteRegressionTests.Restart_preserves',
+  'FullyQualifiedName~SqliteRegressionTests.Unknown_newer_schema',
+  'FullyQualifiedName~LocalJournalTests.Opens_without_accounts',
+  'FullyQualifiedName~LocalJournalTests.Legacy_accounts',
+  'FullyQualifiedName~LocalJournalTests.Rows_and_excel',
+  'FullyQualifiedName~RegistrationCorrectionTests.Invalid_requests',
+  'FullyQualifiedName~RegistrationCorrectionTests.Used_numbers',
+  'FullyQualifiedName~RegistrationCorrectionTests.Migration_preserves',
+  'FullyQualifiedName~RegistrationCorrectionTests.Deadline_comes',
+  'FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all',
+  'FullyQualifiedName~RegisteredMailTests.Offline_root_preserves',
+  'FullyQualifiedName~RegisteredMailTests.Additive_migration',
+  'FullyQualifiedName~RegisteredMailMoveTests.Separate_move_preserves',
+  'FullyQualifiedName~RegisteredMailMoveTests.Lost_SQLite_ack',
+  'FullyQualifiedName~RegisteredMailMoveTests.Additive_migration',
+  'FullyQualifiedName~OutputSafetyTests.Normal_download_and_export'
+) -join '|'
+$clientFilter = @(
+  'FullyQualifiedName~MemoClientTests',
+  'FullyQualifiedName~OutgoingClientTests',
+  'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread',
+  'FullyQualifiedName~ClientTests.Main_filter_badges',
+  'FullyQualifiedName~ClientTests.Editor_separates_registration',
+  'FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move',
+  'FullyQualifiedName~ClientTests.Editor_blocks_editing',
+  'FullyQualifiedName~ClientTests.Attachment_actions',
+  'FullyQualifiedName~WindowLayoutTests',
+  'FullyQualifiedName~PdfImportTests.Applying_confirmed_suggestions',
+  'FullyQualifiedName~PdfImportTests.Cancelled_pdf_import',
+  'FullyQualifiedName~PdfImportTests.New_card_stages'
+) -join '|'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $dataFilter --logger 'trx;LogFileName=data-final.trx' --results-directory artifacts/test-results/memo-documents
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter $clientFilter --logger 'trx;LogFileName=client-final.trx' --results-directory artifacts/test-results/memo-documents
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName=Journal.Client.Tests.ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=client-wpf-repeat.trx' --results-directory artifacts/test-results/memo-documents
+dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+# Только генерация SQL, не обновление рабочей SQLite:
+dotnet ef migrations script 20261113091731_OutgoingDocuments 20261113112025_MemoDocuments --project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/memo-documents/migration-forward-verified.sql
+```
+
+**Ограничения:** все документы/папки/SQLite созданы заново в изолированных `.local/test-runs/`; рабочие данные и личные PDF не открывались, документы наружу не отправлялись. Недоступность сети моделировалась отсутствующим локальным каталогом, не настоящим SMB. Не проверялись SMB/ACL/DFS/переподключение, физическое отключение питания, полный набор, аппаратная смена DPI, экранный диктор, ручная приёмка всех подтверждений, настоящий принтер/Office, новая публикация/установка и рабочая миграция. OCR-движок не менялся и заново не прогонялся. `REPORT.md` не изменялся; коммитов нет.
+
+## Исходящие документы — предыдущая проверка, 13.11.2026
 
 Итоговая Release-сборка после последних правок XAML/подсказок: **0 ошибок и предупреждений**. Запущены только выбранные тесты: **31 SQLite/файловый + 13 клиентских = 44 успешных**, **0 ошибок и пропусков**. Полный набор не запускался. Итоговые свидетельства: `artifacts/test-results/outgoing-documents/{data-verified.trx,client-verified.trx,migration-forward-verified.sql}`. История изменений — в GitHub; более ранние результаты ниже не заменяют эти проверки.
 

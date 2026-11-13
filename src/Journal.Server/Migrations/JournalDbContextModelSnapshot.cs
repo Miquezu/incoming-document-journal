@@ -144,6 +144,12 @@ namespace Journal.Data.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("document_id");
 
+                    b.Property<bool>("IsMemo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_memo");
+
                     b.Property<bool>("IsOutgoing")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
@@ -190,6 +196,14 @@ namespace Journal.Data.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("all_users");
 
+                    b.Property<long?>("AmountKopecks")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("amount_kopecks");
+
+                    b.Property<Guid?>("AuthorId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("author_id");
+
                     b.Property<string>("Content")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -229,11 +243,24 @@ namespace Journal.Data.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("is_archived");
 
+                    b.Property<bool>("IsMemo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_memo");
+
                     b.Property<bool>("IsOutgoing")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false)
                         .HasColumnName("is_outgoing");
+
+                    b.Property<string>("MemoType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("memo_type");
 
                     b.Property<string>("NomenclatureCode")
                         .IsRequired()
@@ -242,6 +269,14 @@ namespace Journal.Data.Migrations
                         .HasColumnType("TEXT")
                         .HasDefaultValue("")
                         .HasColumnName("nomenclature_code");
+
+                    b.Property<string>("PaymentRecipient")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("payment_recipient");
 
                     b.Property<string>("Recipient")
                         .IsRequired()
@@ -279,6 +314,18 @@ namespace Journal.Data.Migrations
                         .HasDefaultValue("")
                         .HasColumnName("title");
 
+                    b.Property<string>("TransferredTo")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("transferred_to");
+
+                    b.Property<Guid?>("TransferredToId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("transferred_to_id");
+
                     b.Property<long>("UpdatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
@@ -294,12 +341,20 @@ namespace Journal.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("IsOutgoing", "RegistrationYear", "RegistrationNumber")
+                    b.HasIndex("AuthorId");
+
+                    b.HasIndex("TransferredToId");
+
+                    b.HasIndex("IsMemo", "IsOutgoing", "RegistrationYear", "RegistrationNumber")
                         .IsUnique();
 
                     b.ToTable("documents", null, t =>
                         {
                             t.HasTrigger("immutable_registration");
+
+                            t.HasTrigger("reserve_memo_insert");
+
+                            t.HasTrigger("reserve_memo_update");
 
                             t.HasTrigger("reserve_outgoing_insert");
 
@@ -312,6 +367,10 @@ namespace Journal.Data.Migrations
                             t.HasTrigger("validate_document_kind_insert");
 
                             t.HasTrigger("validate_document_kind_update");
+
+                            t.HasTrigger("validate_memo_insert");
+
+                            t.HasTrigger("validate_memo_update");
 
                             t.HasCheckConstraint("document_version", "version > 0");
 
@@ -402,6 +461,50 @@ namespace Journal.Data.Migrations
                     b.ToTable("file_deletions", (string)null);
                 });
 
+            modelBuilder.Entity("Journal.Data.MemoAnnualCounter", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("LastNumber")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("last_number");
+
+                    b.HasKey("Year");
+
+                    b.ToTable("memo_annual_counters", null, t =>
+                        {
+                            t.HasTrigger("protect_memo_counter_delete");
+
+                            t.HasTrigger("protect_memo_counter_update");
+
+                            t.HasCheckConstraint("memo_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Journal.Data.MemoRegistrationReservation", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("Number")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("number");
+
+                    b.HasKey("Year", "Number");
+
+                    b.ToTable("memo_registration_reservations", null, t =>
+                        {
+                            t.HasTrigger("protect_memo_reservation_delete");
+
+                            t.HasTrigger("protect_memo_reservation_update");
+
+                            t.HasCheckConstraint("memo_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                        });
+                });
+
             modelBuilder.Entity("Journal.Data.OutgoingAnnualCounter", b =>
                 {
                     b.Property<int>("Year")
@@ -455,6 +558,12 @@ namespace Journal.Data.Migrations
                     b.Property<bool>("FolderReady")
                         .HasColumnType("INTEGER")
                         .HasColumnName("folder_ready");
+
+                    b.Property<bool>("IsMemo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_memo");
 
                     b.Property<long?>("LastAttemptAt")
                         .HasColumnType("INTEGER")
@@ -679,6 +788,23 @@ namespace Journal.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Journal.Data.Document", b =>
+                {
+                    b.HasOne("Journal.Data.Employee", "Author")
+                        .WithMany()
+                        .HasForeignKey("AuthorId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Journal.Data.Employee", "TransferredToEmployee")
+                        .WithMany()
+                        .HasForeignKey("TransferredToId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Author");
+
+                    b.Navigation("TransferredToEmployee");
                 });
 
             modelBuilder.Entity("Journal.Data.DocumentEmployee", b =>

@@ -26,6 +26,9 @@ public class ClientTests(ITestOutputHelper output)
         {
             try
             {
+                // This STA host aborts Application startup; install the context normally supplied by the UI message loop.
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                Assert.IsType<DispatcherSynchronizationContext>(SynchronizationContext.Current);
                 var posted = new List<DispatcherOperation>();
                 void CaptureStartup(object? sender, DispatcherHookEventArgs e) => posted.Add(e.Operation);
                 Dispatcher.CurrentDispatcher.Hooks.OperationPosted += CaptureStartup;
@@ -93,16 +96,18 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Equal("О согласовании документа", titleCell.Text);
                 Assert.Equal(titleCell.Text, titleCell.ToolTip);
                 var mainTabs = (TabControl)main.FindName("Tabs");
-                Assert.Equal(3, mainTabs.Items.Count);
+                Assert.Equal(4, mainTabs.Items.Count);
                 Assert.All(mainTabs.Items.OfType<TabItem>(), tab => Assert.Equal(Visibility.Visible, tab.Visibility));
                 Assert.DoesNotContain(Descendants<Button>(main), b => Equals(b.Content, "Выйти") || Equals(b.Content, "Сменить пароль"));
                 for (var i = 0; i < mainTabs.Items.Count; i++)
                 {
                     mainTabs.SelectedIndex = i;
+                    WaitUntilIdle(mainVm);
                     main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                     Capture(main, $"Main-tab-{i}");
                 }
                 mainTabs.SelectedIndex = 0;
+                WaitUntilIdle(mainVm);
                 main.Dispatcher.Invoke(() => VerifyJournalWorkspace(main));
                 VerifyCompactDialogs(windows[1..4]);
                 Assert.Equal(DateTime.Today, Assert.Single(editor.Employees).TransferDate);
@@ -221,6 +226,7 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.True(readOnly.IsReadOnly); Assert.False(readOnly.CanSave); Assert.False(readOnly.CanManageFiles);
                 Assert.Null(Assert.Single(readOnly.Employees).TransferDate);
                 main.Dispatcher.Invoke(() => VerifyOutgoingWindows(api, main));
+                main.Dispatcher.Invoke(() => VerifyMemoWindows(api, main));
                 mainVm.IsBusy = true;
                 WindowLayoutTests.RequestNativeClose(main);
                 Assert.True(main.IsVisible);
@@ -414,6 +420,107 @@ public class ClientTests(ITestOutputHelper output)
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Equal("Журнал входящих документов", main.Title);
         Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("RecipientColumn")).Visibility);
+    }
+
+    private static void VerifyMemoWindows(LocalJournal api, MainWindow main)
+    {
+        api.SaveEmployee(null, new("Автор записки UI", true)).GetAwaiter().GetResult();
+        var staff = api.Employees().GetAwaiter().GetResult(); var author = staff.Single(e => e.FullName == "Автор записки UI");
+        var saved = api.Save(null, new()
+        {
+            IsMemo = true, MemoType = "payment", AuthorId = author.Id, PaymentRecipient = "ООО А; ИП Б", AmountKopecks = 12345
+        }).GetAwaiter().GetResult();
+        var vm = (MainViewModel)main.DataContext; var tabs = (TabControl)main.FindName("Tabs");
+        tabs.SelectedItem = main.FindName("MemoTab"); WaitUntilIdle(vm);
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.True(vm.IsMemo); Assert.Equal(saved.Id, Assert.Single(vm.Documents).Id);
+        Assert.Same(main.FindName("JournalWorkspace"), ((TabItem)main.FindName("MemoTab")).Content);
+        Assert.Equal(Visibility.Visible, ((DataGridColumn)main.FindName("AmountColumn")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("EmployeesColumn")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("SenderColumn")).Visibility);
+        Assert.False(((Button)main.FindName("IncomingSection")).IsVisible);
+        var editor = new DocumentEditorViewModel(api, saved, staff);
+        var card = new DocumentEditorWindow(editor) { Owner = main, Width = 640, Height = 480 };
+        var filters = new SearchFiltersWindow(vm) { Owner = main };
+        var correction = new RegistrationCorrectionWindow(api, saved) { Owner = main };
+        void SaveEditor()
+        {
+            var save = vm.Work(() => editor.SaveCommand.ExecuteAsync(null)); WaitUntilIdle(vm); save.GetAwaiter().GetResult();
+            Assert.False(editor.IsDirty);
+        }
+        try
+        {
+            card.Show(); card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(((ComboBox)card.FindName("MemoAuthorPicker")).IsVisible);
+            Assert.Equal(author.Id, ((EmployeeInfo)((ComboBox)card.FindName("MemoAuthorPicker")).SelectedItem).Id);
+            Assert.True(((TextBox)card.FindName("AmountBox")).IsVisible); Assert.Equal("123,45", ((TextBox)card.FindName("AmountBox")).Text);
+            Assert.False(((TextBox)card.FindName("TitleBox")).IsVisible); Assert.False(((Button)card.FindName("PdfSuggestionsAction")).IsVisible);
+            var documentTabs = (TabControl)card.FindName("DocumentTabs"); documentTabs.SelectedItem = card.FindName("AssignmentsTab");
+            card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.DoesNotContain(Descendants<DatePicker>(card), date => date.IsVisible);
+            var transfer = (ComboBox)card.FindName("MemoTransferPicker"); Assert.True(transfer.IsEditable);
+            transfer.SelectedItem = author; card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(author.FullName, editor.TransferredToText); SaveEditor();
+            Assert.Equal(author.Id, api.GetDocument(saved.Id).GetAwaiter().GetResult().TransferredToId);
+            VerifyMemoReopening(api, api.GetDocument(saved.Id).GetAwaiter().GetResult(), staff, main);
+            var editable = (TextBox)transfer.Template.FindName("PART_EditableTextBox", transfer);
+            editable.Text = "Канцелярия / вручную"; card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal("Канцелярия / вручную", editor.TransferredToText); SaveEditor();
+            var loaded = api.GetDocument(saved.Id).GetAwaiter().GetResult(); Assert.Null(loaded.TransferredToId); Assert.Equal("Канцелярия / вручную", loaded.TransferredTo);
+            VerifyMemoReopening(api, loaded, staff, main);
+            editable.Text = ""; card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle); SaveEditor();
+            Assert.Empty(api.GetDocument(saved.Id).GetAwaiter().GetResult().TransferredTo);
+            documentTabs.SelectedIndex = 0;
+            ((ComboBox)card.FindName("MemoTypePicker")).SelectedValue = "report"; editor.Title = "Тема UI";
+            card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(((TextBox)card.FindName("TitleBox")).IsVisible); Assert.False(((TextBox)card.FindName("AmountBox")).IsVisible); SaveEditor();
+            Assert.Null(api.GetDocument(saved.Id).GetAwaiter().GetResult().AmountKopecks);
+            Assert.Empty(editor.AmountText); Assert.Empty(editor.PaymentRecipient);
+            Assert.Equal("Тема *", HintAssist.GetHint((TextBox)card.FindName("TitleBox")));
+            filters.Show(); correction.Show(); card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(((StackPanel)filters.FindName("MemoFilters")).IsVisible);
+            Assert.DoesNotContain(Descendants<DatePicker>(filters), date => date.IsVisible && HintAssist.GetHint(date)?.ToString()?.StartsWith("Передача") == true);
+            Assert.False(((StackPanel)correction.FindName("CodeFields")).IsVisible);
+            editor.IsBusy = true; card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(((ComboBox)card.FindName("MemoAuthorPicker")).IsEnabled); Assert.False(transfer.IsEnabled);
+            editor.IsBusy = false;
+        }
+        finally
+        {
+            editor.IsDirty = false; editor.IsBusy = false; correction.Close(); filters.Close(); card.Close();
+            tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
+        }
+        Assert.False(vm.IsMemo); Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("AmountColumn")).Visibility);
+        Assert.Same(main.FindName("JournalWorkspace"), ((TabItem)main.FindName("JournalTab")).Content);
+    }
+
+    private static void VerifyMemoReopening(LocalJournal api, DocumentDetail saved, IEnumerable<EmployeeInfo> staff, Window owner)
+    {
+        foreach (var document in new DocumentDetail?[] { null, saved, new()
+        {
+            Id = saved.Id, IsMemo = true, MemoType = saved.MemoType, AuthorId = saved.AuthorId,
+            TransferredToId = saved.TransferredToId, TransferredTo = saved.TransferredTo,
+            PaymentRecipient = saved.PaymentRecipient, AmountKopecks = saved.AmountKopecks,
+            RegistrationDate = saved.RegistrationDate, Year = saved.Year, Number = saved.Number, Version = saved.Version, IsArchived = true
+        } })
+        {
+            var model = new DocumentEditorViewModel(api, document, staff, memo: true);
+            var window = new DocumentEditorWindow(model) { Owner = owner };
+            try
+            {
+                window.Show(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.False(model.IsDirty);
+                Assert.Equal("payment", ((ComboBox)window.FindName("MemoTypePicker")).SelectedValue);
+                ((TabControl)window.FindName("DocumentTabs")).SelectedItem = window.FindName("AssignmentsTab");
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var transfer = (ComboBox)window.FindName("MemoTransferPicker");
+                Assert.Equal(model.TransferredToText, transfer.Text);
+                Assert.Equal(document?.TransferredToId, (transfer.SelectedItem as EmployeeInfo)?.Id);
+                Assert.Equal(document?.IsArchived != true, transfer.IsEnabled);
+                Assert.False(model.IsDirty);
+            }
+            finally { model.IsDirty = false; window.Close(); }
+        }
     }
 
     private static void VerifyCompactDialogs(IEnumerable<Window> windows)

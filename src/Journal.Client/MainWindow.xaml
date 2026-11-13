@@ -12,14 +12,14 @@
  <DockPanel Height="{Binding ViewportHeight, ElementName=MainScroll}" MinHeight="420">
   <ProgressBar DockPanel.Dock="Top" Height="3" IsIndeterminate="{Binding IsBusy}" Margin="4,0,4,4"/>
   <Border Style="{StaticResource Surface}" Padding="8">
-   <TabControl x:Name="Tabs">
-    <TabItem Header="{Binding SectionName}" Tag="FileDocumentMultipleOutline">
+    <TabControl x:Name="Tabs" SelectionChanged="OnJournalTabChanged" IsEnabled="{Binding IsIdle}">
+     <TabItem x:Name="JournalTab" Header="{Binding MailSectionName}" Tag="FileDocumentMultipleOutline">
     <Grid x:Name="JournalWorkspace" Margin="0,4,0,0">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="142"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid IsEnabled="{Binding IsIdle}">
        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <Button x:Name="IncomingSection" Content="Входящие" Tag="InboxArrowDownOutline" Command="{Binding IncomingCommand}" IsEnabled="{Binding IsOutgoing}" ToolTip="Раздел входящих документов"/>
-       <Button x:Name="OutgoingSection" Grid.Column="1" Content="Исходящие" Tag="SendOutline" Command="{Binding OutgoingCommand}" IsEnabled="{Binding IsIncoming}" ToolTip="Раздел исходящих документов"/>
+        <Button x:Name="IncomingSection" Content="Входящие" Tag="InboxArrowDownOutline" Command="{Binding IncomingCommand}" IsEnabled="{Binding IsOutgoing}" ToolTip="Раздел входящих документов" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+        <Button x:Name="OutgoingSection" Grid.Column="1" Content="Исходящие" Tag="SendOutline" Command="{Binding OutgoingCommand}" IsEnabled="{Binding IsIncoming}" ToolTip="Раздел исходящих документов" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
        <TextBox x:Name="SearchBox" Grid.Column="2" Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Поиск по документам" ToolTip="Реквизиты и содержание · Ctrl+F">
        <TextBox.InputBindings><KeyBinding Key="Enter" Command="{Binding SearchCommand}"/></TextBox.InputBindings>
       </TextBox>
@@ -62,9 +62,14 @@
          <DataGridTextColumn x:Name="IncomingNumberColumn" Header="№ входящего" Binding="{Binding IncomingNumber}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn x:Name="SenderColumn" Header="Отправитель" Binding="{Binding Sender}" Width="180" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn x:Name="RecipientColumn" Header="Кому" Binding="{Binding Recipient}" Width="220" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
-         <DataGridTextColumn x:Name="ExecutorColumn" Header="ФИО исполнителя" Binding="{Binding Executor}" Width="220" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="ExecutorColumn" Header="ФИО исполнителя" Binding="{Binding Executor}" Width="220" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="MemoTypeColumn" Header="Тип" Binding="{Binding MemoTypeName}" Width="190" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="AuthorColumn" Header="Автор" Binding="{Binding Author}" Width="200" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="TransferredToColumn" Header="Кому передана" Binding="{Binding TransferredTo}" Width="200" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="PaymentRecipientColumn" Header="Получатели платежа" Binding="{Binding PaymentRecipient}" Width="240" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="AmountColumn" Header="Сумма, руб." Binding="{Binding AmountRubles}" Width="170" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn x:Name="TitleColumn" Header="Название" Binding="{Binding Title}" Width="*" MinWidth="240" ElementStyle="{StaticResource TableText}"/>
-        <DataGridTextColumn Header="Сотрудники" Binding="{Binding EmployeeNames}" Width="240" MinWidth="240">
+         <DataGridTextColumn x:Name="EmployeesColumn" Header="Сотрудники" Binding="{Binding EmployeeNames}" Width="240" MinWidth="240">
          <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding Employees}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></DataGridTextColumn.ElementStyle>
         </DataGridTextColumn>
        <DataGridCheckBoxColumn Header="Архив" Binding="{Binding IsArchived}" Width="70" MinWidth="70"/>
@@ -75,7 +80,8 @@
       <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="4"/>
      </DockPanel>
     </Grid>
-   </TabItem>
+    </TabItem>
+     <TabItem x:Name="MemoTab" Header="Служебные и докладные записки" Tag="NoteTextOutline"/>
     <TabItem Header="Сотрудники" Tag="BadgeAccountHorizontalOutline">
     <DockPanel Margin="0,12,0,0">
      <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
@@ -84,7 +90,7 @@
       <DataGrid ItemsSource="{Binding Staff}" SelectedItem="{Binding SelectedStaff}" AutomationProperties.Name="Сотрудники"><DataGrid.Columns><DataGridTextColumn Header="ФИО" Binding="{Binding FullName}" Width="*" MinWidth="240" ElementStyle="{StaticResource TableText}"/><DataGridCheckBoxColumn Header="Активен" Binding="{Binding IsActive}" Width="160" MinWidth="160"/></DataGrid.Columns></DataGrid>
     </DockPanel>
    </TabItem>
-    <TabItem Header="История изменений" Tag="History">
+     <TabItem x:Name="HistoryTab" Header="История изменений" Tag="History">
     <DockPanel Margin="0,12,0,0">
      <Grid DockPanel.Dock="Top" IsEnabled="{Binding IsIdle}">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

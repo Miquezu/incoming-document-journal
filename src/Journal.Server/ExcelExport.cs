@@ -10,7 +10,7 @@ public static class ExcelExport
 {
     private const string Ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-    public static byte[] Create(IReadOnlyList<DocumentRow> rows, bool outgoing = false)
+    public static byte[] Create(IReadOnlyList<DocumentRow> rows, bool outgoing = false, bool memo = false)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))
@@ -48,7 +48,9 @@ public static class ExcelExport
             xml.WriteStartElement("pane", Ns); xml.WriteAttributeString("ySplit", "1"); xml.WriteAttributeString("topLeftCell", "A2"); xml.WriteAttributeString("state", "frozen"); xml.WriteEndElement();
             xml.WriteEndElement(); xml.WriteEndElement();
             xml.WriteStartElement("sheetData", Ns);
-            WriteRow(xml, 1, outgoing
+            WriteRow(xml, 1, memo
+                ? ["Год", "№ регистрации", "Дата регистрации", "Тип", "Автор", "Кому передана", "Получатели платежа", "Общая сумма, руб.", "Тема", "Архив", "ID"]
+                : outgoing
                 ? ["Год", "№ регистрации", "Дата", "Код номенклатуры", "ФИО исполнителя", "Кому", "Тема",
                     "Содержание (1)", "Содержание (2)", "Содержание (3)", "Содержание (4)", "Сотрудники / передача (1)",
                     "Сотрудники / передача (2)", "Сотрудники / передача (3)", "Сотрудники / передача (4)", "Архив", "ID"]
@@ -58,6 +60,13 @@ public static class ExcelExport
             var index = 2;
             foreach (var row in rows)
             {
+                if (memo)
+                {
+                    WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.DisplayNumber, row.RegistrationDate.ToString("dd.MM.yyyy"),
+                        row.MemoTypeName, row.Author, row.TransferredTo, row.PaymentRecipient, row.AmountRubles, row.Title,
+                        row.IsArchived ? "Да" : "Нет", row.Id.ToString()]);
+                    continue;
+                }
                 var chunks = CellChunks(row.Content);
                 var employees = CellChunks(row.Employees);
                 WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.DisplayNumber,
@@ -66,7 +75,7 @@ public static class ExcelExport
                     row.IsArchived ? "Да" : "Нет", row.Id.ToString()]);
             }
             xml.WriteEndElement();
-            xml.WriteStartElement("autoFilter", Ns); xml.WriteAttributeString("ref", $"A1:Q{rows.Count + 1}"); xml.WriteEndElement();
+            xml.WriteStartElement("autoFilter", Ns); xml.WriteAttributeString("ref", $"A1:{(memo ? "K" : "Q")}{rows.Count + 1}"); xml.WriteEndElement();
             xml.WriteEndElement(); xml.WriteEndDocument();
         }
         return output.ToArray();

@@ -70,7 +70,7 @@ public partial class DocumentEditorWindow : Window
 
     private async void OnSuggestPdf(object sender, RoutedEventArgs e)
     {
-        if (!vm.CanEdit) return;
+        if (!vm.CanEdit || vm.IsMemo) return;
         var dialog = new OpenFileDialog { Title = "PDF для локальных подсказок", Filter = "PDF|*.pdf", Multiselect = false };
         if (dialog.ShowDialog(this) != true) return;
         await SuggestFromPdf(dialog.FileName);
@@ -78,7 +78,7 @@ public partial class DocumentEditorWindow : Window
 
     private async Task SuggestFromPdf(string path)
     {
-        if (!vm.CanEdit) return;
+        if (!vm.CanEdit || vm.IsMemo) return;
         PdfImportResult? result = null;
         await vm.Work(async () => result = await PdfImport.ReadFirstPageAsync(path));
         if (result is null || !vm.CanEdit) return;
@@ -102,7 +102,7 @@ public partial class DocumentEditorWindow : Window
             string? warning;
             if (vm.Current.SharedCopy is null)
             {
-                var root = await vm.Journal.RegisteredMailRoot(vm.IsOutgoing);
+                var root = await vm.Journal.RegisteredMailRoot(vm.IsOutgoing, vm.IsMemo);
                 if (string.IsNullOrWhiteSpace(root)) throw new InvalidOperationException("Карточка сохранена локально. Общая папка не настроена: выберите её в настройках журнала, затем нажмите «Подтвердить регистрацию и копировать» на вкладке «Файлы».");
                 if (!Ui.Confirm($"Карточка уже сохранена с номером № {vm.Current.DisplayNumber} за {vm.Current.Year} год. Подтвердить регистрацию и копирование всех её вложений?\n\nПапка: {Path.Combine(root, vm.Current.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), vm.Current.FolderName)}\nДобавляемые впоследствии файлы тоже будут копироваться. Исходники останутся на месте. Доступ к копиям определяется правами Windows. Отказ не отменяет сохранение номера.")) return;
                 warning = await vm.Journal.ConfirmSharedCopy(vm.Current.Id, vm.Current.Version, root);

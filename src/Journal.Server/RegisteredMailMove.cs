@@ -36,7 +36,8 @@ internal sealed partial class RegisteredMailStore
             plan = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == id)
                 ?? throw new ApiError(409, "Общая папка ещё не привязана. Перенос не требуется.");
             SaveDestination.SharedPath(plan.Root);
-            if (plan.Year is < 1900 or > 9999 || plan.Number <= 0 || plan.OwnerYear is < 1900 or > 9999 || plan.OwnerNumber is <= 0 ||
+            if (plan.IsMemo != document.IsMemo || plan.IsMemo && plan.NomenclatureCode != "" ||
+                plan.Year is < 1900 or > 9999 || plan.Number <= 0 || plan.OwnerYear is < 1900 or > 9999 || plan.OwnerNumber is <= 0 ||
                 plan.MoveYear.HasValue != plan.MoveNumber.HasValue || plan.OwnerYear.HasValue != plan.OwnerNumber.HasValue ||
                 !ValidFolderCode(plan.NomenclatureCode) || plan.OwnerCode is not null && !ValidFolderCode(plan.OwnerCode) ||
                 plan.MoveCode is not null && !ValidFolderCode(plan.MoveCode))
@@ -156,7 +157,7 @@ internal sealed partial class RegisteredMailStore
         var current = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == plan.DocumentId);
         if (current is null || current.Token != plan.Token || current.Year != plan.Year || current.Number != plan.Number ||
             current.MoveYear != plan.MoveYear || current.MoveNumber != plan.MoveNumber || current.Root != plan.Root ||
-            current.NomenclatureCode != plan.NomenclatureCode || current.MoveCode != plan.MoveCode || current.OwnerCode != plan.OwnerCode ||
+            current.IsMemo != plan.IsMemo || current.NomenclatureCode != plan.NomenclatureCode || current.MoveCode != plan.MoveCode || current.OwnerCode != plan.OwnerCode ||
             current.OwnerYear != plan.OwnerYear || current.OwnerNumber != plan.OwnerNumber ||
             !await db.Documents.AnyAsync(d => d.Id == plan.DocumentId && d.RegistrationYear == plan.MoveYear && d.RegistrationNumber == plan.MoveNumber && d.NomenclatureCode == (plan.MoveCode ?? "")))
             throw new IOException("План переноса изменился. Обновите карточку; файлы не перезаписывались.");

@@ -1,7 +1,10 @@
 namespace Journal.Contracts;
 
 public sealed record AuditActor(Guid Id, string Login, string FullName);
-public sealed record EmployeeInfo(Guid Id, string FullName, bool IsActive);
+public sealed record EmployeeInfo(Guid Id, string FullName, bool IsActive)
+{
+    public string Label => FullName + (IsActive ? "" : " (отключён)");
+}
 public sealed record EmployeeWrite(string FullName, bool IsActive);
 public sealed record Assignment(Guid EmployeeId, DateOnly? TransferDate);
 public sealed record AttachmentInfo(Guid Id, string FileName, long Size, DateTimeOffset AddedAt)
@@ -34,8 +37,34 @@ public static class Registration
     public static string Folder(string code, long number) => Display(code, number).Replace('/', '-');
 }
 
+public static class Memo
+{
+    public const string Folder = "Служебные и докладные записки";
+    public static IReadOnlyDictionary<string, string> Types { get; } = new Dictionary<string, string>
+        { ["payment"] = "Служебная на оплату", ["report"] = "Докладная" };
+    public static string TypeName(string type) => Types.GetValueOrDefault(type, "");
+    public static string Amount(long? kopecks) => kopecks.HasValue
+        ? (kopecks.Value / 100m).ToString("0.00", System.Globalization.CultureInfo.GetCultureInfo("ru-RU")) : "";
+    public static long ParseAmount(string text)
+    {
+        text = text.Trim().Replace(',', '.');
+        if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]+(\.[0-9]{1,2})?$") ||
+            !decimal.TryParse(text, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var rubles) ||
+            rubles <= 0 || rubles > long.MaxValue / 100m)
+            throw new ArgumentException("Укажите положительную сумму в рублях, не более двух знаков после запятой (до 92233720368547758,07).");
+        return decimal.ToInt64(rubles * 100m);
+    }
+}
+
 public sealed class DocumentWrite
 {
+    public bool IsMemo { get; set; }
+    public string MemoType { get; set; } = "";
+    public Guid? AuthorId { get; set; }
+    public Guid? TransferredToId { get; set; }
+    public string? TransferredTo { get; set; } = "";
+    public string? PaymentRecipient { get; set; } = "";
+    public long? AmountKopecks { get; set; }
     public bool IsOutgoing { get; set; }
     public string NomenclatureCode { get; set; } = "";
     public string? Recipient { get; set; } = "";
@@ -53,6 +82,13 @@ public sealed class DocumentWrite
 public sealed class DocumentDetail
 {
     public Guid Id { get; set; }
+    public bool IsMemo { get; set; }
+    public string MemoType { get; set; } = "";
+    public Guid? AuthorId { get; set; }
+    public Guid? TransferredToId { get; set; }
+    public string TransferredTo { get; set; } = "";
+    public string PaymentRecipient { get; set; } = "";
+    public long? AmountKopecks { get; set; }
     public bool IsOutgoing { get; set; }
     public string NomenclatureCode { get; set; } = "";
     public string Recipient { get; set; } = "";
@@ -79,6 +115,14 @@ public sealed record DocumentRow(Guid Id, long Number, int Year, DateOnly Regist
     DateOnly? IncomingDate, string IncomingNumber, string Sender, string Title, string Content,
     string Employees, bool IsArchived, int Version)
 {
+    public bool IsMemo { get; init; }
+    public string MemoType { get; init; } = "";
+    public string MemoTypeName => Memo.TypeName(MemoType);
+    public string Author { get; init; } = "";
+    public string TransferredTo { get; init; } = "";
+    public string PaymentRecipient { get; init; } = "";
+    public long? AmountKopecks { get; init; }
+    public string AmountRubles => Memo.Amount(AmountKopecks);
     public string EmployeeNames { get; init; } = "";
     public bool IsOutgoing { get; init; }
     public string NomenclatureCode { get; init; } = "";
@@ -90,6 +134,12 @@ public sealed record Page<T>(List<T> Items, long Total, int PageNumber, int Page
 
 public sealed class DocumentFilter
 {
+    public bool IsMemo { get; set; }
+    public string? MemoType { get; set; }
+    public Guid? AuthorId { get; set; }
+    public string? TransferredTo { get; set; }
+    public string? PaymentRecipient { get; set; }
+    public long? AmountKopecks { get; set; }
     public bool IsOutgoing { get; set; }
     public string? NomenclatureCode { get; set; }
     public string? Recipient { get; set; }
@@ -127,8 +177,9 @@ public sealed class AuditFilter
 public sealed record AuditRow(long Id, Guid? DocumentId, int? Year, long? Number,
     DateTimeOffset At, string Actor, string Action, string Data)
 {
+    public bool IsMemo { get; init; }
     public bool IsOutgoing { get; init; }
     public string NomenclatureCode { get; init; } = "";
     public string DisplayNumber => Number.HasValue ? Registration.Display(NomenclatureCode, Number.Value) : "";
-    public string Section => IsOutgoing ? "Исходящие" : "Входящие / общее";
+    public string Section => IsMemo ? Memo.Folder : IsOutgoing ? "Исходящие" : "Входящие / общее";
 }

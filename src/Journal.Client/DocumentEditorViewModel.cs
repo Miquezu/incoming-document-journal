@@ -19,12 +19,19 @@ public partial class DocumentEditorViewModel : ObservableObject
 {
     public LocalJournal Journal { get; }
     public DocumentDetail? Current { get; private set; }
+    public bool IsMemo { get; }
+    public bool IsMail => !IsMemo;
     public bool IsOutgoing { get; }
-    public bool IsIncoming => !IsOutgoing;
-    public string EditorTitle => IsOutgoing ? "Карточка исходящего документа" : "Карточка входящего документа";
-    public string PartyHeading => IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
-    public string TitleLabel => IsOutgoing ? "Тема" : "Название";
-    public string RegistrationHelp => IsOutgoing ? "Выберите код 01–07 и дату. Последовательный номер общий для всех кодов в году, присваивается при сохранении. Текстовые поля необязательны."
+    public bool IsIncoming => !IsOutgoing && !IsMemo;
+    public bool IsPayment => IsMemo && MemoType == "payment";
+    public bool IsReport => IsMemo && MemoType == "report";
+    public bool ShowTitle => !IsMemo || IsReport;
+    public IReadOnlyDictionary<string, string> MemoTypes => Memo.Types;
+    public string EditorTitle => IsMemo ? "Карточка служебной / докладной записки" : IsOutgoing ? "Карточка исходящего документа" : "Карточка входящего документа";
+    public string PartyHeading => IsMemo ? "Реквизиты записки" : IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
+    public string TitleLabel => IsMemo ? "Тема *" : IsOutgoing ? "Тема" : "Название";
+    public string RegistrationHelp => IsMemo ? "Один счётчик для обоих типов записок, с 1 каждого года. Автор обязателен. Передача и файлы необязательны; даты передачи нет."
+        : IsOutgoing ? "Выберите код 01–07 и дату. Последовательный номер общий для всех кодов в году, присваивается при сохранении. Текстовые поля необязательны."
         : "Номер присваивается автоматически. Остальные реквизиты необязательны.";
     public IReadOnlyList<string> NomenclatureCodes => Registration.Codes;
     public string RegistrationIdentity => Current is null ? IsOutgoing ? $"Исходящий · {NomenclatureCode}/номер при сохранении" : "Номер будет присвоен при сохранении"
@@ -59,6 +66,8 @@ public partial class DocumentEditorViewModel : ObservableObject
             $"{(copy.NeedsRetry ? "Общая копия требует внимания" : "Копирование завершено")}: {copy.Copied} из {copy.Total}. Последняя попытка: {copy.LastAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.LastError}"
         : "Только локально. Сохраните карточку и подтвердите регистрацию/копирование. Корневая папка задаётся в настройках журнала.";
     public ObservableCollection<AssignmentChoice> Employees { get; } = [];
+    public ObservableCollection<EmployeeInfo> AuthorOptions { get; } = [];
+    public ObservableCollection<EmployeeInfo> TransferOptions { get; } = [];
     public ObservableCollection<AttachmentInfo> Attachments { get; } = [];
     private readonly Dictionary<Guid, string> pendingFiles = [];
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanEdit)), NotifyPropertyChangedFor(nameof(CanEditRegistrationDate)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyPropertyChangedFor(nameof(IsReadOnly)), NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isBusy;
@@ -72,12 +81,19 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity))] private string nomenclatureCode = "";
     [ObservableProperty] private string recipient = "";
     [ObservableProperty] private string executor = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsPayment)), NotifyPropertyChangedFor(nameof(IsReport)), NotifyPropertyChangedFor(nameof(ShowTitle))] private string memoType = "payment";
+    [ObservableProperty] private EmployeeInfo? author;
+    [ObservableProperty] private EmployeeInfo? transferredToEmployee;
+    [ObservableProperty] private string transferredToText = "";
+    [ObservableProperty] private string paymentRecipient = "";
+    [ObservableProperty] private string amountText = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment))] private AttachmentInfo? selectedAttachment;
 
-    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff, bool outgoing = false)
+    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff, bool outgoing = false, bool memo = false)
     {
         Journal = journal;
         Current = document;
+        IsMemo = document?.IsMemo ?? memo;
         IsOutgoing = document?.IsOutgoing ?? outgoing;
         NomenclatureCode = document?.NomenclatureCode ?? (IsOutgoing ? "01" : "");
         if (document is not null)
@@ -87,9 +103,20 @@ public partial class DocumentEditorViewModel : ObservableObject
             IncomingNumber = document.IncomingNumber; Sender = document.Sender; Title = document.Title;
             Content = document.Content;
             Recipient = document.Recipient; Executor = document.Executor;
+            MemoType = document.MemoType;
+            PaymentRecipient = document.PaymentRecipient; AmountText = Memo.Amount(document.AmountKopecks);
             foreach (var file in document.Attachments) Attachments.Add(file);
         }
-        foreach (var employee in staff.Where(e => e.IsActive || document?.Employees.Any(a => a.EmployeeId == e.Id) == true))
+        var employees = staff.ToArray();
+        foreach (var employee in employees)
+        {
+            if (employee.IsActive || document?.AuthorId == employee.Id) AuthorOptions.Add(employee);
+            if (employee.IsActive || document?.TransferredToId == employee.Id) TransferOptions.Add(employee);
+        }
+        Author = AuthorOptions.FirstOrDefault(e => e.Id == document?.AuthorId);
+        TransferredToEmployee = TransferOptions.FirstOrDefault(e => e.Id == document?.TransferredToId);
+        TransferredToText = TransferredToEmployee?.FullName ?? document?.TransferredTo ?? "";
+        foreach (var employee in employees.Where(e => e.IsActive || document?.Employees.Any(a => a.EmployeeId == e.Id) == true))
         {
             var assignment = document?.Employees.SingleOrDefault(a => a.EmployeeId == employee.Id);
             var choice = new AssignmentChoice { Employee = employee, IsSelected = assignment is not null,
@@ -100,7 +127,8 @@ public partial class DocumentEditorViewModel : ObservableObject
         PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(RegistrationDate) or nameof(IncomingDate) or nameof(IncomingNumber) or nameof(Sender) or nameof(Title) or nameof(Content)
-                or nameof(NomenclatureCode) or nameof(Recipient) or nameof(Executor)) IsDirty = true;
+                or nameof(NomenclatureCode) or nameof(Recipient) or nameof(Executor) or nameof(MemoType) or nameof(Author)
+                or nameof(TransferredToEmployee) or nameof(TransferredToText) or nameof(PaymentRecipient) or nameof(AmountText)) IsDirty = true;
         };
     }
 
@@ -131,7 +159,7 @@ public partial class DocumentEditorViewModel : ObservableObject
 
     internal void ApplyPdfSuggestions(PdfSuggestions suggestions, bool replaceFilled = false)
     {
-        if (!CanEdit) return;
+        if (!CanEdit || IsMemo) return;
         if (IsOutgoing)
         {
             if (suggestions.Sender is not null && (replaceFilled || string.IsNullOrWhiteSpace(Recipient))) Recipient = suggestions.Sender;
@@ -146,7 +174,7 @@ public partial class DocumentEditorViewModel : ObservableObject
 
     internal void ApplyPdfImport(string path, PdfSuggestions? selection, bool replaceFilled = false)
     {
-        if (!CanEdit || selection is null) return;
+        if (!CanEdit || IsMemo || selection is null) return;
         if (Current is null) StageFile(path);
         ApplyPdfSuggestions(selection, replaceFilled);
     }
@@ -157,11 +185,15 @@ public partial class DocumentEditorViewModel : ObservableObject
         if (!RegistrationDate.HasValue) throw new ArgumentException("Укажите дату регистрации.");
         var value = new DocumentWrite
         {
+            IsMemo = IsMemo, MemoType = IsMemo ? MemoType : "", AuthorId = IsMemo ? Author?.Id : null,
+            TransferredToId = IsMemo && TransferredToEmployee?.FullName == TransferredToText ? TransferredToEmployee?.Id : null,
+            TransferredTo = IsMemo && TransferredToEmployee?.FullName != TransferredToText ? TransferredToText : "",
+            PaymentRecipient = IsPayment ? PaymentRecipient : "", AmountKopecks = IsPayment ? Memo.ParseAmount(AmountText) : null,
             IsOutgoing = IsOutgoing, NomenclatureCode = NomenclatureCode, Recipient = Recipient, Executor = Executor,
             RegistrationDate = DateOnly.FromDateTime(RegistrationDate.Value),
             IncomingDate = IncomingDate.HasValue ? DateOnly.FromDateTime(IncomingDate.Value) : null,
-            IncomingNumber = IncomingNumber, Sender = Sender, Title = Title, Content = Content,
-            Employees = Employees.Where(e => e.IsSelected).Select(e => new Assignment(e.Employee.Id,
+            IncomingNumber = IncomingNumber, Sender = Sender, Title = IsPayment ? "" : Title, Content = Content,
+            Employees = Employees.Where(e => e.IsSelected && !IsMemo).Select(e => new Assignment(e.Employee.Id,
                 e.TransferDate.HasValue ? DateOnly.FromDateTime(e.TransferDate.Value) : null)).ToList(), Version = Current?.Version ?? 0
         };
         if (Rules.Validate(value, Current?.Year) is { } error) throw new ArgumentException(error);
@@ -189,6 +221,12 @@ public partial class DocumentEditorViewModel : ObservableObject
         var dirty = IsDirty;
         RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
         NomenclatureCode = document.NomenclatureCode;
+        if (IsMemo)
+        {
+            // A saved type change must not resurrect discarded payment/topic fields from the previous draft.
+            MemoType = document.MemoType; Title = document.Title;
+            PaymentRecipient = document.PaymentRecipient; AmountText = Memo.Amount(document.AmountKopecks);
+        }
         IsDirty = dirty;
         Attachments.Clear();
         foreach (var file in document.Attachments) Attachments.Add(file);

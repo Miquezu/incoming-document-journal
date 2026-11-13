@@ -13,20 +13,32 @@ namespace Journal.Client;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel vm;
+    private bool sectionsReady;
     public MainWindow(LocalJournal journal)
     {
-        vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm;
+        vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm; sectionsReady = true;
         UpdateSectionColumns();
-        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.IsOutgoing)) UpdateSectionColumns(); };
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo)) UpdateSectionColumns(); };
         Loaded += async (_, _) => await vm.Initialize();
         Closing += (_, e) => { if (vm.IsBusy) e.Cancel = true; };
     }
 
     private void UpdateSectionColumns()
     {
-        IncomingDateColumn.Visibility = IncomingNumberColumn.Visibility = SenderColumn.Visibility = vm.IsOutgoing ? Visibility.Collapsed : Visibility.Visible;
+        IncomingDateColumn.Visibility = IncomingNumberColumn.Visibility = SenderColumn.Visibility = vm.IsIncoming ? Visibility.Visible : Visibility.Collapsed;
         RecipientColumn.Visibility = ExecutorColumn.Visibility = vm.IsOutgoing ? Visibility.Visible : Visibility.Collapsed;
+        MemoTypeColumn.Visibility = AuthorColumn.Visibility = TransferredToColumn.Visibility = PaymentRecipientColumn.Visibility = AmountColumn.Visibility = vm.IsMemo ? Visibility.Visible : Visibility.Collapsed;
+        EmployeesColumn.Visibility = vm.IsMemo ? Visibility.Collapsed : Visibility.Visible;
         TitleColumn.Header = vm.TitleLabel;
+    }
+
+    private async void OnJournalTabChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab || (tab != JournalTab && tab != MemoTab)) return;
+        // Reuse the existing journal workspace/actions; only the selected section and columns differ.
+        JournalTab.Content = null; MemoTab.Content = null; tab.Content = JournalWorkspace;
+        if (tab == MemoTab) await vm.MemosCommand.ExecuteAsync(null);
+        else if (vm.IsMemo) await vm.IncomingCommand.ExecuteAsync(null);
     }
 
     private async Task OpenDocument(Guid? id)
@@ -36,7 +48,7 @@ public partial class MainWindow : Window
         {
             var document = id.HasValue ? await vm.Journal.GetDocument(id.Value) : null;
             var staff = await vm.Journal.Employees();
-            new DocumentEditorWindow(new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing)) { Owner = this }.ShowDialog();
+            new DocumentEditorWindow(new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo)) { Owner = this }.ShowDialog();
         });
         await vm.RefreshCommand.ExecuteAsync(null);
     }
@@ -46,7 +58,7 @@ public partial class MainWindow : Window
     private void CanOpenDocument(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.IsIdle && vm.SelectedDocument is not null;
     private void OnFocusSearch(object sender, ExecutedRoutedEventArgs e)
     {
-        Tabs.SelectedIndex = 0; SearchBox.Focus(); SearchBox.SelectAll();
+        Tabs.SelectedItem = vm.IsMemo ? MemoTab : JournalTab; SearchBox.Focus(); SearchBox.SelectAll();
     }
     private void OnFilters(object sender, RoutedEventArgs e)
     {
@@ -65,7 +77,7 @@ public partial class MainWindow : Window
     private async void OnDocumentHistory(object sender, RoutedEventArgs e)
     {
         if (vm.SelectedDocument is not { } row) return;
-        await vm.ShowDocumentHistory(row.Id); Tabs.SelectedIndex = 2;
+        await vm.ShowDocumentHistory(row.Id); Tabs.SelectedItem = HistoryTab;
     }
     private async void OnDirectories(object sender, RoutedEventArgs e) => await vm.Work(vm.LoadDirectories);
     private async void OnNewEmployee(object sender, RoutedEventArgs e) => await EditEmployee(null);
@@ -104,17 +116,24 @@ public partial class MainWindow : Window
             var table = new Table { CellSpacing = 0 };
             foreach (var width in new[] { 65, 75, 110, 130, 300, 170, 45 }) table.Columns.Add(new TableColumn { Width = new GridLength(width, GridUnitType.Star) });
             var group = new TableRowGroup(); table.RowGroups.Add(group);
-            group.Rows.Add(PrintRow(vm.AppliedFilter.IsOutgoing
+            group.Rows.Add(PrintRow(vm.AppliedFilter.IsMemo
+                ? ["№ / год", "Регистрация", "Тип / автор", "Кому передана", "Платёж / общая сумма", "Тема", "Архив"]
+                : vm.AppliedFilter.IsOutgoing
                 ? ["№ / год", "Дата", "ФИО исполнителя", "Кому", "Тема / содержание", "Сотрудники / передача", "Архив"]
                 : ["№/год", "Регистрация", "Входящий", "Отправитель", "Название / содержание", "Сотрудники / передача", "Архив"], true));
             foreach (var row in rows)
-                group.Rows.Add(PrintRow([$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"),
-                    row.IsOutgoing ? row.Executor : $"{row.IncomingNumber}\n{row.IncomingDate:dd.MM.yyyy}", row.IsOutgoing ? row.Recipient : row.Sender,
-                    row.Title + "\n" + row.Content, row.Employees, row.IsArchived ? "Да" : "Нет"], false));
+                group.Rows.Add(PrintRow(PrintValues(row), false));
             document.Blocks.Add(table);
             dialog.PrintDocument(((IDocumentPaginatorSource)document).DocumentPaginator, vm.WindowTitle);
         });
     }
+
+    internal static string[] PrintValues(DocumentRow row) => row.IsMemo
+        ? [$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"), row.MemoTypeName + "\n" + row.Author,
+            row.TransferredTo, row.PaymentRecipient + (row.AmountKopecks.HasValue ? "\n" + row.AmountRubles + " руб." : ""), row.Title, row.IsArchived ? "Да" : "Нет"]
+        : [$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"),
+            row.IsOutgoing ? row.Executor : $"{row.IncomingNumber}\n{row.IncomingDate:dd.MM.yyyy}", row.IsOutgoing ? row.Recipient : row.Sender,
+            row.Title + "\n" + row.Content, row.Employees, row.IsArchived ? "Да" : "Нет"];
 
     private static TableRow PrintRow(string[] values, bool header)
     {

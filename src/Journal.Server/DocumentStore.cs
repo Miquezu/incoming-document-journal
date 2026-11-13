@@ -10,7 +10,7 @@ public sealed class DocumentStore(Db source)
     public async Task<Page<DocumentRow>> Search(DocumentFilter filter, bool all = false)
     {
         await using var db = source.CreateDbContext();
-        var q = DocumentQuery.Build(db.Documents.AsNoTracking(), filter);
+        var q = DocumentQuery.Build(db.Documents.AsNoTracking().Include(d => d.Author).Include(d => d.TransferredToEmployee), filter);
         await using var tx = await db.Database.BeginTransactionAsync();
         var count = await q.LongCountAsync();
         if (all && count > 10000) throw new ApiError(422, "Для экспорта/печати выберите не более 10000 документов. Уточните фильтр.");
@@ -21,7 +21,8 @@ public sealed class DocumentStore(Db source)
         if (!all && offset > int.MaxValue) return new Page<DocumentRow>([], count, filter.Page, filter.PageSize);
         await foreach (var document in q.Skip(all ? 0 : (int)offset).Take(all ? 10000 : filter.PageSize).AsAsyncEnumerable())
         {
-            chars += document.Content.Length + document.Title.Length + document.Sender.Length + document.Recipient.Length + document.Executor.Length;
+            chars += document.Content.Length + document.Title.Length + document.Sender.Length + document.Recipient.Length + document.Executor.Length +
+                document.PaymentRecipient.Length + document.TransferredTo.Length + (document.Author?.FullName.Length ?? 0) + (document.TransferredToEmployee?.FullName.Length ?? 0);
             if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
             documents.Add(document);
         }
@@ -45,7 +46,9 @@ public sealed class DocumentStore(Db source)
         var rows = documents.Select(d => new DocumentRow(d.Id, d.RegistrationNumber, d.RegistrationYear, d.RegistrationDate,
             d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)
             { EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "", IsOutgoing = d.IsOutgoing,
-                NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor }).ToList();
+                NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor,
+                IsMemo = d.IsMemo, MemoType = d.MemoType, Author = d.Author?.FullName ?? "",
+                TransferredTo = d.TransferredToEmployee?.FullName ?? d.TransferredTo, PaymentRecipient = d.PaymentRecipient, AmountKopecks = d.AmountKopecks }).ToList();
         await tx.CommitAsync();
         return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
     }
@@ -58,6 +61,8 @@ public sealed class DocumentStore(Db source)
         return new DocumentDetail
         {
             Id = d.Id, Number = d.RegistrationNumber, Year = d.RegistrationYear, RegistrationDate = d.RegistrationDate,
+            IsMemo = d.IsMemo, MemoType = d.MemoType, AuthorId = d.AuthorId, TransferredToId = d.TransferredToId,
+            TransferredTo = d.TransferredTo, PaymentRecipient = d.PaymentRecipient, AmountKopecks = d.AmountKopecks,
             IsOutgoing = d.IsOutgoing, NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor,
             IncomingDate = d.IncomingDate, IncomingNumber = d.IncomingNumber, Sender = d.Sender, Title = d.Title, Content = d.Content,
             IsArchived = d.IsArchived, Version = d.Version, CreatedAt = d.CreatedAt,
@@ -96,6 +101,13 @@ public sealed class DocumentStore(Db source)
 
     private static async Task Links(JournalDbContext db, Guid id, DocumentWrite value, DocumentDetail? old)
     {
+        if (value.IsMemo)
+        {
+            // Disabled employees may remain only in the same existing role, as with legacy assignments.
+            foreach (var (employeeId, previous) in new[] { (value.AuthorId, old?.AuthorId), (value.TransferredToId, old?.TransferredToId) })
+                if (employeeId.HasValue && !await db.Employees.AnyAsync(e => e.Id == employeeId && (e.IsActive || e.Id == previous)))
+                    throw new ApiError(400, "Сотрудник не существует или отключён. Ранее выбранного отключённого сотрудника можно сохранить.");
+        }
         var employeeIds = value.Employees.Select(e => e.EmployeeId).ToArray();
         var existing = old?.Employees.Select(e => e.EmployeeId).ToArray() ?? [];
         var validEmployees = await db.Employees.CountAsync(e => employeeIds.Contains(e.Id) && (e.IsActive || existing.Contains(e.Id)));
@@ -116,7 +128,7 @@ public sealed class DocumentStore(Db source)
         {
             before = await Read(db, docId);
             CheckVersion(before, value.Version);
-            if (value.IsOutgoing != before.IsOutgoing)
+            if (value.IsOutgoing != before.IsOutgoing || value.IsMemo != before.IsMemo)
                 throw new ApiError(400, "Раздел зарегистрированного документа изменять нельзя.");
             if (Rules.Validate(value, before.Year) is { } yearError) throw new ApiError(400, yearError);
             if (value.RegistrationDate != before.RegistrationDate || value.NomenclatureCode != before.NomenclatureCode)
@@ -125,12 +137,14 @@ public sealed class DocumentStore(Db source)
         Document document;
         if (id is null)
         {
-            var lastNumber = value.IsOutgoing
+            var lastNumber = value.IsMemo
+                ? (await db.MemoAnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0
+                : value.IsOutgoing
                 ? (await db.OutgoingAnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0
                 : (await db.AnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0;
             if (lastNumber == long.MaxValue) throw new ApiError(409, "Номера за этот год исчерпаны.");
             // SQLite triggers reserve the identity and raise the counter in the same transaction.
-            document = new Document { Id = docId, IsOutgoing = value.IsOutgoing, NomenclatureCode = value.NomenclatureCode,
+            document = new Document { Id = docId, IsOutgoing = value.IsOutgoing, IsMemo = value.IsMemo, NomenclatureCode = value.NomenclatureCode,
                 RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = lastNumber + 1 };
             db.Documents.Add(document);
         }
@@ -148,6 +162,9 @@ public sealed class DocumentStore(Db source)
         document.Content = value.Content ?? "";
         document.Recipient = value.Recipient?.Trim() ?? "";
         document.Executor = value.Executor?.Trim() ?? "";
+        document.MemoType = value.MemoType; document.AuthorId = value.AuthorId;
+        document.TransferredToId = value.TransferredToId; document.TransferredTo = value.TransferredTo?.Trim() ?? "";
+        document.PaymentRecipient = value.PaymentRecipient?.Trim() ?? ""; document.AmountKopecks = value.AmountKopecks;
         await Links(db, docId, value, before);
         await db.SaveChangesAsync();
         var after = await Read(db, docId);
@@ -183,7 +200,9 @@ public sealed class DocumentStore(Db source)
             throw new ApiError(400, "Регистрационные реквизиты не изменены.");
         if (identityChanged && before.SharedCopy is not null && !value.KeepExistingFolder)
             throw new ApiError(409, "Карточка привязана к общей папке. Подтвердите сохранение прежней папки с остановкой копирования. Перенос затем подтверждается отдельно на вкладке «Файлы».");
-        if (sequenceChanged && (before.IsOutgoing
+        if (sequenceChanged && (before.IsMemo
+            ? await db.MemoRegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)
+            : before.IsOutgoing
             ? await db.OutgoingRegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)
             : await db.AnnualCounters.AnyAsync(c => c.Year == value.Year && c.ReservedThrough >= value.Number) ||
                 await db.RegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)))
@@ -289,7 +308,7 @@ public sealed class DocumentStore(Db source)
         var offset = ((long)f.Page - 1) * f.PageSize;
         var rows = offset > int.MaxValue ? [] : await q.OrderByDescending(a => a.Id).Skip((int)offset).Take(f.PageSize)
             .Select(a => new AuditRow(a.Id, a.DocumentId, a.RegistrationYear, a.RegistrationNumber, a.At, a.Actor, a.Action, a.Data)
-                { IsOutgoing = a.IsOutgoing, NomenclatureCode = a.NomenclatureCode }).ToListAsync();
+                { IsOutgoing = a.IsOutgoing, IsMemo = a.IsMemo, NomenclatureCode = a.NomenclatureCode }).ToListAsync();
         await tx.CommitAsync();
         return new Page<AuditRow>(rows, total, f.Page, f.PageSize);
     }

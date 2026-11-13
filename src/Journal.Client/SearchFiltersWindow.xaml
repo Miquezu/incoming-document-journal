@@ -22,22 +22,29 @@
     <ComboBox ItemsSource="{Binding Archives}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding Archive}" md:HintAssist.Hint="Состояние" Width="200"/>
     <TextBox Text="{Binding Year, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Год" Width="120"/>
      <TextBox Text="{Binding Number, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ регистрации" Width="180"/>
-     <ComboBox ItemsSource="{Binding FilterCodes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding NomenclatureCode}" md:HintAssist.Hint="Код номенклатуры" Width="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+      <ComboBox ItemsSource="{Binding FilterCodes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding NomenclatureCode}" md:HintAssist.Hint="Код номенклатуры" Width="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+      <ComboBox x:Name="MemoTypeFilter" ItemsSource="{Binding FilterMemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" md:HintAssist.Hint="Тип записки" Width="240" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}"/>
     <DatePicker SelectedDate="{Binding DateFrom}" md:HintAssist.Hint="Регистрация с"/><DatePicker SelectedDate="{Binding DateTo}" md:HintAssist.Hint="Регистрация по"/>
    </WrapPanel>
     <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
     <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Отправитель" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
     <TextBox Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Кому" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
-    <TextBox Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="ФИО исполнителя" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+     <TextBox Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="ФИО исполнителя" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+     <StackPanel x:Name="MemoFilters" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
+      <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="Label" SelectedItem="{Binding Author}" md:HintAssist.Hint="Автор"/>
+      <TextBox Text="{Binding TransferredTo, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Кому передана"/>
+      <TextBox Text="{Binding PaymentRecipient, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Получатели платежа"/>
+      <TextBox Text="{Binding AmountText, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Общая сумма, руб. (точное значение)"/>
+     </StackPanel>
     <TextBox Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="{Binding TitleLabel}"/>
-   <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Содержание"/>
+    <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Содержание" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
     <WrapPanel Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}">
      <TextBox Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ входящего" Width="180"/>
     <DatePicker SelectedDate="{Binding IncomingFrom}" md:HintAssist.Hint="Входящий с"/><DatePicker SelectedDate="{Binding IncomingTo}" md:HintAssist.Hint="Входящий по"/>
    </WrapPanel>
-   <TextBlock Text="Передача" Style="{StaticResource GroupTitle}"/>
-   <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" md:HintAssist.Hint="Сотрудник"/>
-   <WrapPanel><DatePicker SelectedDate="{Binding TransferFrom}" md:HintAssist.Hint="Передача с"/><DatePicker SelectedDate="{Binding TransferTo}" md:HintAssist.Hint="Передача по"/></WrapPanel>
+    <TextBlock Text="Передача" Style="{StaticResource GroupTitle}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+    <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" md:HintAssist.Hint="Сотрудник" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+    <WrapPanel Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"><DatePicker SelectedDate="{Binding TransferFrom}" md:HintAssist.Hint="Передача с"/><DatePicker SelectedDate="{Binding TransferTo}" md:HintAssist.Hint="Передача по"/></WrapPanel>
    <TextBlock Text="Вид таблицы" Style="{StaticResource GroupTitle}"/>
    <ComboBox ItemsSource="{Binding Sorts}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding Sort}" md:HintAssist.Hint="Сортировать по"/>
    <WrapPanel>
