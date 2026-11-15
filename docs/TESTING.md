@@ -1,6 +1,54 @@
 # Проверки
 
-## Служебные и докладные записки — текущая проверка, 13.11.2026
+## Исправление дефектов audit-diff — 13.11.2026
+
+Release-сборка решения: **0 ошибок/предупреждений**. Только целевая выборка: **123 SQLite/файловых + 4 клиентских = 127 успешных**, без ошибок/пропусков. `has-pending-model-changes` — расхождений нет; схема/миграции не изменены. Результаты: `artifacts/test-results/audit-fixes-review/{build-final.log,data-final.trx,client-final.trx,model-final.log}`. Прежний результат `audit-fixes/` (129 успешных) **не доказывал безопасность**: отмена после захвата lock и подмена до первого захвата ID в нём не покрывались; небезопасная автоматизация отозвана.
+
+Перед исправлением **4 случая воспроизвели дефекты** (`audit-fixes-review/review-reproduction.trx`, ожидаемые неуспехи):
+
+1. Реальный EF 10.0.12 задержан на 31 секунду после lock-INSERT, до подготовки истории. Отмена всего `MigrateAsync` оставила собственную строку `__EFMigrationsLock`; стек проходит через `HistoryRepository.CreateIfNotExistsAsync`, вне освобождающего `finally` реализации миграции. Тест затем освобождает **только свою** строку в новой изолированной БД.
+2. Для входящих/исходящих/записок воспроизведено состояние после ошибочного захвата ID подменённого обычного стейджа: правильные маркер и ID, отсутствующий источник, чужое содержимое. Прежний fallback принимал такой каталог и переносил его. Это моделирование соответствующего устойчивого состояния, не случайный stress-race файлового наблюдателя.
+
+Текущие **44 случая `AuditRegressionTests`**:
+
+- 3 для миграций: чужой оставшийся lock останавливает инициализацию примерно через 30 секунд без удаления строки; живой EF-владелец освобождает собственный lock, ожидающий экземпляр продолжает. В новом случае короткий бюджет истекает **после** захвата, до истории на пустой SQLite: настоящие миграции завершаются без отмены и собственного оставшегося lock, повторная инициализация проходит.
+- 28 для безопасного отказа папок: все три раздела, исправления в том же/другом году, offline-план/перезапуск/возврат доступа, сохранность локального скачивания и исходников, отсутствие создания корня/года/стейджа/назначения и записи нового ID. Существующие исходный/целевой/служебный каталоги с точным маркером не присваиваются при неподтверждённом корне. Стейдж с уже записанным точным ID не используется вместо отсутствующего источника; чужие байты остаются на месте. Прежняя пропавшая папка не заменяется даже после сброса `FolderReady` и исчезновения каталога года; противоречивые метаданные также не включают создание.
+- 10 для корня: оба запрещённых имени, регистр/завершающий разделитель, отказ без изменения настройки/аудита; прежнее сохранённое значение не даёт привязать ни один раздел. Чтение исходной настройки оставлено доступным, чтобы окно настроек можно было открыть и исправить старое значение; после исправления подтверждение проходит.
+- 3 для XLSX: входящие/исходящие/записки, литеральные `_xHHHH_`, `_x005F_`, нижний регистр hex, соседние/перекрывающиеся последовательности, XML-символы, кириллица/emoji/пробелы, отсутствие формул. Однопроходное SpreadsheetML-декодирование возвращает исходный текст.
+
+Повторены **79 связанных прежних случаев** копирования/переноса существующего каталога, потери SQLite-ack, ID/маркера/no-replace/гонок/FS, разделов, XML/Excel, SQLite и неизвестной схемы; их проверки не ослаблялись. Клиент — 4 проверки регистрации/подтверждения переноса/busy/dirty/версий. Подтверждение теперь прямо сообщает, что создание новой папки при переносе не поддерживается.
+
+Исследованы исходники **точно 10.0.12**: `Migrator`, `SqliteHistoryRepository`, `SqliteMigrationDatabaseLock`, `IMigrationsDatabaseLock`; публичные `DbCommandInterceptor`/`AddInterceptors`, native helpers проекта и `CreateDirectoryW`. Таймаут стоит перед acquisition INSERT через публичный interceptor; `MigrateAsync` вызывается без токена отмены. После успешного захвата ограничение больше не прерывает миграцию. Новых EF-internal service replacements/native PInvoke нет. `CreateDirectoryW` даёт BOOL, не непрерывный handle; имеющийся `OpenDirectoryForMove` открывает уже существующий объект. Поэтому создавать новый каталог в переносе небезопасно, и этот путь удалён, а не объявлен защищённым проверкой позднего ID.
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+$filter = @(
+  'FullyQualifiedName~AuditRegressionTests',
+  'FullyQualifiedName~RegisteredMailMoveTests',
+  'FullyQualifiedName~RegisteredMailTests',
+  'FullyQualifiedName~RulesTests.Excel',
+  'FullyQualifiedName~OutgoingDocumentTests.Offline_copy',
+  'FullyQualifiedName~OutgoingDocumentTests.Foreign_outgoing',
+  'FullyQualifiedName~OutgoingDocumentTests.Code_only_correction',
+  'FullyQualifiedName~OutgoingDocumentTests.Search_archive',
+  'FullyQualifiedName~MemoDocumentTests.Offline_copies',
+  'FullyQualifiedName~MemoDocumentTests.Foreign_folders',
+  'FullyQualifiedName~MemoDocumentTests.Validation_isolation',
+  'FullyQualifiedName~SqliteTests.Existing_EF_schema',
+  'FullyQualifiedName~SqliteRegressionTests.Real_Sqlite',
+  'FullyQualifiedName~SqliteRegressionTests.Unknown_newer_schema',
+  'FullyQualifiedName~OutputSafetyTests.Normal_download'
+) -join '|'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $filter --logger 'trx;LogFileName=data-final.trx' --results-directory artifacts/test-results/audit-fixes-review
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=client-final.trx' --results-directory artifacts/test-results/audit-fixes-review
+dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+```
+
+**Оставшееся ограничение:** исходный запрос восстановления никогда не созданной папки по исправленному пути безопасно не реализован. При неподтверждённом корне либо отсутствии и исходного каталога, и достоверного уже перенесённого назначения нужен администратор; ни stage-fallback, ни автоматического создания/перепривязки/сброса плана нет. SMB-перенос по-прежнему запрещён. Таймаут ограничивает только acquisition, а не общую длительность миграции после захвата; guard привязан к SQL SQLite-провайдера 10.0.12 и требует перепроверки при обновлении EF.
+
+**Не проверялись:** полный набор, рабочие БД/документы, настоящие SMB/ACL/DFS/FAT32, физическая авария/питание, ручные WPF-диалоги и Office, публикация/установка. Все файлы и SQLite новые, синтетические, изолированные в `.local/test-runs/`; сеть имитировалась отсутствием собственных локальных каталогов. Коммитов нет.
+
+## Служебные и докладные записки — предыдущая проверка, 13.11.2026
 
 Итоговая Release-сборка решения: **0 ошибок и предупреждений**. Только выбранные проверки: **99 SQLite/файловых + 25 клиентских = 124 успешных**, **0 ошибок и пропусков**. После этого STA-тест окон повторён отдельно: **1/1 успешно** (повтор, не ещё один уникальный тест). Полный набор не запускался. Результаты: `artifacts/test-results/memo-documents/{build-final.log,data-final.trx,client-final.trx,client-wpf-repeat.trx,model-final.log,migration-forward-verified.sql,migration-structure-final.log}`. Более ранние разделы ниже — история, не замена этой проверки.
 

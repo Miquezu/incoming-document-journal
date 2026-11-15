@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -62,12 +63,49 @@ public sealed class Db : IDbContextFactory<JournalDbContext>
     public JournalDbContext CreateDbContext() => new(options);
     public Task<JournalDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
 
-    public async Task Initialize()
+    public Task Initialize() => Initialize(TimeSpan.FromSeconds(30));
+
+    internal async Task Initialize(TimeSpan lockTimeout)
     {
-        await using var db = CreateDbContext();
+        var migrationOptions = new DbContextOptionsBuilder<JournalDbContext>(options)
+            .AddInterceptors(new MigrationLockTimeoutInterceptor(DatabasePath, lockTimeout)).Options;
+        await using var db = new JournalDbContext(migrationOptions);
         if ((await db.Database.GetAppliedMigrationsAsync()).Except(db.Database.GetMigrations()).Any())
             throw new InvalidOperationException("Unsupported database schema version. Use the matching application version; no data was reset.");
+        // EF 10.0.12 can leak an acquired lock if cancelled before MigrateImplementationAsync's finally.
         await db.Database.MigrateAsync();
+    }
+}
+
+internal sealed class MigrationLockTimeoutInterceptor(string database, TimeSpan timeout) : DbCommandInterceptor
+{
+    private readonly Stopwatch waiting = Stopwatch.StartNew();
+
+    private void Check(DbCommand command, CommandEventData eventData)
+    {
+        // shortcut: this is EF Core SQLite 10.0.12's acquisition SQL; recheck the guard/tests on provider upgrades.
+        if (eventData.CommandSource != CommandSource.Migrations ||
+            !command.CommandText.StartsWith("INSERT OR IGNORE INTO \"__EFMigrationsLock\"", StringComparison.Ordinal)) return;
+        var remaining = timeout - waiting.Elapsed;
+        if (remaining <= TimeSpan.Zero)
+            throw new TimeoutException($"Не удалось получить блокировку миграций SQLite за {timeout.TotalSeconds:0.###} секунд: {database}. " +
+                "Возможно, другой экземпляр обновляет базу или после сбоя осталась блокировка __EFMigrationsLock. " +
+                "Блокировка автоматически не удалялась. Дождитесь завершения другого экземпляра и повторите запуск. " +
+                "Если ошибка повторяется при закрытых экземплярах, нужен администратор: сначала сохраните копию закрытой БД с вложениями и проверьте состояние схемы; не удаляйте блокировку вслепую.");
+        command.CommandTimeout = Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds));
+    }
+
+    public override InterceptionResult<object> ScalarExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<object> result)
+    {
+        Check(command, eventData);
+        return result;
+    }
+
+    public override ValueTask<InterceptionResult<object>> ScalarExecutingAsync(DbCommand command, CommandEventData eventData,
+        InterceptionResult<object> result, CancellationToken cancellationToken = default)
+    {
+        Check(command, eventData);
+        return ValueTask.FromResult(result);
     }
 }
 

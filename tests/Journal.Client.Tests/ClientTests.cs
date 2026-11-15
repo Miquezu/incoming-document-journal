@@ -838,6 +838,8 @@ public class ClientTests(ITestOutputHelper output)
         Assert.True(editor.CanMoveFolder); Assert.False(editor.CanCopy); Assert.Contains("Перенести", editor.MoveAction);
         var confirmation = DocumentEditorWindow.MoveConfirmation(d);
         Assert.Contains(copy.Folder, confirmation); Assert.Contains(copy.MoveTargetFolder, confirmation); Assert.Contains("не объединяются", confirmation); Assert.Contains("отдельное действие", confirmation);
+        Assert.Contains("создание новой папки не поддерживается", confirmation); Assert.Contains("не заменяется пустой", confirmation);
+        Assert.DoesNotContain("будет создана", confirmation);
         editor.IsDirty = true; Assert.False(editor.CanMoveFolder); editor.IsDirty = false;
         editor.IsBusy = true; Assert.False(editor.CanMoveFolder); editor.IsBusy = false;
         editor.ApplyCopyStatus(new DocumentDetail { Id = d.Id, Version = d.Version, Attachments = [attachment],

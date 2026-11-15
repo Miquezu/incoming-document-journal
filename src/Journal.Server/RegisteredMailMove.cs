@@ -64,7 +64,10 @@ internal sealed partial class RegisteredMailStore
 
         try
         {
+            if (plan.ResolvedRoot is null)
+                throw new IOException("Нет подтверждённого канонического корня прежней папки. Даже если она ни разу не создавалась, создание новой папки при переносе не поддерживается: нельзя гарантировать владение новым каталогом без окна подмены. Нужен администратор; план и локальные вложения сохранены.");
             using var root = Safe(Path.Combine(plan.Root, ".documentjournal-probe"));
+            root.CheckMoveFileSystem(); // Also check offline-created plans before creating anything on a newly available root.
             var resolved = Path.GetDirectoryName(root.Path)!;
             if (plan.ResolvedRoot is not null && !plan.ResolvedRoot.Equals(resolved, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Корень теперь указывает на другой диск/ресурс. Восстановите прежнее подключение; перенос остановлен.");
@@ -86,9 +89,10 @@ internal sealed partial class RegisteredMailStore
             }
 
             var sourcePath = Path.Combine(resolved, plan.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.NomenclatureCode, plan.Number));
+            if (!Directory.Exists(Path.GetDirectoryName(sourcePath))) throw MissingMoveSource();
             using var original = DirectoryDestination(sourcePath);
             using var directory = original.OpenDirectoryForMove()
-                ?? throw new IOException("Прежняя папка не найдена, а завершённый перенос не подтверждён. Ничего не создано и не удалено. Восстановите прежнюю папку/подключение и повторите перенос; локальные вложения доступны.");
+                ?? throw MissingMoveSource();
             using var owner = await OpenMoveOwner(original, plan);
             var identity = SaveDestination.DirectoryIdentity(directory);
             if (plan.MoveDirectoryId is not null && plan.MoveDirectoryId != identity)
@@ -124,6 +128,7 @@ internal sealed partial class RegisteredMailStore
 
     private SaveDestination DirectoryDestination(string path) => new(path, source.DatabasePath, storageRoot, allowNetwork: true, canonical: true, directoryTarget: true);
     private static bool ValidFolderCode(string code) => code == "" || Registration.Codes.Contains(code);
+    private static IOException MissingMoveSource() => new("Прежняя папка не найдена, а завершённый перенос не подтверждён. Нельзя доказать, что папка никогда не создавалась. Ничего не создано и не удалено. Восстановите прежнюю папку/подключение и повторите перенос; локальные вложения доступны.");
 
     private static async Task<FileStream> OpenMoveOwner(SaveDestination directory, RegisteredMailFolder plan)
     {

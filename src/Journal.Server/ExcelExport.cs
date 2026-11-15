@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using Journal.Contracts;
 
@@ -108,7 +109,8 @@ public static class ExcelExport
             foreach (var rune in value.EnumerateRunes())
                 if (rune.Value is 9 or 10 or 13 or >= 0x20 and <= 0xD7FF or >= 0xE000 and <= 0xFFFD or >= 0x10000 and <= 0x10FFFF)
                     safe.Append(rune.ToString());
-            xml.WriteString(safe.ToString());
+            // Escape the leading underscore only, including overlapping literals and _x005F_ itself.
+            xml.WriteString(Regex.Replace(safe.ToString(), "_(?=x[0-9A-Fa-f]{4}_)", "_x005F_"));
             xml.WriteEndElement(); xml.WriteEndElement(); xml.WriteEndElement();
         }
         xml.WriteEndElement();

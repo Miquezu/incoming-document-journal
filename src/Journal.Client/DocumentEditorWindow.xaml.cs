@@ -128,8 +128,8 @@ public partial class DocumentEditorWindow : Window
                     MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             var warning = await vm.Journal.MoveSharedFolder(document.Id, new(document.Version, document.SharedCopy!.Folder, document.SharedCopy.MoveTargetFolder!));
             vm.ApplyCopyStatus(await vm.Journal.GetDocument(document.Id));
-            MessageBox.Show(this, warning ?? "Перенос папки подтверждён. Локальные вложения и исходники не перемещались. Отложенные вложения не копировались — для них отдельно нажмите «Повторить копирование».",
-                warning is null ? "Папка перенесена" : "Перенос требует повтора", MessageBoxButton.OK, warning is null ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            MessageBox.Show(this, warning ?? "Путь общей папки подтверждён. Локальные вложения и исходники не перемещались. Отложенные вложения не копировались — для них отдельно нажмите «Повторить копирование».",
+                warning is null ? "Путь папки подтверждён" : "Перенос требует повтора", MessageBoxButton.OK, warning is null ? MessageBoxImage.Information : MessageBoxImage.Warning);
         });
     }
 
@@ -138,7 +138,8 @@ public partial class DocumentEditorWindow : Window
         $"ИЗ: {document.SharedCopy!.Folder}\nВ: {document.SharedCopy.MoveTargetFolder}\n\n" +
         "Поддерживается только локальная NTFS. Перенос по SMB/сетевому диску, на FAT/FAT32/exFAT и других ФС запрещён; сетевое копирование — отдельная операция.\n\n" +
         "Перемещается весь принадлежащий карточке каталог вместе с содержимым, не корень общей папки. Занятое назначение не заменяется, папки не объединяются. Локальные вложения и исходники остаются на месте. Копирование — отдельное действие после переноса. " +
-        "После сбоя повтор может только подтвердить уже выполненное переименование. До завершения плана копирование, новое исправление регистрации и окончательное удаление карточки запрещены. Продолжить?";
+        "Если прежняя папка отсутствует, создание новой папки не поддерживается, даже если прежняя ни разу не создавалась. Нужен администратор. Исчезнувшая или неоднозначная прежняя папка не заменяется пустой. " +
+        "После сбоя повтор сверяет маркер и сохранённый идентификатор; уже выполненное переименование не повторяется вслепую. До завершения плана копирование, новое исправление регистрации и окончательное удаление карточки запрещены. Продолжить?";
 
     private async void OnDeleteFile(object sender, RoutedEventArgs e)
     {
