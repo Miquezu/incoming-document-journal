@@ -34,11 +34,12 @@ public partial class MainWindow : Window
 
     private async void OnJournalTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab || (tab != JournalTab && tab != MemoTab)) return;
+        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab || (tab != JournalTab && tab != OutgoingTab && tab != MemoTab)) return;
         // Reuse the existing journal workspace/actions; only the selected section and columns differ.
-        JournalTab.Content = null; MemoTab.Content = null; tab.Content = JournalWorkspace;
+        JournalTab.Content = null; OutgoingTab.Content = null; MemoTab.Content = null; tab.Content = JournalWorkspace;
         if (tab == MemoTab) await vm.MemosCommand.ExecuteAsync(null);
-        else if (vm.IsMemo) await vm.IncomingCommand.ExecuteAsync(null);
+        else if (tab == OutgoingTab) await vm.OutgoingCommand.ExecuteAsync(null);
+        else await vm.IncomingCommand.ExecuteAsync(null);
     }
 
     private async Task OpenDocument(Guid? id)
@@ -58,7 +59,9 @@ public partial class MainWindow : Window
     private void CanOpenDocument(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.IsIdle && vm.SelectedDocument is not null;
     private void OnFocusSearch(object sender, ExecutedRoutedEventArgs e)
     {
-        Tabs.SelectedItem = vm.IsMemo ? MemoTab : JournalTab; SearchBox.Focus(); SearchBox.SelectAll();
+        if (vm.IsBusy) return;
+        Tabs.SelectedItem = vm.IsMemo ? MemoTab : vm.IsOutgoing ? OutgoingTab : JournalTab;
+        Tabs.UpdateLayout(); SearchBox.Focus(); SearchBox.SelectAll();
     }
     private void OnFilters(object sender, RoutedEventArgs e)
     {
@@ -92,6 +95,9 @@ public partial class MainWindow : Window
     {
         await vm.Work(async () => new RegisteredMailSettingsWindow(vm.Journal, await vm.Journal.RegisteredMailRoot()) { Owner = this }.ShowDialog());
     }
+
+    private async void OnBackup(object sender, RoutedEventArgs e) =>
+        await vm.Work(() => { new BackupWindow(vm.Journal) { Owner = this }.ShowDialog(); return Task.CompletedTask; });
 
     private async void OnExport(object sender, RoutedEventArgs e)
     {

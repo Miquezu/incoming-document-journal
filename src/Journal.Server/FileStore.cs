@@ -1,4 +1,5 @@
 using Journal.Contracts;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -22,11 +23,14 @@ public sealed class FileStore
     }
 
     internal string Resolve(string key)
+        => Path.Combine(root, ValidateKey(key).Replace('/', Path.DirectorySeparatorChar));
+
+    internal static string ValidateKey(string key)
     {
         // Storage keys are generated here, never taken from user-supplied paths or names.
         if (key.Length != 65 || key[32] != '/' || !Guid.TryParseExact(key[..32], "N", out _) || !Guid.TryParseExact(key[33..], "N", out _))
             throw new InvalidOperationException("Invalid storage key.");
-        return Path.Combine(root, key.Replace('/', Path.DirectorySeparatorChar));
+        return key;
     }
 
     public static string ValidateName(string? name)
@@ -125,6 +129,9 @@ public sealed class FileStore
         await using var db = source.CreateDbContext();
         // SQLite does not interrupt a busy wait on cancellation; shutdown must not wait the user-operation timeout.
         db.Database.SetCommandTimeout(1);
+        ((SqliteConnection)db.Database.GetDbConnection()).DefaultTimeout = 1; // BEGIN IMMEDIATE uses the connection timeout, not EF's command timeout.
+        // Backups hold the same writer lock until all referenced blobs have been read, across processes.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var keys = await db.FileDeletions.AsNoTracking().OrderBy(f => f.QueuedAt).ThenBy(f => f.StorageKey).Take(100).Select(f => f.StorageKey).ToListAsync(ct);
         foreach (var key in keys)
         {
@@ -141,6 +148,7 @@ public sealed class FileStore
                     .SetProperty(f => f.LastError, ex.Message).SetProperty(f => f.QueuedAt, DateTimeOffset.UtcNow), ct);
             }
         }
+        await tx.CommitAsync(ct);
     }
 }
 

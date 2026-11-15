@@ -111,7 +111,7 @@ internal sealed class MigrationLockTimeoutInterceptor(string database, TimeSpan 
 
 internal sealed class UnicodeSqliteInterceptor : DbConnectionInterceptor
 {
-    private static void Configure(DbConnection connection)
+    internal static void Configure(DbConnection connection)
     {
         var sqlite = (SqliteConnection)connection;
         // SQLite's built-in lower/NOCASE handle ASCII only; every EF connection needs Unicode semantics.

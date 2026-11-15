@@ -1,5 +1,130 @@
 # Проверки
 
+## Единый ряд разделов — 15.11.2026
+
+Release-сборка решения — **0 ошибок/предупреждений**. Выбраны **13 клиентских + 4 SQLite/файловых = 17 успешных**, без ошибок/пропусков; полный набор не запускался. Свежие результаты: `artifacts/test-results/section-navigation-20261115/{build-verified.log,client-verified.trx,data.trx}`.
+
+- В прежний STA-тест добавлены проверки всех шести переходов между тремя журналами, одного переносимого `JournalWorkspace`, сброса чужих фильтров/выбора и сохранения черновика при повторном выборе текущего раздела. Проверены UI Automation-имена и SelectionItem через дерево TabControl, фокус при последовательных стрелках вправо, возврат из сотрудников/истории через команду Ctrl+F и история выбранной карточки во всех трёх журналах; при занятости Ctrl+F не переключает раздел. Прежние проверки F5/обновления применённого поиска, фильтров, карточек, backup-окон и XAML-привязок сохранены.
+- На **760×520** таблица занимает **224/394 DIP (57%)** рабочего блока; на **1360×780 — 484/654 DIP (74%)**. При **640×343 и FontSize=18** пройдены все три журнала: пять заголовков находятся в одном ряду без переполнения, текст заголовков действительно увеличен до 18, поле поиска не уже 160 DIP, таблица не ниже 142 DIP, пагинация доступна внешней прокруткой. Значки сотрудников/истории имеют цель 44 DIP, подписи-подсказки и доступные имена. Снимки `screenshots/Main-compact.png`, `Main-640-large-font-{JournalTab,OutgoingTab,MemoTab}.png` и `Main-640x343-large-font.png` просмотрены.
+- Остальные клиентские проверки: три проверки моделей фильтров/переключения разделов и девять расчётов границ окон. Четыре проверки данных: изоляция/поиск/архив/история/Excel исходящих и записок, локальный перезапуск, WAL-backup всех журналов с восстановлением. Использованы только новые синтетические SQLite/файлы в `.local/test-runs/`.
+- В первом прогоне `client.trx` новый тест ошибочно запрашивал SelectionItem у wrapper-peer самого TabItem; исправлен тестовый доступ через TabControlAutomationPeer. Проверки не ослаблены; окончательный результат — `client-verified.trx`, **13/13**. Это не ошибка приложения.
+
+Изменены только `MainWindow.xaml`, `MainWindow.xaml.cs`, `ClientTests.cs`, `USER_GUIDE.md` и этот раздел. Сравнение SHA-256 с началом этапа подтвердило сохранность прочих незакоммиченных файлов, включая `App.xaml`, backup-окна и серверное резервирование; пункт «Резервная копия…» и его обработчик в MainWindow сохранены. Схема, зависимости и данные не менялись, коммитов нет.
+
+Воспроизведение выбранной выборки:
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+$client = 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Main_filter_badges|FullyQualifiedName~OutgoingClientTests.Section_switch|FullyQualifiedName~MemoClientTests.Memo_search_switches|FullyQualifiedName~WindowLayoutTests'
+$data = 'FullyQualifiedName~OutgoingDocumentTests.Search_archive_restore_export_and_history|FullyQualifiedName~MemoDocumentTests.Validation_isolation_filters_archive_history|FullyQualifiedName~BackupTests.WAL_snapshot_restores_all_journals|FullyQualifiedName~LocalJournalTests.Opens_without_accounts'
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter $client
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $data
+git diff --check
+```
+
+**Ограничения:** обычный минимум окна **760×520** сохранён; 640×343 проверяется с временным уменьшением минимума в тесте, как при ограничении рабочей областью экрана. Настоящая смена DPI/масштаба Windows, экранный диктор, ручные системные диалоги и пользовательская приёмка не проверялись. Ctrl+F проверен через routed-команду и её штатный жест, стрелки — через WPF InputManager, не физической клавиатурой. При ещё более крупном шрифте/узкой области остаётся штатная прокрутка ряда вкладок; это не обещание размещения всех заголовков при любом масштабе.
+
+## Полная совместимость типизированных backup-данных — 15.11.2026
+
+Release-сборка: **0 ошибок/предупреждений**. Итоговая **выбранная** выборка: **159 SQLite/файловых + 1 WPF = 160 успешных**, **0 ошибок/пропусков**; полный набор не запускался. Свежие результаты: `artifacts/test-results/backup-values-20261115/{build-final.log,data-final.trx,client-final.trx,verified-summary.log,diff-check.log}`. Старые результаты ниже не считаются доказательством нового исправления.
+
+Изменены только `BackupDatabaseGuard.cs`, общий `BackupStore.ValidateDatabase`, `BackupTests.cs` и документация. Проверка данных используется и созданием, и восстановлением до публикации; схема/миграции, зависимости, UI и рабочие данные не менялись. Добавлены **82 случая**, всего **135 BackupTests** и прежние **24 соседних регрессии**:
+
+- **62 негативных архива** с правильными длинами/SHA-256 манифеста. До упаковки помощник подтверждает точный DDL, успешные `integrity_check` и `foreign_key_check`: отказ не объясняется другим повреждением/неверным хешем. Проверены `registration_date='2026-99-99'`, некалендарные/не-ISO/выходящие за DateOnly даты, nullable incoming/transfer; **-1 и max+1 для всех 11 DateTimeOffset-колонок** (включая legacy, audit, очередь, copy/move). Также Int32 overflow/underflow, nullable-числа, дробные/нечисловые/превышающие Int64 суммы, GUID/BLOB/неканонический регистр, boolean -1/2/REAL, BLOB вместо строки, неизвестные типы/коды/токен/hash/ID, служебные history/sequence. Проверяется отказ именно в ожидаемой колонке, без маркера и даже без `files/`, сохранность обоих архивов, основной SQLite/WAL/blobs и прежнего `LastBackup`.
+- **Модельный проход по всем 107 скалярным колонкам 17 таблиц**, в том числе nullable и legacy: каждая непустая таблица поочерёдно получает одно некорректное значение; проверяется конкретная колонка. Для `audit.id INTEGER PRIMARY KEY` недопустимый storage class запрещает уже сам SQLite. Остальные значения отвергает scanner, без полагания на FK/CHECK/триггеры. Обработчик неизвестного CLR mapping (decimal в отдельной пустой тестовой модели) также обязан дать отказ, не пропуск.
+- **11 случаев доменных границ**: неверные nullable-пары истории/owner/move, год вне 1900…9999, неположительные номера/оплата, отсутствующая сумма оплаты, отрицательный счётчик ошибок входа, недопустимые сочетания признаков/кода. Дополнительный тест обнаруживает плохой timestamp **после 4095 добавленных корректных 1-КиБ строк**; в этом прогоне отказ занял **53 мс**. Это точечная регрессия полного прохода, не нагрузочный benchmark максимального объёма.
+- **2 положительных граничных восстановления** с последующей материализацией всех таблиц через EF и чтением карточек через `DocumentStore`: DateOnly min/max (для регистрации 1900…9999), все ticks 0/max, допустимые NULL, Int32 max, Int64 max для номеров/копеек. `Memo.Amount` → `Memo.ParseAmount` точно возвращает `long.MaxValue`, без округления. Есть и валидная високосная дата в исходной фикстуре.
+- **3 отказа создания** для плохой даты/отрицательных/чрезмерных ticks: готовый архив/часть не публикуются, прежний `LastBackup` и байты источника/WAL сохраняются, временная SQLite удаляется. Отдельно проверена управляемая отмена scanner-а даже без достаточного числа VM-шагов для native callback.
+
+Предыдущие регрессии опасных views/триггеров, точного DDL, SQLite progress budget, ZIP64/лимита метаданных, путей, writer-lock и WPF peer повторены. Большие каталоги опять остановлены на **16777216** байтах; managed-аллокации **177518856 / 50341344** байта, ниже прежнего assertion 256 МиБ. Это не замер RSS. Динамическое доступное имя даты/пути и прежние XAML-исправления сохранены.
+
+Промежуточные `typed-initial.trx` / `typed-fixed.trx` фиксируют ошибки **фикстур**: сравнение WAL пересекалось с фоновой очисткой новой синтетической очереди; массовая порча колонки задевала FK/UNIQUE раньше scanner-а. Очередь перенесена только в извлечённый снимок, поколоночная порча ограничена одной строкой с отключёнными FK/CHECK/триггерами в тесте. Проверки сохранности не удалялись. Промежуточные ошибки не скрыты; окончательный результат — `data-final.trx`, **159/159**.
+
+Воспроизведение (тот же целевой фильтр, не полный набор):
+
+```powershell
+$results = 'artifacts/test-results/backup-values-repeat-' + [Guid]::NewGuid().ToString('N')
+dotnet build Journal.sln -c Release --no-restore --nologo
+$filter = 'FullyQualifiedName~BackupTests|FullyQualifiedName~FileCleanupTests|FullyQualifiedName~OutputSafetyTests|FullyQualifiedName~LocalJournalTests.Opens_without_accounts|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~SqliteRegressionTests.Real_Sqlite'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $filter --logger 'trx;LogFileName=data.trx' --results-directory $results
+Remove-Item Env:JOURNAL_UI_CAPTURE_DIR -ErrorAction SilentlyContinue
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName=Journal.Client.Tests.ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=client.trx' --results-directory $results
+git diff --check
+```
+
+`git diff --check` и whitespace-проверка новых файлов прошли. SHA-256-сверка с началом этой задачи подтвердила, что прежние XAML/UI-исправления, startup, хранилища, миграции, зависимости и остальные файлы рабочего дерева не менялись; текущая правка ограничена перечисленными семью файлами backend/тестов/docs.
+
+**Ограничения:** общий прежний бюджет SQLite 30 секунд/около 100 млн VM-инструкций не увеличен; полный проход может отказать большой корректной БД по ресурсу, а не подтвердить её частично. Максимальные объёмы/железные сбои/реальный SMB и ручные системные диалоги не проверялись. Это не ОС-песочница или жёсткий дедлайн синхронного диска; смысл текстового JSON/доступность внешних путей не удостоверяются. Повторный независимый reviewer недоступен, собственная проверка не выдаётся за независимый аудит. Только новые синтетические SQLite/файлы `.local/test-runs/`, без реальных данных и коммитов; [точные границы](BACKUP.md#полная-проверка-типизированного-чтения).
+
+## Исправления независимого review резервирования — предыдущая проверка, 15.11.2026
+
+Release-сборка: **0 ошибок и предупреждений**. Выбранная выборка — **77 SQLite/файловых + 1 WPF = 78 успешных**, **0 ошибок и пропусков**; полный набор не запускался. Результаты: `artifacts/test-results/backup-review-20261115/{build-review.log,data-review.trx,client-review.trx,verified-summary.log,diff-check.log}`.
+
+Все четыре замечания проверены точечно:
+
+1. Схема сравнивается не с утверждениями архива, а с эталоном из скомпилированных миграций в памяти. Добавлены отказы при `DROP TRIGGER reserve_registration_insert`, no-op под тем же именем, удалении audit-триггера при создании, лишнем опасном триггере, удалении обязательного unique-index и изменении таблицы. При сохранённых правильных определениях отдельно отвергаются удалённые резервации/счётчик и неверный раздел документа.
+2. `__EFMigrationsHistory`, `audit` и `file_deletions`, заменённые views с бесконечным recursive CTE, отвергаются проверкой **схемы до чтения**; тест требует именно сообщение о схеме, не считает тайм-аут успешным отказом. Проверены virtual table, чрезмерный DDL, отключённые native-флаги views/триггеров/расширений, прерывание долгого запроса progress handler по отмене. Поломанная схема не мигрируется и не «чинится» из архива.
+3. Синтетический ZIP64 с 500000 центральных записей и заявленным count `long.MaxValue`, а также обычный ZIP с длинными именами останавливаются после **16777216** прочитанных байт метаданных, до полной загрузки каталога и до создания папки результата. Измеренные аллокации текущего потока: **177522920** и **50338136** байт соответственно, оба ниже assertion **256 МиБ**. Это суммарные managed-аллокации конкретного .NET 10 reader, не замер RSS/native heap и не универсальная гарантия всех runtime. Проверен также успешный полный restore корректного небольшого ZIP64.
+4. Настоящий UI Automation peer статуса последней копии получает весь текст с фактическими датой/полным путём успешной синтетической копии; после смены текста peer получает новое значение. Прежние XAML-проверки имён/привязок сохранены.
+
+`BackupTests`: **53 случая** (прежние 34 + 19 новых); дополнительно прежние **24 регрессии** очистки/Windows-путей/SQLite/перезапуска/общей копии. Негативные архивы проверяются с сохранностью исходной БД/WAL, архива и вложений, без итогового маркера; при отказе metadata-budget новая папка вообще не создаётся. Штатная WPF-загрузка по-прежнему намеренно отменяет `App.OnStartup`, чтобы не читать рабочую конфигурацию; реальный startup MessageBox и системные диалоги вручную не проходились.
+
+Воспроизведение:
+
+```powershell
+$results = 'artifacts/test-results/backup-review-repeat-' + [Guid]::NewGuid().ToString('N')
+dotnet build Journal.sln -c Release --no-restore --nologo
+$filter = 'FullyQualifiedName~BackupTests|FullyQualifiedName~FileCleanupTests|FullyQualifiedName~OutputSafetyTests|FullyQualifiedName~LocalJournalTests.Opens_without_accounts|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~SqliteRegressionTests.Real_Sqlite'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $filter --logger 'trx;LogFileName=data.trx' --results-directory $results
+Remove-Item Env:JOURNAL_UI_CAPTURE_DIR -ErrorAction SilentlyContinue
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName=Journal.Client.Tests.ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=client.trx' --results-directory $results
+git diff --check
+```
+
+Два промежуточных build-log фиксируют ошибки размещения `using` и EF-анализатора в новых тестах; они исправлены без отключения предупреждений. Все выполненные тестовые прогоны этой итерации прошли; окончательный результат выше относится к полной **выбранной**, не общей выборке.
+
+Diff и связанные вызовы просмотрены; `git diff --check` и проверки новых файлов на whitespace прошли. Сверка SHA-256 с началом review-задачи подтверждает, что прежние `App.xaml`, startup-код, хранилища, миграции и зависимости не менялись. Изменения этой задачи ограничены backend-проверкой backup/двумя её помощниками, именем статуса в `BackupWindow.xaml`, целевыми тестами и документацией.
+
+**Ограничения:** нет отдельного процесса/ОС-песочницы, жёсткого лимита RSS, проверки zero-day native-библиотек, аппаратного отказа/питания, настоящих SMB/ACL, предельных объёмов и ручной сквозной приёмки старта/диалогов. Повторный независимый reviewer в этой сессии недоступен; собственная проверка не выдаётся за независимый аудит. Вся работа — на новых синтетических SQLite/файлах `.local/test-runs/`, пользовательские данные и `REPORT.md` не изменялись, коммитов нет. Правила строгой совместимости схемы и бюджетов описаны в [BACKUP.md](BACKUP.md).
+
+## Резервная копия SQLite и вложений — предыдущая проверка, 15.11.2026
+
+Итоговая Release-сборка решения: **0 ошибок и предупреждений**. Повторена только целевая выборка: **58 SQLite/файловых + 1 WPF = 59 успешных**, **0 ошибок и пропусков**. Последний добавленный тест смешанного регистра GUID-ключей включён и прошёл. Полный набор не запускался.
+
+Итоговые результаты: `artifacts/test-results/backup-completion-20261115/{build-verified.log,data-verified.trx,client-wpf-verified.trx,verified-summary.log,diff-check.log}`. Соседние `.log` содержат вывод команд. Прежние результаты в `backup/` не заменяют этот повтор после последних изменений.
+
+- **34 случая `BackupTests`:** снимок трёх журналов с вложениями, историей и счётчиками; записи действительно находятся только в WAL, а самостоятельная копия восстанавливается без исходных WAL/SHM. Проверены пустой журнал, сохранность исходного архива/БД/WAL/blobs/внешней канарейки, отказ существующим архивам/папкам и защищённым путям, no-replace публикация при поздней коллизии, отсутствие/неверный размер локального вложения, освобождение writer-lock после ошибки. Проверены ожидание загрузки и сохранность очереди/байтов при занятом писателе через другие соединения, неизвестная дата прежних копий после перезапуска, восстановление без открытия повреждённой рабочей SQLite и GUID-ключи разного регистра в одной папке документа.
+- **25 отрицательных случаев внутри этих 34:** неполный/оборванный архив, несовпадение SHA-256 и размеров, повреждённая SQLite даже с пересчитанным хешем, неизвестные схема/формат, WAL-зависимый заголовок, нарушенный FK, пересечение очереди удаления с вложениями, занятый migration-lock, лишние записи, дубликаты регистра, symlink, traversal/абсолютные/backslash/ADS-пути и превышение лимита. Отказы проверяются без итогового маркера успешного восстановления и без изменения исходных данных.
+- **24 выбранные регрессии:** 4 `FileCleanupTests`, 17 `OutputSafetyTests` и по одному сценарию `LocalJournalTests.Opens_without_accounts…`, `RegisteredMailTests.Confirmation_copies_all…`, `SqliteRegressionTests.Real_Sqlite…`. Проверены короткое ожидание начала транзакции очистки, остановка при отмене, защита SQLite/хранилища и Windows-алиасов, сохранность локальных данных после перезапуска и прежнее подтверждённое копирование.
+- **WPF:** реальная STA-загрузка окон, меню «Резервная копия…», обычное окно резервирования и режим `restoreOnly` — создание отключено, восстановление доступно. Прежние проверки компоновки, команд и исправленных XAML-привязок сохранены. Снимки окон не сохранялись.
+
+Первый повтор (`data.trx`) дал **57 успешных / 1 ошибку**: сравнение физических байтов основного SQLite-файла в случае `migration-lock` допускало checkpoint между замерами, так как тест не удерживал WAL-снимок. Исправлен только тестовый порядок: читатель фиксируется до записи тестовых данных; прежние проверки БД/архива/вложений сохранены и добавлено сравнение WAL. Такой же порядок применён к проверке защищённых путей с физическим сравнением файлов. Итоговый повтор — `data-verified.trx`, **58/58**. Код приложения этим завершением не менялся.
+
+Diff просмотрен вместе с новыми файлами и вызовами изменённых методов; `git diff --check` и проверка новых файлов на whitespace-ошибки прошли. Сверка SHA-256 файлов рабочего дерева с началом этого завершения подтвердила сохранность прежних изменений, включая `App.xaml` и `ClientTests.cs`. В этом завершении изменены только `tests/Journal.Tests/BackupTests.cs` и данный документ; это собственная проверка diff, не независимый аудит.
+
+Воспроизведение только этой выборки, с новым каталогом результатов:
+
+```powershell
+$results = 'artifacts/test-results/backup-repeat-' + [Guid]::NewGuid().ToString('N')
+dotnet build Journal.sln -c Release --no-restore --nologo
+$filter = @(
+  'FullyQualifiedName~BackupTests',
+  'FullyQualifiedName~FileCleanupTests',
+  'FullyQualifiedName~OutputSafetyTests',
+  'FullyQualifiedName~LocalJournalTests.Opens_without_accounts',
+  'FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all',
+  'FullyQualifiedName~SqliteRegressionTests.Real_Sqlite'
+) -join '|'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $filter --logger 'trx;LogFileName=data.trx' --results-directory $results
+Remove-Item Env:JOURNAL_UI_CAPTURE_DIR -ErrorAction SilentlyContinue
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName=Journal.Client.Tests.ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=client-wpf.trx' --results-directory $results
+git diff --check
+```
+
+**Границы проверки старта:** WPF-хост намеренно отменяет обычный `App.OnStartup`, чтобы не читать рабочую конфигурацию и не открывать пользовательскую БД. Проверены окно восстановления в нужном режиме и отдельно API восстановления при повреждённой исходной БД. Реальный переход «ошибка запуска → MessageBox → выбор архива/папки → подтверждение» вручную не проходился; повтор WPF не выдаётся за такую сквозную приёмку.
+
+**Не проверялись:** полный набор, отдельные процессы/принудительное завершение, физический отказ диска/питания, реальные SMB/ACL/облачная синхронизация, предельные объёмы, ручные системные диалоги, публикация/установка и независимый аудит безопасности. Все SQLite, документы и файловые канарейки созданы заново в `.local/test-runs/`; пользовательские данные не открывались и не изменялись. Общие папки не входят в резервирование, автоматического перехода на восстановленную БД нет; ограничения описаны в [BACKUP.md](BACKUP.md). Существующие незакоммиченные исправления XAML и клиентского теста сохранены. `REPORT.md` не менялся; коммитов нет.
+
 ## Исправление дефектов audit-diff — 13.11.2026
 
 Release-сборка решения: **0 ошибок/предупреждений**. Только целевая выборка: **123 SQLite/файловых + 4 клиентских = 127 успешных**, без ошибок/пропусков. `has-pending-model-changes` — расхождений нет; схема/миграции не изменены. Результаты: `artifacts/test-results/audit-fixes-review/{build-final.log,data-final.trx,client-final.trx,model-final.log}`. Прежний результат `audit-fixes/` (129 успешных) **не доказывал безопасность**: отмена после захвата lock и подмена до первого захвата ID в нём не покрывались; небезопасная автоматизация отозвана.

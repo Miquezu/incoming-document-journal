@@ -20,6 +20,7 @@ public sealed class LocalJournal : IDisposable
     private bool opened;
     public AuditActor Actor { get; } = new(LocalActorId, "local-" + LocalActorId.ToString("N"), "Локальный пользователь");
     public string DatabasePath { get; }
+    public BackupResult? LastBackup { get; private set; }
 
     public static IConfiguration LoadConfiguration() => new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
         .AddJsonFile("client.json", optional: true, reloadOnChange: false)
@@ -98,6 +99,14 @@ public sealed class LocalJournal : IDisposable
     });
     public Task<string?> RetrySharedCopy(Guid id) => WithActor(_ => registeredMail.TryCopy(id, verifyCompleted: true));
     public Task<string?> MoveSharedFolder(Guid id, SharedFolderMove value) => WithActor(actor => registeredMail.Move(id, value, actor));
+    public Task<BackupResult> CreateBackup(string destination) => WithActor(_ =>
+    {
+        var result = new BackupStore(source, files, storageRoot).Create(destination, stopping.Token);
+        LastBackup = result; // Only a verified, flushed and published archive counts; not persisted as an availability claim.
+        return Task.FromResult(result);
+    });
+    public Task<BackupResult> RestoreBackup(string archive, string newDirectory) => Run(() =>
+        Task.FromResult(new BackupStore(source, files, storageRoot).Restore(archive, newDirectory, stopping.Token)));
 
     public Task<string?> Upload(Guid id, int version, string path) => WithActor(async actor =>
     {

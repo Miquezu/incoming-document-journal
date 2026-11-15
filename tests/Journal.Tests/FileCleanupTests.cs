@@ -1,9 +1,7 @@
-using System.Diagnostics;
 using System.Reflection;
 using Journal.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 
 namespace Journal.Tests;
@@ -12,7 +10,7 @@ namespace Journal.Tests;
 public sealed class FileCleanupTests(SqliteFixture f)
 {
     [Theory][InlineData(false)][InlineData(true)]
-    public async Task Busy_acknowledgement_or_requeue_during_cancellation_stops_cleanly_and_keeps_the_job(bool blockFile)
+    public async Task Busy_writer_during_cancellation_stops_cleanly_and_keeps_the_job_and_bytes(bool blockFile)
     {
         var root = Path.Combine(f.RunRoot, "cleanup_" + Guid.NewGuid().ToString("N"));
         var source = new Db("Data Source=journal.db", root);
@@ -29,12 +27,15 @@ public sealed class FileCleanupTests(SqliteFixture f)
         db.FileDeletions.Add(new FileDeletion { StorageKey = key }); await db.SaveChangesAsync();
         await using var writer = await db.Database.BeginTransactionAsync();
         using var stop = new CancellationTokenSource();
-        using var errors = new BusyObserver(source.DatabasePath, stop.Cancel);
+        var busy = await Assert.ThrowsAsync<SqliteException>(() => Task.Run(() => files.Purge(default)).WaitAsync(TimeSpan.FromSeconds(8)));
+        Assert.Contains(busy.SqliteErrorCode, new[] { 5, 6 });
+        if (!blockFile) Assert.Equal(new byte[] { 1 }, await File.ReadAllBytesAsync(path));
         var cleanup = Task.Run(() => new FileCleanup(files).Run(stop.Token));
         try
         {
+            await Task.Delay(100);
+            stop.Cancel(); // BEGIN is provider I/O without EF CommandError; cancellation must still bound shutdown.
             await cleanup.WaitAsync(TimeSpan.FromSeconds(8));
-            Assert.True(errors.Observed); // Cancel at the real SQLite error, before the worker's catch filter.
             Assert.True(await db.FileDeletions.AsNoTracking().AnyAsync(d => d.StorageKey == key));
         }
         finally
@@ -59,34 +60,5 @@ public sealed class FileCleanupTests(SqliteFixture f)
         typeof(LocalJournal).GetField("cleanup", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(journal, task);
         Assert.Null(Record.Exception(journal.Dispose));
         Assert.Null(Record.Exception(journal.Dispose));
-    }
-
-    private sealed class BusyObserver : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
-    {
-        private readonly string database;
-        private readonly Action cancel;
-        private readonly List<IDisposable> subscriptions = [];
-        public bool Observed { get; private set; }
-        public BusyObserver(string database, Action cancel)
-        {
-            this.database = database; this.cancel = cancel;
-            subscriptions.Add(DiagnosticListener.AllListeners.Subscribe(this));
-        }
-        public void OnNext(DiagnosticListener listener)
-        {
-            if (listener.Name == "Microsoft.EntityFrameworkCore")
-                subscriptions.Add(listener.Subscribe(this, name => name == RelationalEventId.CommandError.Name));
-        }
-        public void OnNext(KeyValuePair<string, object?> value)
-        {
-            if (value.Value is CommandErrorEventData { Exception: SqliteException { SqliteErrorCode: 5 or 6 } } data && data.Connection.DataSource == database)
-            {
-                Observed = true;
-                cancel();
-            }
-        }
-        public void OnCompleted() { }
-        public void OnError(Exception error) { }
-        public void Dispose() { foreach (var subscription in subscriptions) subscription.Dispose(); }
     }
 }

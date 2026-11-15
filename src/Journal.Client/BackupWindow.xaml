@@ -1,0 +1,22 @@
+<Window x:Class="Journal.Client.BackupWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Резервная копия" Style="{StaticResource AppWindow}"
+ Width="740" Height="560" MinWidth="400" MinHeight="320" WindowStartupLocation="CenterOwner" Closing="OnClosing">
+ <DockPanel Margin="16">
+  <Button x:Name="CloseAction" DockPanel.Dock="Bottom" Content="Закрыть" Tag="Close" IsCancel="True" HorizontalAlignment="Right" Margin="4,12"/>
+  <ProgressBar x:Name="Progress" DockPanel.Dock="Top" Height="3" IsIndeterminate="True" Visibility="Collapsed" Margin="4"/>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+   <StackPanel>
+    <TextBlock Text="SQLite и локальные вложения" Style="{StaticResource SectionTitle}"/>
+    <TextBlock Text="Копия включает все три журнала, историю, сотрудников и сохранённые локальные вложения. Общие папки, исходники, несохранённые изменения и настройки установки в архив не входят. Облако не используется." Style="{StaticResource HelpText}"/>
+    <Border Style="{StaticResource Warning}"><TextBlock Text="Во время создания копии запись и удаление файлов в других экземплярах временно блокируются; они могут получить сообщение о занятости. Закройте старые версии приложения и программы, меняющие файлы напрямую. Выберите обычный локальный диск вне облачной синхронизации." TextWrapping="Wrap"/></Border>
+    <WrapPanel x:Name="Actions" Margin="0,8">
+     <Button x:Name="CreateAction" Content="Создать копию…" Tag="ContentSaveOutline" Click="OnCreate" Style="{StaticResource PrimaryButton}"/>
+     <Button x:Name="RestoreAction" Content="Восстановить в новую папку…" Tag="FolderOpenOutline" Click="OnRestore"/>
+    </WrapPanel>
+    <TextBlock Text="Существующие архивы и папки не заменяются. Восстановление проверяет архив и SQLite в отдельной новой папке, не подключает её к приложению и не меняет рабочие данные. Переход на восстановленную базу — отдельное решение администратора." Style="{StaticResource HelpText}"/>
+    <TextBlock x:Name="LastBackup" TextWrapping="Wrap" Margin="4,12" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
+    <TextBlock x:Name="Status" Text="Готово. Архив не зашифрован — храните его с подходящими правами доступа." TextWrapping="Wrap" Margin="4" AutomationProperties.LiveSetting="Polite"/>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+</Window>

@@ -18,15 +18,17 @@ internal sealed class SaveDestination : IDisposable
     private readonly SafeFileHandle parent;
     private readonly bool allowNetwork;
     private readonly bool directoryTarget;
+    private readonly bool readOnly;
     public string Path { get; }
 
-    public SaveDestination(string destination, string database, string storageRoot, bool allowNetwork = false, bool canonical = false, bool directoryTarget = false)
+    public SaveDestination(string destination, string database, string storageRoot, bool allowNetwork = false, bool canonical = false, bool directoryTarget = false, bool readOnly = false)
     {
         this.allowNetwork = allowNetwork;
         this.directoryTarget = directoryTarget;
+        this.readOnly = readOnly;
         try
         {
-            destination = allowNetwork ? canonical ? destination : SharedPath(destination) : LocalFile(destination);
+            destination = canonical ? destination : allowNetwork ? SharedPath(destination) : LocalFile(destination);
             database = LocalFile(database);
             var db = System.IO.Path.Combine(PinDirectory(System.IO.Path.GetDirectoryName(database)!), System.IO.Path.GetFileName(database));
             databases = [db, ExistingFile(db, rejectHardLinks: false) ?? db];
@@ -163,17 +165,30 @@ internal sealed class SaveDestination : IDisposable
     {
         // Recheck the leaf before the handle-relative rename; replacement never follows the leaf's reparse target.
         var candidate = directoryTarget ? Path : ExistingFile(Path, rejectHardLinks: true) ?? Path;
+        if (readOnly) return;
         if (candidate.Equals(storage, StringComparison.OrdinalIgnoreCase) || candidate.StartsWith(storage + "\\", StringComparison.OrdinalIgnoreCase) ||
             databases.Any(db => candidate.Equals(db, StringComparison.OrdinalIgnoreCase) || candidate.StartsWith(db + "-", StringComparison.OrdinalIgnoreCase)) ||
             directoryTarget && (storage.StartsWith(candidate + "\\", StringComparison.OrdinalIgnoreCase) || databases.Any(db => db.StartsWith(candidate + "\\", StringComparison.OrdinalIgnoreCase))))
             throw UnsafeDestination();
     }
 
-    public FileStream CreateTemporary()
+    internal void CreateNewDirectory()
     {
+        if (!directoryTarget || readOnly) throw new InvalidOperationException("Not a writable directory destination.");
+        Validate();
+        if (!CreateDirectory(Path, IntPtr.Zero))
+            throw new IOException("Нужна новая, ещё не существующая папка. Существующие папки не используются и не изменяются.", new Win32Exception(Marshal.GetLastWin32Error()));
+        PinDirectory(Path);
+        if (Directory.EnumerateFileSystemEntries(Path).Any())
+            throw new IOException("Новая папка оказалась непустой. Её содержимое не изменялось.");
+    }
+
+    public FileStream CreateTemporary(bool readWrite = false)
+    {
+        if (readOnly) throw new InvalidOperationException("Read-only source.");
         var temporary = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!, Guid.NewGuid().ToString("N") + ".part");
         // DELETE access lets us rename/discard this exact open file without a close/reopen race.
-        var handle = CreateFile(temporary, GenericWrite | DeleteAccess, FileShare.None, IntPtr.Zero, CreateNew, OpenReparsePoint, IntPtr.Zero);
+        var handle = CreateFile(temporary, (readWrite ? GenericRead : 0) | GenericWrite | DeleteAccess, FileShare.None, IntPtr.Zero, CreateNew, OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastWin32Error(); handle.Dispose();
@@ -183,7 +198,7 @@ internal sealed class SaveDestination : IDisposable
         {
             if (!Canonical(handle, allowNetwork).Equals(temporary, StringComparison.OrdinalIgnoreCase)) throw UnsafeDestination();
             // A synchronous handle also makes the native rename complete before its information buffer is freed.
-            return new FileStream(handle, FileAccess.Write, 81920, isAsync: false);
+            return new FileStream(handle, readWrite ? FileAccess.ReadWrite : FileAccess.Write, 81920, isAsync: false);
         }
         catch
         {
@@ -195,6 +210,7 @@ internal sealed class SaveDestination : IDisposable
 
     public void Commit(SafeFileHandle file, bool replaceIfExists = true)
     {
+        if (readOnly) throw new InvalidOperationException("Read-only source.");
         if (directoryTarget)
         {
             RequireMoveFileSystem(file);
@@ -301,6 +317,9 @@ internal sealed class SaveDestination : IDisposable
 
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string name, uint access, FileShare share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectory(string path, IntPtr security);
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);

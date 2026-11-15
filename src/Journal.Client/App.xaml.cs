@@ -51,8 +51,11 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Не удалось открыть локальный журнал. Данные не сбрасывались.\n" + ex.Message,
-                "Ошибка запуска", MessageBoxButton.OK, MessageBoxImage.Error);
+            var message = "Не удалось открыть локальный журнал. Данные не сбрасывались.\n" + ex.Message;
+            if (journal is not null && MessageBox.Show(message + "\n\nОткрыть восстановление резервной копии в НОВУЮ папку, без замены рабочей БД?",
+                "Ошибка запуска", MessageBoxButton.YesNo, MessageBoxImage.Error, MessageBoxResult.No) == MessageBoxResult.Yes)
+                await Ui.Run(() => { new BackupWindow(journal, restoreOnly: true).ShowDialog(); return Task.CompletedTask; });
+            else if (journal is null) MessageBox.Show(message, "Ошибка запуска", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }
