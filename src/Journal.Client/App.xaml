@@ -14,6 +14,9 @@
     <SolidColorBrush x:Key="LineBrush" Color="#DCE3ED"/>
     <SolidColorBrush x:Key="MutedBrush" Color="#526176"/>
      <SolidColorBrush x:Key="DangerBrush" Color="#B42318"/>
+     <SolidColorBrush x:Key="MaterialDesign.Brush.DataGrid.RowHoverBackground" Color="#E5EDF9"/>
+     <SolidColorBrush x:Key="MaterialDesign.Brush.DataGrid.Selected" Color="#C8DAF5"/>
+     <SolidColorBrush x:Key="TableFocusBrush" Color="#243E87"/>
      <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
     <Style x:Key="AppWindow" TargetType="Window">
      <Setter Property="FontFamily" Value="Segoe UI"/>
@@ -121,6 +124,13 @@
      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
     </Style>
+    <Style TargetType="DataGridRow" BasedOn="{StaticResource MaterialDesignDataGridRow}">
+     <Setter Property="BorderThickness" Value="3,0,0,0"/><Setter Property="BorderBrush" Value="Transparent"/>
+     <Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="BorderBrush" Value="{StaticResource TableFocusBrush}"/></Trigger></Style.Triggers>
+    </Style>
+    <Style TargetType="DataGridCell" BasedOn="{StaticResource MaterialDesignDataGridCell}">
+     <Setter Property="BorderThickness" Value="2"/>
+    </Style>
     <Style TargetType="DataGrid" BasedOn="{StaticResource MaterialDesignDataGrid}">
      <Setter Property="AutoGenerateColumns" Value="False"/><Setter Property="IsReadOnly" Value="True"/>
      <Setter Property="CanUserAddRows" Value="False"/><Setter Property="SelectionMode" Value="Single"/>
@@ -132,6 +142,7 @@
      <Setter Property="BorderThickness" Value="1"/><Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/>
      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+     <Setter Property="materialDesign:DataGridAssist.SelectedCellBorderBrush" Value="{StaticResource TableFocusBrush}"/>
     </Style>
   </ResourceDictionary>
  </Application.Resources>

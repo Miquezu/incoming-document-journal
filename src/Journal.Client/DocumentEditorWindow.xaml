@@ -5,7 +5,7 @@
  <DockPanel Margin="12">
   <StackPanel DockPanel.Dock="Top" Margin="4,0,4,0">
    <DockPanel><md:PackIcon Kind="FileDocumentEditOutline" Width="28" Height="28" Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Margin="0,0,12,0"/><TextBlock Text="{Binding RegistrationIdentity}" Style="{StaticResource SectionTitle}"/></DockPanel>
-   <TextBlock Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/><ProgressBar Height="3" IsIndeterminate="{Binding IsBusy}" Margin="0,8"/>
+    <TextBlock x:Name="LocalSaveStatus" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/><ProgressBar Height="3" IsIndeterminate="{Binding IsBusy}" Margin="0,8"/>
   </StackPanel>
   <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,4,0,0" Margin="0,8,0,0">
     <WrapPanel HorizontalAlignment="Right">
@@ -28,10 +28,10 @@
       </StackPanel>
       <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" VerticalAlignment="Bottom"/>
      </WrapPanel>
-      <TextBlock Text="{Binding RegistrationHelp}" Style="{StaticResource HelpText}"/>
-      <Expander Header="Когда можно исправить регистрацию" Margin="4,0,4,8">
-       <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера (или кода исходящего) останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
-     </Expander>
+       <Expander x:Name="RegistrationDetails" Header="О регистрации и исправлении" Margin="4,0,4,8"><StackPanel>
+        <TextBlock Text="{Binding RegistrationHelp}" Style="{StaticResource HelpText}"/>
+        <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера (или кода исходящего) останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
+      </StackPanel></Expander>
        <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
        <StackPanel x:Name="MemoFields" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
         <ComboBox x:Name="MemoTypePicker" ItemsSource="{Binding MemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Тип записки *"/>
@@ -57,8 +57,7 @@
        <TextBox x:Name="IncomingNumberBox" Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" MaxLength="100" Margin="0" AutomationProperties.Name="№ входящего отправителя"/>
       </StackPanel>
      </WrapPanel>
-      <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
-      <TextBlock Text="Первая страница, локально. Проверка и выбор значений — перед применением." Style="{StaticResource HelpText}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
+       <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}" ToolTip="Первая страница, локально. Проверка и выбор значений — перед применением." AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
       <TextBlock Text="Содержание" Style="{StaticResource GroupTitle}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
       <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Содержание (необязательно)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="100000" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
     </StackPanel></ScrollViewer>
@@ -95,8 +94,10 @@
       </WrapPanel>
       <ScrollViewer x:Name="FileDetailsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="4,0,4,8">
        <TextBlock Text="{Binding AttachmentHelp}" Style="{StaticResource HelpText}"/>
-       <Expander x:Name="SharedCopyDetails" Header="{Binding CopyStatus}" IsExpanded="{Binding CopyNeedsAttention, Mode=OneWay}">
-        <Expander.HeaderTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" FontWeight="SemiBold"/></DataTemplate></Expander.HeaderTemplate>
+        <Expander x:Name="SharedCopyDetails" Header="{Binding CopyStatus}" IsExpanded="{Binding CopyNeedsAttention, Mode=OneWay}" AutomationProperties.Name="{Binding CopyStatus}" AutomationProperties.LiveSetting="Polite">
+         <Expander.HeaderTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" FontWeight="SemiBold">
+          <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding DataContext.CopyNeedsAttention, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True"><Setter Property="Foreground" Value="{StaticResource DangerBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+         </TextBlock></DataTemplate></Expander.HeaderTemplate>
         <StackPanel>
          <TextBlock x:Name="SharedCopyStatus" Text="{Binding CopySummary}" TextWrapping="Wrap" Margin="4,8"/>
          <WrapPanel>

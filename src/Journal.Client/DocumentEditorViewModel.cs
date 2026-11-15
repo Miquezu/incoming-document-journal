@@ -36,7 +36,8 @@ public partial class DocumentEditorViewModel : ObservableObject
     public IReadOnlyList<string> NomenclatureCodes => Registration.Codes;
     public string RegistrationIdentity => Current is null ? IsOutgoing ? $"Исходящий · {NomenclatureCode}/номер при сохранении" : "Номер будет присвоен при сохранении"
         : $"№ {Current.DisplayNumber} · {Current.Year} · версия {Current.Version}";
-    public string State => IsBusy ? "Выполняется операция — редактирование заблокировано" : Current?.IsArchived == true ? "Архив — доступно только чтение" : CanEdit ? "Редактирование" : "Только чтение";
+    public string State => IsBusy ? "Выполняется операция — редактирование заблокировано" : Current?.IsArchived == true ? "Архив — только чтение"
+        : Current is null ? "Карточка не сохранена" : IsDirty ? "Есть несохранённые изменения" : "Сохранено локально";
     public bool CanEdit => !IsBusy && Current?.IsArchived != true;
     public bool CanEditRegistrationDate => CanEdit && Current is null;
     public bool CanCorrectRegistration => CanEdit && !IsDirty && Current is not null && Current.SharedCopy?.MovePending != true && Rules.CanCorrectRegistration(Current.CreatedAt, DateTimeOffset.UtcNow);
@@ -49,10 +50,10 @@ public partial class DocumentEditorViewModel : ObservableObject
     public string MoveAction => Current?.SharedCopy?.MovePending == true ? "Повторить перенос папки…" : "Перенести папку…";
     public string CopyAction => Current?.SharedCopy is null ? "Подтвердить регистрацию и копировать…" : "Повторить копирование";
     public bool CopyNeedsAttention => Current?.SharedCopy is { } copy && (copy.NeedsRetry || copy.RegistrationMismatch || copy.MovePending);
-    public string CopyStatus => Current?.SharedCopy is not { } copy ? "Общая папка · только локально"
+    public string CopyStatus => Current?.SharedCopy is not { } copy ? "Общая папка · не подтверждена"
         : copy.MovePending ? "Общая папка · перенос требует повтора, копирование остановлено"
-        : copy.RegistrationMismatch ? "Общая папка · номер исправлен, копирование остановлено"
-        : $"Общая папка · {(copy.NeedsRetry ? "требует внимания" : "копирование завершено")} · {copy.Copied}/{copy.Total}";
+        : copy.RegistrationMismatch ? "Общая папка · регистрация исправлена, копирование остановлено"
+        : $"Общая папка · {(copy.NeedsRetry ? "копия не завершена" : "копирование завершено")} · {copy.Copied}/{copy.Total}";
     public string AttachmentHelp => Current is null
         ? "Файлы сохранятся вместе с карточкой. До сохранения не перемещайте и не удаляйте исходники."
         : IsDirty ? "Сначала сохраните изменения карточки, затем добавляйте или удаляйте файлы."
@@ -63,15 +64,16 @@ public partial class DocumentEditorViewModel : ObservableObject
         ? $"Общая папка (привязка): {copy.Folder}\n" + (copy.MovePending
             ? $"Перенос не подтверждён: проверьте/повторите отдельным действием. Папка может уже быть по новому пути: {copy.MoveTargetFolder}. Копирование остановлено. Последняя попытка переноса: {copy.MoveAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.MoveError}\n"
             : copy.RegistrationMismatch ? $"ВНИМАНИЕ: регистрация исправлена, папка осталась прежней. Дальнейшее копирование остановлено. Доступен отдельный подтверждаемый перенос в: {copy.MoveTargetFolder}. Локальные файлы доступны.\n" : "") +
-            $"{(copy.NeedsRetry ? "Общая копия требует внимания" : "Копирование завершено")}: {copy.Copied} из {copy.Total}. Последняя попытка: {copy.LastAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.LastError}"
-        : "Только локально. Сохраните карточку и подтвердите регистрацию/копирование. Корневая папка задаётся в настройках журнала.";
+            $"{(copy.NeedsRetry ? "Общая копия не завершена" : "Копирование завершено")}: {copy.Copied} из {copy.Total}. Последняя попытка: {copy.LastAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.LastError}"
+        : (Current is null ? "Сначала сохраните карточку." : "Карточка сохранена локально.") +
+            " Копирование в общую папку не подтверждено. Корневая папка задаётся в настройках журнала.";
     public ObservableCollection<AssignmentChoice> Employees { get; } = [];
     public ObservableCollection<EmployeeInfo> AuthorOptions { get; } = [];
     public ObservableCollection<EmployeeInfo> TransferOptions { get; } = [];
     public ObservableCollection<AttachmentInfo> Attachments { get; } = [];
     private readonly Dictionary<Guid, string> pendingFiles = [];
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanEdit)), NotifyPropertyChangedFor(nameof(CanEditRegistrationDate)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyPropertyChangedFor(nameof(IsReadOnly)), NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isBusy;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(AttachmentHelp)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isDirty;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(AttachmentHelp)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isDirty;
     [ObservableProperty] private DateTime? registrationDate = DateTime.Today;
     [ObservableProperty] private DateTime? incomingDate;
     [ObservableProperty] private string incomingNumber = "";

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -15,6 +16,7 @@ using Journal.Data;
 using Microsoft.EntityFrameworkCore;
 using MaterialDesignThemes.Wpf;
 using Xunit.Abstractions;
+using DataGridTextColumn = System.Windows.Controls.DataGridTextColumn;
 
 namespace Journal.Client.Tests;
 
@@ -60,7 +62,7 @@ public class ClientTests(ITestOutputHelper output)
                 foreach (var name in new[] { "LoginWindow", "PasswordWindow", "UserWindow", "UserChoice" })
                     Assert.Null(typeof(App).Assembly.GetType("Journal.Client." + name));
                 Assert.Equal("", ((TextBox)windows[2].FindName("Root")).Text);
-                Assert.Contains("Только локально", editor.CopySummary);
+                Assert.Contains("Сначала сохраните карточку", editor.CopySummary);
                 Assert.False(editor.CanCopy);
                 Assert.False(editor.CanCorrectRegistration); Assert.True(editor.CanEditRegistrationDate);
                 Assert.Equal(savedDocument.Number.ToString(), ((TextBox)windows[3].FindName("Number")).Text);
@@ -117,6 +119,7 @@ public class ClientTests(ITestOutputHelper output)
                 mainTabs.SelectedIndex = 0;
                 WaitUntilIdle(mainVm);
                 main.Dispatcher.Invoke(() => VerifyJournalWorkspace(main));
+                VerifyTableStates(main);
                 VerifyCompactDialogs(windows[1..4]);
                 Assert.Equal(DateTime.Today, Assert.Single(editor.Employees).TransferDate);
                 Assert.Equal(DateTime.Today, editor.RegistrationDate);
@@ -131,6 +134,14 @@ public class ClientTests(ITestOutputHelper output)
                 var assignments = (ItemsControl)windows[5].FindName("Assignments");
                 Assert.Equal(new[] { "Реквизиты", "Передача", "Файлы" }, tabs.Items.OfType<TabItem>().Select(t => t.Header));
                 Assert.Same(ApplicationCommands.Save, ((Button)windows[5].FindName("SaveDocumentAction")).Command);
+                Assert.Equal("Карточка не сохранена", ((TextBlock)windows[5].FindName("LocalSaveStatus")).Text);
+                var registrationDetails = (Expander)windows[5].FindName("RegistrationDetails");
+                Assert.False(registrationDetails.IsExpanded);
+                ChangeExpansionAndWait(registrationDetails, expanded: true);
+                Assert.True(((StackPanel)registrationDetails.Content).Children.OfType<TextBlock>().All(t => t.IsVisible));
+                ChangeExpansionAndWait(registrationDetails, expanded: false);
+                var pdfAction = (Button)windows[5].FindName("PdfSuggestionsAction");
+                Assert.Equal(pdfAction.ToolTip, new ButtonAutomationPeer(pdfAction).GetHelpText());
                 Assert.DoesNotContain(tabs.Items.OfType<TabItem>(), t => Equals(t.Header, "Видимость"));
                 windows[5].Width = windows[5].MinWidth; windows[5].Height = windows[5].MinHeight;
                 windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -232,6 +243,7 @@ public class ClientTests(ITestOutputHelper output)
                 var readOnly = new DocumentEditorViewModel(other, new DocumentDetail
                 { Id = Guid.NewGuid(), Year = 2026, Number = 1, RegistrationDate = new DateOnly(2026, 1, 1), IsArchived = true, Employees = [new Assignment(employee.Id, null)] }, [employee]);
                 Assert.True(readOnly.IsReadOnly); Assert.False(readOnly.CanSave); Assert.False(readOnly.CanManageFiles);
+                Assert.Equal("Архив — только чтение", readOnly.State);
                 Assert.Null(Assert.Single(readOnly.Employees).TransferDate);
                 main.Dispatcher.Invoke(() => VerifyOutgoingWindows(api, main));
                 main.Dispatcher.Invoke(() => VerifyMemoWindows(api, main));
@@ -546,6 +558,73 @@ public class ClientTests(ITestOutputHelper output)
         }
     }
 
+    private static void VerifyTableStates(Window owner)
+    {
+        var grid = new DataGrid { ItemsSource = new[] { "Наведённая строка", "Выбранная строка" } };
+        grid.Columns.Add(new DataGridTextColumn { Header = "Синтетические строки", Binding = new Binding("."), Width = new(1, DataGridLengthUnitType.Star) });
+        var outside = new Button { Content = "Вне таблицы" };
+        var panel = new DockPanel(); DockPanel.SetDock(outside, Dock.Bottom); panel.Children.Add(outside); panel.Children.Add(grid);
+        var window = new Window { Owner = owner, Content = panel, Width = 600, Height = 280, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        Assert.True(GetCursorPos(out var cursor));
+        try
+        {
+            window.Show(); window.Activate();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var hover = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(0);
+            var selected = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(1);
+            grid.SelectedItem = grid.Items[1];
+            grid.CurrentCell = new DataGridCellInfo(grid.Items[1], grid.Columns[0]);
+            var cell = Descendants<DataGridCell>(selected).Single();
+            Assert.True(cell.Focus());
+            MovePointer(hover);
+            Assert.True(hover.IsMouseOver); Assert.False(hover.IsSelected);
+            Assert.True(cell.IsKeyboardFocusWithin);
+            Assert.Equal(new Thickness(2), cell.BorderThickness);
+            Assert.Equal(window.FindResource("TableFocusBrush"), cell.BorderBrush);
+            Assert.Equal(new Thickness(3, 0, 0, 0), selected.BorderThickness);
+            Assert.Equal(cell.BorderBrush, selected.BorderBrush);
+            var hoverBorder = (Border)hover.Template.FindName("DGR_Border", hover);
+            var selectedBorder = (Border)selected.Template.FindName("DGR_Border", selected);
+            Assert.Equal(window.FindResource("MaterialDesign.Brush.DataGrid.RowHoverBackground"), hoverBorder.Background);
+            Assert.Equal(window.FindResource("MaterialDesign.Brush.DataGrid.Selected"), selectedBorder.Background);
+            Assert.NotEqual(((SolidColorBrush)hoverBorder.Background).Color, ((SolidColorBrush)selectedBorder.Background).Color);
+            Capture(window, "Table-hover-selected-focus");
+            Assert.True(outside.Focus());
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(cell.IsKeyboardFocusWithin);
+            Assert.Equal(Colors.Transparent, ((SolidColorBrush)cell.BorderBrush).Color);
+            Assert.True(selected.IsSelected);
+            Assert.Equal(window.FindResource("MaterialDesign.Brush.DataGrid.Selected"), selectedBorder.Background);
+            MovePointer(selected);
+            Assert.True(selected.IsMouseOver);
+            Assert.Equal(window.FindResource("MaterialDesign.Brush.DataGrid.Selected"), selectedBorder.Background);
+            Capture(window, "Table-inactive-selection");
+        }
+        finally { SetCursorPos(cursor.X, cursor.Y); window.Close(); }
+
+        void MovePointer(FrameworkElement row)
+        {
+            var point = row.PointToScreen(new Point(row.ActualWidth / 2, row.ActualHeight / 2));
+            Assert.True(SetCursorPos((int)point.X, (int)point.Y));
+            var frame = new DispatcherFrame();
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+            timer.Tick += (_, _) =>
+            {
+                Mouse.Synchronize();
+                if (row.IsMouseOver || DateTime.UtcNow >= deadline) frame.Continue = false;
+            };
+            timer.Start();
+            try { Dispatcher.PushFrame(frame); }
+            finally { timer.Stop(); }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorPoint { public int X, Y; }
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out CursorPoint point);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetCursorPos(int x, int y);
+
     private void VerifySectionNavigation(MainWindow main)
     {
         var vm = (MainViewModel)main.DataContext;
@@ -572,6 +651,14 @@ public class ClientTests(ITestOutputHelper output)
             Assert.False(vm.HasPendingFilters); Assert.Null(vm.SelectedDocument); Assert.Single(vm.Documents);
             Assert.Equal(vm.WindowTitle, main.Title);
             AssertSectionHeaders(main);
+            var grid = (DataGrid)main.FindName("DocumentsGrid");
+            var visibleColumns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
+            Assert.Equal(vm.IsMemo ? 10 : vm.IsOutgoing ? 8 : 9, visibleColumns.Length);
+            Assert.All(visibleColumns, column => Assert.True(column.ActualWidth >= column.MinWidth));
+            Assert.All(visibleColumns.OfType<DataGridTextColumn>().Where(c => c.Binding is Binding { Path.Path: "Title" or "Sender" or "Recipient" or "Executor" or "EmployeeNames" or "Author" or "TransferredTo" or "PaymentRecipient" }),
+                column => Assert.True(column.Width.IsStar));
+            Assert.True(visibleColumns.Sum(c => c.ActualWidth) <= (vm.IsMemo ? 1340 : grid.ActualWidth));
+            Capture(main, $"Main-readable-{name}");
 
             vm.Text = "Сохранить черновик";
             var applied = vm.AppliedFilter;
@@ -793,14 +880,44 @@ public class ClientTests(ITestOutputHelper output)
         window.Show();
         try
         {
+            var local = (TextBlock)window.FindName("LocalSaveStatus");
+            AssertLocalStatus("Сохранено локально");
+            editor.Title += " — правка UI";
+            AssertLocalStatus("Есть несохранённые изменения");
+            editor.IsBusy = true;
+            AssertLocalStatus("Выполняется операция — редактирование заблокировано");
+            editor.IsBusy = false;
+            AssertLocalStatus("Есть несохранённые изменения");
+            editor.IsDirty = false;
+            AssertLocalStatus("Сохранено локально");
             ((TabControl)window.FindName("DocumentTabs")).SelectedItem = window.FindName("FilesTab");
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             var details = (Expander)window.FindName("SharedCopyDetails");
+            var status = (TextBlock)window.FindName("SharedCopyStatus");
+            var copyAction = (Button)window.FindName("SharedCopyAction");
+            Assert.False(details.IsExpanded);
+            Assert.Contains("не подтверждена", details.Header.ToString());
+            Assert.Contains("сохранена локально", status.Text);
+            Assert.Equal(details.Header, new ExpanderAutomationPeer(details).GetName());
+            var copied = new SharedCopyInfo(@"D:\Synthetic\2025\1", true, 1, 1, null, DateTimeOffset.UtcNow);
+            editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied });
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Contains("копирование завершено", details.Header.ToString());
+            Assert.False(details.IsExpanded);
+            ChangeExpansionAndWait(details, expanded: true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
+                SharedCopy = copied with { FolderReady = false, LastError = "Синтетическая ошибка доступа" } }));
+            Assert.Contains("копия не завершена", details.Header.ToString());
+            Assert.Contains("Синтетическая ошибка доступа", status.Text);
+            Assert.True(copyAction.IsEnabled);
+            var header = Descendants<TextBlock>(details).Single(t => t.Text == details.Header.ToString());
+            Assert.Equal(window.FindResource("DangerBrush"), header.Foreground);
+            AssertLocalStatus("Сохранено локально");
+            ChangeExpansionAndWait(details, expanded: false, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied }));
+            Assert.Contains("копирование завершено", details.Header.ToString());
             ChangeExpansionAndWait(details, expanded: true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
                 SharedCopy = new SharedCopyInfo(@"D:\Synthetic\2025\1", true, 0, 1, "Синтетическая ошибка", DateTimeOffset.UtcNow)
                 { RegistrationMismatch = true, MoveTargetFolder = @"D:\Synthetic\2026\2" } }));
             Assert.True(details.IsExpanded); Assert.Contains("остановлено", details.Header.ToString());
-            var status = (TextBlock)window.FindName("SharedCopyStatus");
             Assert.Contains(@"D:\Synthetic\2025\1", status.Text); Assert.Contains(@"D:\Synthetic\2026\2", status.Text);
             var move = (Button)window.FindName("MoveFolderAction");
             Assert.True(move.IsEnabled); Assert.False(((Button)window.FindName("SharedCopyAction")).IsEnabled);
@@ -810,6 +927,22 @@ public class ClientTests(ITestOutputHelper output)
             ChangeExpansionAndWait(details, expanded: false);
             Assert.Contains("остановлено", details.Header.ToString());
             Capture(window, "Editor-copy-attention");
+            editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
+                SharedCopy = copied with { MovePending = true, MoveTargetFolder = @"D:\Synthetic\2026\2", MoveError = "Синтетическая ошибка переноса" } });
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Contains("перенос требует повтора", details.Header.ToString());
+            Assert.Contains("остановлено", details.Header.ToString());
+            Assert.Contains("Синтетическая ошибка переноса", status.Text);
+            Assert.False(copyAction.IsEnabled); Assert.True(move.IsEnabled);
+            Assert.Equal(details.Header, new ExpanderAutomationPeer(details).GetName());
+
+            void AssertLocalStatus(string expected)
+            {
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(expected, local.Text);
+                Assert.Equal(expected, UIElementAutomationPeer.CreatePeerForElement(local)!.GetName());
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(local));
+            }
         }
         finally { window.Close(); }
     }
@@ -989,14 +1122,17 @@ public class ClientTests(ITestOutputHelper output)
     {
         using var data = new ClientDatabase();
         var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        Assert.Equal("Карточка не сохранена", editor.State);
         var path = Path.Combine(Path.GetDirectoryName(data.Configuration["Storage:Root"])!, "synthetic-attachment.txt");
         File.WriteAllText(path, "Синтетическое вложение");
         editor.StageFile(path); editor.SelectedAttachment = Assert.Single(editor.Attachments);
         Assert.True(editor.CanDeleteAttachment); Assert.False(editor.CanReadAttachment);
         await editor.SaveCommand.ExecuteAsync(null);
+        Assert.Equal("Сохранено локально", editor.State);
         editor.SelectedAttachment = Assert.Single(editor.Attachments);
         Assert.True(editor.CanReadAttachment); Assert.True(editor.CanDeleteAttachment);
         editor.IsDirty = true;
+        Assert.Equal("Есть несохранённые изменения", editor.State);
         Assert.True(editor.CanReadAttachment); Assert.False(editor.CanDeleteAttachment); Assert.False(editor.CanAddFiles);
         editor.IsBusy = true;
         Assert.False(editor.CanReadAttachment); Assert.False(editor.CanDeleteAttachment);

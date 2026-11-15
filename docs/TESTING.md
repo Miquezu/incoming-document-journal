@@ -1,5 +1,31 @@
 # Проверки
 
+## Читаемость таблицы и карточки — 15.11.2026
+
+Release-сборка решения — **0 ошибок/предупреждений**. Выбраны **18 клиентских + 5 SQLite/файловых = 23 успешных**, без ошибок/пропусков; полный набор не запускался. Результаты: `artifacts/test-results/readability-20261115/{build-final.log,client-final.trx,data-final.trx}`.
+
+- Прежние MaterialDesign-шаблоны сохранены: усилены фон наведения/выбора, тёмная полоса выбранной строки и рамка фокусной ячейки. В STA-тесте проверены реальные `IsMouseOver` после движения указателя, выбранная строка с фокусом ячейки и после перехода на кнопку, приоритет выбора над наведением и фактические кисти шаблона. Положение указателя восстанавливается. Просмотрены `screenshots/Table-{hover-selected-focus,inactive-selection}.png`.
+- Текстовые столбцы существующих разделов делят доступную ширину; даты/номер/год остаются фиксированными, тип записки и сумма компактнее. Проверены видимость/число прежних столбцов, минимумы и гибкие размеры всех трёх журналов; просмотрены `Main-readable-{JournalTab,OutgoingTab,MemoTab}.png`. Прежние проверки узкого окна, увеличенного шрифта и горизонтальной прокрутки сохранены. Площадь таблицы прежняя: **484/654 DIP (74%)** на 1360×780 и **224/394 DIP (57%)** на 760×520.
+- Проверены подпись локального сохранения, её обновление при dirty/busy и доступное имя через UI Automation; фактическое сохранение новой карточки с вложением, архивное чтение. Проверены отдельные подписи общей копии: без подтверждения, успех, ошибка доступа, исправленная регистрация и незавершённый перенос; полные ошибки/пути, доступность прежних действий, автоматическое раскрытие при проблеме и предупреждение после ручного сворачивания. Проверены доступное имя общей копии, `LiveSetting` локального статуса, раскрытие регистрационных пояснений и доступный HelpText PDF-кнопки. Предупреждения об исходниках и очистке полей записки остались видимыми.
+- Выборочные данные: подтверждение копирования/коллизии имён, недоступный корень с сохранением локальных вложений и повтором после перезапуска, исправление регистрации с прежней папкой, поиск/архив/история/Excel исходящих и записок. Только новые синтетические SQLite/файлы `.local/test-runs/`; рабочие настройки и данные не открывались.
+
+Промежуточные логи сохранены: первая сборка обнаружила неоднозначный тип `DataGridTextColumn` в тесте; он уточнён. Первый UI-прогон потребовал ожидать обработку нативного движения мыши, следующий выявил неверное ожидание повторного автоматического раскрытия после ручного UI Automation collapse. Сценарии автоматического раскрытия теперь проверяются до ручного сворачивания, как отдельные состояния; проверки предупреждения после него сохранены. Итоговый `client-final.trx` — **18/18**.
+
+Воспроизведение только выбранной выборки:
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+$client = 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Attachment_actions_distinguish|FullyQualifiedName~ClientTests.Editor_blocks_editing|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Main_filter_badges|FullyQualifiedName~OutgoingClientTests.Section_switch|FullyQualifiedName~MemoClientTests.Memo_search_switches|FullyQualifiedName~WindowLayoutTests'
+$data = 'FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~RegisteredMailTests.Offline_root_preserves|FullyQualifiedName~RegisteredMailTests.Registration_correction_requires|FullyQualifiedName~OutgoingDocumentTests.Search_archive_restore_export_and_history|FullyQualifiedName~MemoDocumentTests.Validation_isolation_filters_archive_history'
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter $client
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $data
+git diff --check
+```
+
+Изменены только четыре клиентских файла (`App.xaml`, `MainWindow.xaml`, `DocumentEditorWindow.xaml`, `DocumentEditorViewModel.cs`), `ClientTests.cs` и две страницы документации. Изменения подписей — только представление, не хранимые статусы. Схема, контракты, зависимости, код операций копирования/переноса и все подтверждения не менялись; коммитов нет.
+
+**Ограничения:** не проверялись полный набор, настоящий экранный диктор/режим высокой контрастности/смена DPI, физическая клавиатура, ручные системные диалоги и реальная SMB-сеть. UI Automation и WPF-фокус проверены программно; отдельный тест наведения требует интерактивного Windows desktop. Существующие ограничения копирования/переноса сохранены, а не перепроверены целиком.
+
 ## Единый ряд разделов — 15.11.2026
 
 Release-сборка решения — **0 ошибок/предупреждений**. Выбраны **13 клиентских + 4 SQLite/файловых = 17 успешных**, без ошибок/пропусков; полный набор не запускался. Свежие результаты: `artifacts/test-results/section-navigation-20261115/{build-verified.log,client-verified.trx,data.trx}`.
