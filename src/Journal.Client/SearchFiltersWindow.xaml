@@ -20,6 +20,7 @@
    <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}"/>
    <WrapPanel>
     <ComboBox ItemsSource="{Binding Archives}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding Archive}" md:HintAssist.Hint="Состояние" Width="200"/>
+     <ComboBox x:Name="SharedCopyFilter" ItemsSource="{Binding SharedCopyStates}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding SharedCopy}" md:HintAssist.Hint="Общая копия" Width="240" ToolTip="Сохранённое состояние, без проверки диска. Готовая папка без вложений — завершённая копия."/>
     <TextBox Text="{Binding Year, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Год" Width="120"/>
      <TextBox Text="{Binding Number, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="№ регистрации" Width="180"/>
       <ComboBox ItemsSource="{Binding FilterCodes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding NomenclatureCode}" md:HintAssist.Hint="Код номенклатуры" Width="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>

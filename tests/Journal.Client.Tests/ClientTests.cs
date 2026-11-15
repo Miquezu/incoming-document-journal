@@ -465,9 +465,14 @@ public class ClientTests(ITestOutputHelper output)
                 sender.Text = "Администрация";
                 var state = Descendants<ComboBox>(dialog).Single(c => Equals(HintAssist.GetHint(c), "Состояние"));
                 state.SelectedValue = "all";
+                var copy = (ComboBox)dialog.FindName("SharedCopyFilter");
+                Assert.Equal(new[] { "Все", "Не подтверждена", "Требует внимания", "Завершена" }, vm.SharedCopyStates.Values);
+                Assert.Equal("Общая копия", AutomationProperties.GetName(copy));
+                Assert.Null(main.FindName("SharedCopyFilter")); Assert.True(copy.IsVisible);
+                copy.SelectedValue = "unconfirmed"; Assert.Equal("unconfirmed", vm.SharedCopy);
                 var date = Descendants<DatePicker>(dialog).Single(d => Equals(HintAssist.GetHint(d), "Регистрация с"));
                 Assert.Equal(search.ActualHeight, date.ActualHeight, 1); Assert.Equal(search.ActualHeight, state.ActualHeight, 1);
-                foreach (var field in new FrameworkElement[] { sender, (ComboBox)dialog.FindName("PageSizeChoice") })
+                foreach (var field in new FrameworkElement[] { copy, sender, (ComboBox)dialog.FindName("PageSizeChoice") })
                 {
                     field.BringIntoView(); field.Focus();
                     main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -489,10 +494,12 @@ public class ClientTests(ITestOutputHelper output)
         WaitUntilIdle(vm); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.False(apply.IsVisible); Assert.False(vm.HasPendingFilters);
         Assert.Equal("Администрация", vm.AppliedFilter!.Sender); Assert.Equal("all", vm.AppliedFilter.Archive);
+        Assert.Equal("unconfirmed", vm.AppliedFilter.SharedCopy);
         Assert.Single(vm.Documents);
-        Assert.Contains("2", filtersButton.Content.ToString());
+        Assert.Contains("3", filtersButton.Content.ToString());
         Assert.Contains("Все", ((TextBlock)main.FindName("AppliedFiltersStatus")).Text);
         Assert.Contains("Отправитель: Администрация", vm.AppliedFilterSummary);
+        Assert.Contains("Общая копия: Не подтверждена", vm.AppliedFilterSummary);
         vm.Sender = "Не применять";
         var refresh = vm.RefreshCommand.ExecuteAsync(null); WaitUntilIdle(vm); refresh.GetAwaiter().GetResult();
         Assert.Equal("Администрация", vm.AppliedFilter.Sender); Assert.True(vm.HasPendingFilters); Assert.Single(vm.Documents);
@@ -502,6 +509,7 @@ public class ClientTests(ITestOutputHelper output)
         WaitUntilIdle(vm); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.False(reset.IsVisible); Assert.False(vm.HasPendingFilters);
         Assert.Equal("active", vm.AppliedFilter.Archive); Assert.Equal("", vm.Sender);
+        Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
         Assert.Contains("0", filtersButton.Content.ToString());
         Assert.Equal(Visibility.Collapsed, ((TextBlock)main.FindName("PendingFiltersStatus")).Visibility);
 
@@ -636,7 +644,7 @@ public class ClientTests(ITestOutputHelper output)
         Assert.Contains(ApplicationCommands.Find.InputGestures.OfType<KeyGesture>(), g => g.Key == Key.F && g.Modifiers == ModifierKeys.Control);
         foreach (var name in new[] { "OutgoingTab", "MemoTab", "OutgoingTab", "JournalTab", "MemoTab", "JournalTab" })
         {
-            vm.Text = "Неприменённый поиск"; vm.Sender = "Не переносить"; vm.Archive = "all"; vm.PageSize = 25;
+            vm.Text = "Неприменённый поиск"; vm.Sender = "Не переносить"; vm.Archive = "all"; vm.PageSize = 25; vm.SharedCopy = "attention";
             vm.SelectedDocument = vm.Documents.FirstOrDefault();
             var tab = (TabItem)main.FindName(name);
             var peer = UIElementAutomationPeer.CreatePeerForElement(tabs)!.GetChildren().OfType<TabItemAutomationPeer>().Single(p => p.GetName() == (string)tab.Header);
@@ -648,6 +656,7 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Equal(name == "MemoTab", vm.IsMemo); Assert.Equal(name == "OutgoingTab", vm.IsOutgoing);
             Assert.Equal(vm.IsMemo, vm.AppliedFilter!.IsMemo); Assert.Equal(vm.IsOutgoing, vm.AppliedFilter.IsOutgoing);
             Assert.Empty(vm.Text); Assert.Empty(vm.Sender); Assert.Equal("active", vm.Archive); Assert.Equal(50, vm.PageSize);
+            Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
             Assert.False(vm.HasPendingFilters); Assert.Null(vm.SelectedDocument); Assert.Single(vm.Documents);
             Assert.Equal(vm.WindowTitle, main.Title);
             AssertSectionHeaders(main);
@@ -659,6 +668,10 @@ public class ClientTests(ITestOutputHelper output)
                 column => Assert.True(column.Width.IsStar));
             Assert.True(visibleColumns.Sum(c => c.ActualWidth) <= (vm.IsMemo ? 1340 : grid.ActualWidth));
             Capture(main, $"Main-readable-{name}");
+            var filters = new SearchFiltersWindow(vm) { Owner = main };
+            filters.Show(); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(((ComboBox)filters.FindName("SharedCopyFilter")).IsVisible);
+            filters.Close();
 
             vm.Text = "Сохранить черновик";
             var applied = vm.AppliedFilter;
@@ -1098,22 +1111,23 @@ public class ClientTests(ITestOutputHelper output)
         vm.IncomingNumber = "ИСХ-1"; vm.Sender = "Отправитель"; vm.Title = "Тема"; vm.Content = "Содержание";
         vm.Employee = vm.EmployeeOptions.Single(e => e.Id != Guid.Empty);
         vm.TransferFrom = new(2026, 3, 1); vm.TransferTo = new(2026, 3, 31);
-        vm.Archive = "all"; vm.Sort = "title"; vm.Descending = false; vm.PageSize = 25;
-        Assert.Equal(18, notifications); Assert.True(vm.HasPendingFilters);
+        vm.Archive = "all"; vm.SharedCopy = "unconfirmed"; vm.Sort = "title"; vm.Descending = false; vm.PageSize = 25;
+        Assert.Equal(19, notifications); Assert.True(vm.HasPendingFilters);
         Assert.Same(original, vm.AppliedFilter); Assert.Equal("Фильтры · 0", vm.FilterButtonText);
         await vm.RefreshCommand.ExecuteAsync(null);
         Assert.True(vm.HasPendingFilters); Assert.Single(vm.Documents); Assert.Same(original, vm.AppliedFilter);
         await vm.SearchCommand.ExecuteAsync(null);
-        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 12", vm.FilterButtonText);
+        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 13", vm.FilterButtonText);
         Assert.Equal("title", vm.AppliedFilter!.Sort); Assert.Equal(25, vm.AppliedFilter.PageSize);
         foreach (var text in new[] { "Поиск: Поиск", "Год: 2026", "№ регистрации: 1", "01.01.2026", "28.02.2026", "31.03.2026",
-            "ИСХ-1", "Отправитель", "Тема", "Содержание", "Синтетический сотрудник", "Состояние: Все", "↑", "25 строк" })
+            "ИСХ-1", "Отправитель", "Тема", "Содержание", "Синтетический сотрудник", "Состояние: Все", "Общая копия: Не подтверждена", "↑", "25 строк" })
             Assert.Contains(text, vm.AppliedFilterSummary);
         await vm.ResetCommand.ExecuteAsync(null);
         Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 0", vm.FilterButtonText); Assert.Single(vm.Documents);
         Assert.All(new[] { vm.Text, vm.Year, vm.Number, vm.IncomingNumber, vm.Sender, vm.Title, vm.Content }, Assert.Empty);
         Assert.All(new[] { vm.DateFrom, vm.DateTo, vm.IncomingFrom, vm.IncomingTo, vm.TransferFrom, vm.TransferTo }, date => Assert.Null(date));
         Assert.Equal(Guid.Empty, vm.Employee!.Id); Assert.Equal("active", vm.Archive);
+        Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
         Assert.Equal("number", vm.Sort); Assert.True(vm.Descending); Assert.Equal(50, vm.PageSize);
     }
 

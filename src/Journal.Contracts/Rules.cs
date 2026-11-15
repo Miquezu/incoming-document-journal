@@ -76,6 +76,7 @@ public static class Rules
         if (f.DateFrom > f.DateTo || f.IncomingFrom > f.IncomingTo || f.TransferFrom > f.TransferTo)
             return "Начало периода позже окончания.";
         if (f.Archive is not ("active" or "archived" or "all")) return "Неизвестный режим архива.";
+        if (f.SharedCopy is not ("all" or "unconfirmed" or "attention" or "completed")) return "Неизвестное состояние общей копии.";
         if (new[] { f.Text, f.Sender, f.Title, f.Content, f.IncomingNumber, f.Recipient, f.Executor, f.TransferredTo, f.PaymentRecipient }.Any(s => s?.Length > 500 || s?.Contains('\0') == true))
             return "Поисковая строка: максимум 500 символов, без нулевого символа.";
         return null;

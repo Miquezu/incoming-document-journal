@@ -159,6 +159,7 @@ public sealed class DocumentFilter
     public DateOnly? TransferFrom { get; set; }
     public DateOnly? TransferTo { get; set; }
     public string Archive { get; set; } = "active";
+    public string SharedCopy { get; set; } = "all";
     public string Sort { get; set; } = "number";
     public bool Descending { get; set; } = true;
     public int Page { get; set; } = 1;

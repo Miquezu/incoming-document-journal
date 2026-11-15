@@ -72,6 +72,17 @@ public static class DocumentQuery
             q = q.Where(d => d.Assignments.Any(a => (!f.EmployeeId.HasValue || a.EmployeeId == f.EmployeeId) &&
                 (!f.TransferFrom.HasValue || a.TransferDate >= f.TransferFrom) && (!f.TransferTo.HasValue || a.TransferDate <= f.TransferTo)));
         if (f.Archive != "all") q = q.Where(d => d.IsArchived == (f.Archive == "archived"));
+        if (f.SharedCopy == "unconfirmed") q = q.Where(d => d.CopyFolder == null);
+        if (f.SharedCopy is "attention" or "completed")
+        {
+            var attention = f.SharedCopy == "attention";
+            // Keep identical to SharedCopyInfo.NeedsRetry and DocumentStore.Read; no filesystem probe.
+            q = q.Where(d => d.CopyFolder != null &&
+                (d.CopyFolder.Year != d.RegistrationYear || d.CopyFolder.Number != d.RegistrationNumber ||
+                    d.CopyFolder.NomenclatureCode != d.NomenclatureCode || d.CopyFolder.MoveYear.HasValue ||
+                    !d.CopyFolder.FolderReady || d.CopyFolder.LastError != null ||
+                    d.Attachments.Any(a => a.CopiedAt == null || a.CopyError != null)) == attention);
+        }
         var sorted = f.Sort switch
         {
             "number" => f.Descending ? q.OrderByDescending(d => d.RegistrationYear).ThenByDescending(d => d.RegistrationNumber) : q.OrderBy(d => d.RegistrationYear).ThenBy(d => d.RegistrationNumber),

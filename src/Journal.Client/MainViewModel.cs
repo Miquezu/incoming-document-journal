@@ -15,6 +15,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     public ObservableCollection<EmployeeInfo> Staff { get; } = [];
     public ObservableCollection<AuditRow> History { get; } = [];
     public Dictionary<string, string> Archives { get; } = new() { ["active"] = "Текущие", ["archived"] = "Архив", ["all"] = "Все" };
+    public Dictionary<string, string> SharedCopyStates { get; } = new()
+        { ["all"] = "Все", ["unconfirmed"] = "Не подтверждена", ["attention"] = "Требует внимания", ["completed"] = "Завершена" };
     public Dictionary<string, string> Sorts => IsMemo
         ? new() { ["number"] = "Регистрационный номер", ["date"] = "Дата регистрации", ["memoType"] = "Тип записки", ["author"] = "Автор",
             ["transferredTo"] = "Кому передана", ["paymentRecipient"] = "Получатели платежа", ["amount"] = "Общая сумма", ["title"] = "Тема" }
@@ -34,7 +36,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     public DocumentFilter? AppliedFilter { get; private set; }
     private object? appliedDraft;
     private object Draft => (Text, Year, Number, DateFrom, DateTo, IncomingFrom, IncomingTo, IncomingNumber,
-        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, Sort, Descending, PageSize, IsOutgoing, NomenclatureCode, Recipient, Executor,
+        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, SharedCopy, Sort, Descending, PageSize, IsOutgoing, NomenclatureCode, Recipient, Executor,
         IsMemo, MemoType, Author?.Id, TransferredTo, PaymentRecipient, AmountText);
     public bool HasPendingFilters => appliedDraft is not null && !appliedDraft.Equals(Draft);
     public string FilterButtonText => $"Фильтры · {AppliedConditions.Count}";
@@ -63,6 +65,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
             if (f.EmployeeId is { } id) conditions.Add($"Сотрудник: {EmployeeOptions.FirstOrDefault(e => e.Id == id)?.FullName ?? id.ToString()}");
             Period("Передача", f.TransferFrom, f.TransferTo);
             if (f.Archive != "active") conditions.Add($"Состояние: {Archives[f.Archive]}");
+            if (f.SharedCopy != "all") conditions.Add($"Общая копия: {SharedCopyStates[f.SharedCopy]}");
             return conditions;
         }
     }
@@ -106,6 +109,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? transferFrom;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? transferTo;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string archive = "active";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string sharedCopy = "all";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string sort = "number";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private bool descending = true;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private int pageSize = 50;
@@ -154,7 +158,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
             Text = Text, Year = y, Number = n, DateFrom = Date(DateFrom), DateTo = Date(DateTo), IncomingFrom = Date(IncomingFrom),
             IncomingTo = Date(IncomingTo), IncomingNumber = IncomingNumber, Sender = Sender, Title = Title, Content = Content,
             EmployeeId = Employee?.Id == Guid.Empty ? null : Employee?.Id, TransferFrom = Date(TransferFrom), TransferTo = Date(TransferTo),
-            Archive = Archive, Sort = Sort, Descending = Descending, PageSize = PageSize
+            Archive = Archive, SharedCopy = SharedCopy, Sort = Sort, Descending = Descending, PageSize = PageSize
         };
         if (Rules.Validate(f) is { } error) throw new ArgumentException(error);
         return f;
@@ -204,6 +208,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         MemoType = TransferredTo = PaymentRecipient = AmountText = ""; Author = EmployeeOptions.FirstOrDefault();
         DateFrom = DateTo = IncomingFrom = IncomingTo = TransferFrom = TransferTo = null;
         Employee = EmployeeOptions.FirstOrDefault(); Archive = "active"; Sort = "number"; Descending = true; PageSize = 50;
+        SharedCopy = "all";
     }
 
     [RelayCommand] private Task IncomingAsync() => SelectSection(false);

@@ -1,5 +1,29 @@
 # Проверки
 
+## Фильтр «Общая копия» — 15.11.2026
+
+Release-сборка решения — **0 ошибок/предупреждений**. Выбранные **20 SQLite/файловых + 7 клиентских = 27 успешных**, **0 ошибок/пропусков**; полный набор не запускался. Из них 14 новых случаев данных и 3 клиентских, остальные — связанные регрессии, включая STA-загрузку окон. Результаты: `artifacts/test-results/shared-copy-filter-20261115/{build.log,build-final.log,data.trx,client.trx}`; сохранены синтетические UI-снимки в `screenshots/`. `git diff --check` и отдельная проверка whitespace новых тестовых файлов прошли.
+
+Добавлен только параметр `DocumentFilter.SharedCopy`, его валидация/SQL-условие и выбор в прежнем окне фильтров. Схема/миграции, зависимости, вычисления карточки, операции копирования/переноса, реальные настройки/данные не менялись; коммитов нет.
+
+- `SharedCopyFilterTests`: сверка с `DocumentStore`/`SharedCopyInfo.NeedsRetry` для входящих, исходящих и **обоих типов записок**. Отсутствие привязки с файлами/без, готовая/неготовая папка без вложений, полностью/частично скопированные и запланированные файлы, ошибки папки/файла (включая пустую строку), расхождения года/номера/**кода**, pending с ошибкой/без неё и отдельный прежний `MoveError` без pending. Все синтетические пути этой матрицы физически отсутствуют: сохранённый успех не становится ошибкой при поиске.
+- Все четыре значения сочетаются с текущими/архивными/всеми документами. Проверены количество и вторая/запредельная страницы, весь результат `Rows` для печати и точные ID всех строк XLSX, независимо от страницы. Проверяется отсутствие побочных каталогов/аудита и изменений EF-модели.
+- Отдельные сценарии проходят настоящее подтверждение при недоступном собственном корне, повтор, завершение **0 из 0**, локальную загрузку до копирования, успешное/автоматическое копирование, исправление только даты, исправление номера/кода, конфликт назначения/pending после перезапуска, отложенные файлы после переноса и явный повтор. Все четыре варианта раздела/типа. Неверные значения фильтра отвергаются Search/Rows/Export с 400, без выходного файла.
+- Клиентские проверки охватывают неприменённый черновик, обновление/страницы применённой выборки, сводку/счётчик, сброс/смену и повторный выбор раздела, полный XLSX/строки печати, совпадение с предупреждением карточки. Прежний STA-тест расширен проверками нового выбора/доступного имени/клавиатурного фокуса в узком окне и видимости во всех трёх журналах; нового элемента в основном окне нет.
+
+Воспроизведение только выбранных проверок:
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+$data = 'FullyQualifiedName~SharedCopyFilterTests|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~RegisteredMailTests.Offline_root_preserves|FullyQualifiedName~RegisteredMailTests.Registration_correction_requires|FullyQualifiedName~OutgoingDocumentTests.Code_only_correction|FullyQualifiedName~MemoDocumentTests.Validation_isolation_filters_archive_history|FullyQualifiedName~LocalJournalTests.Opens_without_accounts'
+$client = 'FullyQualifiedName~SharedCopyFilterClientTests|FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Main_filter_badges|FullyQualifiedName~OutgoingClientTests.Section_switch|FullyQualifiedName~MemoClientTests.Memo_search_switches'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $data
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter $client
+git diff --check
+```
+
+**Границы:** это фильтр сохранённых метаданных, не мониторинг доступности сети/диска и не автоматический повтор. Только новые синтетические SQLite/файлы `.local/test-runs/`; WPF-хост отменяет обычный startup, не открывая рабочую БД. Полный набор, реальные SMB/ACL, физический принтер/Office и ручные системные диалоги не проверялись. Независимый review-инструмент в этой сессии недоступен; выполнена собственная сверка связанных вызовов и семантики.
+
 ## Читаемость таблицы и карточки — 15.11.2026
 
 Release-сборка решения — **0 ошибок/предупреждений**. Выбраны **18 клиентских + 5 SQLite/файловых = 23 успешных**, без ошибок/пропусков; полный набор не запускался. Результаты: `artifacts/test-results/readability-20261115/{build-final.log,client-final.trx,data-final.trx}`.
