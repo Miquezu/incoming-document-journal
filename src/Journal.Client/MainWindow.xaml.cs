@@ -49,7 +49,9 @@ public partial class MainWindow : Window
         {
             var document = id.HasValue ? await vm.Journal.GetDocument(id.Value) : null;
             var staff = await vm.Journal.Employees();
-            new DocumentEditorWindow(new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo)) { Owner = this }.ShowDialog();
+            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo);
+            await editor.RegistrationSuggestionTask;
+            new DocumentEditorWindow(editor) { Owner = this }.ShowDialog();
         });
         await vm.RefreshCommand.ExecuteAsync(null);
     }

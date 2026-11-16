@@ -18,6 +18,11 @@
     <ScrollViewer x:Name="RequisitesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,8,4,0"><StackPanel>
      <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
       <WrapPanel x:Name="DocumentDates">
+       <StackPanel Width="260" Margin="4">
+        <Label x:Name="RegistrationNumberLabel" Content="{Binding RegistrationNumberLabel}" Target="{Binding ElementName=RegistrationNumberBox}" Padding="0" Margin="0,0,0,6"/>
+        <!-- One excess digit lets validation reject overflow instead of truncating a paste to a valid number. -->
+        <TextBox x:Name="RegistrationNumberBox" Text="{Binding RegistrationNumberText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRegistrationDate}" MaxLength="20" Margin="0" AutomationProperties.Name="{Binding RegistrationNumberLabel}"/>
+       </StackPanel>
        <StackPanel Width="220" Margin="4" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}">
         <Label Content="Код номенклатуры *" Target="{Binding ElementName=NomenclatureCodePicker}" Padding="0" Margin="0,0,0,6"/>
         <ComboBox x:Name="NomenclatureCodePicker" ItemsSource="{Binding NomenclatureCodes}" SelectedItem="{Binding NomenclatureCode}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Код номенклатуры 01–07"/>
@@ -25,9 +30,11 @@
       <StackPanel Width="184" Margin="4">
        <Label x:Name="RegistrationDateLabel" Content="Дата регистрации *" Target="{Binding ElementName=RegistrationDatePicker}" Padding="0" Margin="0,0,0,6"/>
        <DatePicker x:Name="RegistrationDatePicker" SelectedDate="{Binding RegistrationDate}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Дата регистрации *"/>
-      </StackPanel>
-      <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" VerticalAlignment="Bottom"/>
-     </WrapPanel>
+       </StackPanel>
+       <Button x:Name="SuggestRegistrationNumberAction" Content="Предложить следующий" Tag="Refresh" Command="{Binding SuggestRegistrationNumberCommand}" Visibility="{Binding IsNew, Converter={StaticResource VisibleWhenTrue}}" VerticalAlignment="Bottom" ToolTip="Явно заменить введённый номер следующим предложением за год выбранной даты. Номер не резервируется."/>
+       <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" Visibility="{Binding HasRegistration, Converter={StaticResource VisibleWhenTrue}}" VerticalAlignment="Bottom"/>
+      </WrapPanel>
+       <TextBlock x:Name="RegistrationNumberNotice" Text="{Binding RegistrationNumberHelp}" Style="{StaticResource HelpText}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
        <Expander x:Name="RegistrationDetails" Header="О регистрации и исправлении" Margin="4,0,4,8"><StackPanel>
         <TextBlock Text="{Binding RegistrationHelp}" Style="{StaticResource HelpText}"/>
         <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера (или кода исходящего) останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>

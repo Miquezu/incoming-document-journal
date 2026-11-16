@@ -32,6 +32,7 @@ public static class Rules
             return "Текстовые поля не могут содержать нулевой символ.";
         if (value.RegistrationDate == default) return "Укажите дату регистрации.";
         if (value.RegistrationDate.Year is < 1900 or > 9999) return "Год регистрации должен быть не ранее 1900.";
+        if (value.RegistrationNumber is <= 0) return "Регистрационный номер должен быть положительным целым числом (до 9223372036854775807).";
         if (existingYear.HasValue && value.RegistrationDate.Year != existingYear)
             return "Для изменения регистрации используйте отдельное действие «Исправить регистрацию».";
         if (value.Title?.Length > 500 || value.Sender?.Length > 500 || value.IncomingNumber?.Length > 100 || value.Content?.Length > 100_000)

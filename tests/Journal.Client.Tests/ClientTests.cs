@@ -90,6 +90,7 @@ public class ClientTests(ITestOutputHelper output)
                     Capture(window, window.GetType().Name);
                 }
                 VerifyBackupAccessibleName(api, windows[0]);
+                VerifyRegistrationNumberFields(api, windows[0]);
                 VerifyPdfSelection(api, windows[0]);
                 var main = (MainWindow)windows[0];
                 var searchField = (TextBox)main.FindName("SearchBox");
@@ -301,6 +302,67 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Equal(label.Text, peer.GetName());
         }
         finally { window.Close(); }
+    }
+
+    private static void VerifyRegistrationNumberFields(LocalJournal api, Window owner)
+    {
+        foreach (var (outgoing, memo) in new[] { (false, false), (true, false), (false, true) })
+        {
+            var vm = new DocumentEditorViewModel(api, null, [], outgoing: outgoing, memo: memo);
+            var window = new DocumentEditorWindow(vm) { Owner = owner, Width = 640, Height = 480 };
+            try
+            {
+                window.Show(); Wait(vm.RegistrationSuggestionTask);
+                var number = (TextBox)window.FindName("RegistrationNumberBox");
+                var label = (Label)window.FindName("RegistrationNumberLabel");
+                var notice = (TextBlock)window.FindName("RegistrationNumberNotice");
+                var refresh = (Button)window.FindName("SuggestRegistrationNumberAction");
+                Assert.True(number.IsEnabled); Assert.False(number.IsReadOnly); Assert.Same(number, label.Target);
+                Assert.Equal(vm.RegistrationNumberText, number.Text); Assert.Equal(20, number.MaxLength);
+                Assert.False(((Button)window.FindName("CorrectRegistrationAction")).IsVisible);
+                Assert.Equal(label.Content, new TextBoxAutomationPeer(number).GetName());
+                Assert.True(refresh.IsVisible && refresh.IsEnabled); Assert.Same(vm.SuggestRegistrationNumberCommand, refresh.Command);
+                vm.RegistrationDate = new(2300, 1, 1); var previous = vm.RegistrationSuggestionTask;
+                vm.RegistrationDate = new(2301, 1, 1); number.Text = "37";
+                Wait(Task.WhenAll(previous, vm.RegistrationSuggestionTask));
+                Assert.Equal("37", vm.RegistrationNumberText); Assert.Contains("2301", label.Content.ToString());
+                Assert.Contains("Ручной номер не заменён", notice.Text);
+                Assert.Equal(notice.Text, UIElementAutomationPeer.CreatePeerForElement(notice)!.GetName());
+                Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(notice));
+                number.BringIntoView(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(number.Focus()); AssertInViewport(number, (ScrollViewer)window.FindName("RequisitesScroll"));
+                Capture(window, $"Editor-manual-number-{(memo ? "memo" : outgoing ? "outgoing" : "incoming")}");
+                vm.RegistrationNumberError = "Номер уже использован. Введённый номер не заменён.";
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal("37", number.Text); Assert.Equal(vm.RegistrationNumberError, notice.Text);
+                Assert.Contains(vm.RegistrationNumberError, ((TextBlock)window.FindName("LocalSaveStatus")).Text);
+                Wait(vm.SuggestRegistrationNumberCommand.ExecuteAsync(null));
+                Assert.Equal("1", number.Text); Assert.Contains("не бронь", notice.Text);
+                vm.IsBusy = true; window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.False(number.IsEnabled); Assert.False(refresh.IsEnabled);
+                vm.IsBusy = false;
+                vm.Apply(new() { Id = Guid.NewGuid(), Number = 12, Year = 2301, RegistrationDate = new(2301, 1, 1),
+                    Version = 1, CreatedAt = DateTimeOffset.UtcNow, IsOutgoing = outgoing, IsMemo = memo, NomenclatureCode = outgoing ? "07" : "" });
+                vm.IsDirty = false;
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal("12", number.Text); Assert.False(number.IsEnabled); Assert.False(refresh.IsVisible);
+                Assert.True(((Button)window.FindName("CorrectRegistrationAction")).IsEnabled);
+            }
+            finally { vm.IsDirty = false; vm.IsBusy = false; window.Close(); }
+        }
+
+        static void Wait(Task task)
+        {
+            var frame = new DispatcherFrame(); var deadline = DateTime.UtcNow.AddSeconds(10);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+            timer.Tick += (_, _) => { if (task.IsCompleted || DateTime.UtcNow >= deadline) frame.Continue = false; };
+            timer.Start();
+            try { if (!task.IsCompleted) Dispatcher.PushFrame(frame); }
+            finally { timer.Stop(); }
+            Assert.True(task.IsCompleted, "Registration suggestion did not finish.");
+            task.GetAwaiter().GetResult();
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        }
     }
 
     private void VerifyHintAutomationBindings(LocalJournal api)

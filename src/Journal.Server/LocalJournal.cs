@@ -68,6 +68,9 @@ public sealed class LocalJournal : IDisposable
         {
             try { return await action(); }
             catch (DbUpdateConcurrencyException) { throw new ApiError(409, "Запись уже изменена. Откройте её заново."); }
+            catch (Exception ex) when (SqliteFailure(ex) is { SqliteErrorCode: 19 } failure &&
+                failure.Message.Contains("registration number was already used", StringComparison.OrdinalIgnoreCase))
+            { throw new ApiError(409, DocumentStore.NumberUnavailable); }
             catch (Exception ex) when (SqliteFailure(ex) is { SqliteExtendedErrorCode: 1555 or 2067 })
             { throw new ApiError(409, "Запись с таким ключом уже существует."); }
             catch (Exception ex) when (SqliteFailure(ex) is { SqliteErrorCode: 19 })
@@ -82,6 +85,8 @@ public sealed class LocalJournal : IDisposable
     public Task<List<EmployeeInfo>> Employees() => WithActor(_ => documents.Employees());
     public Task<Page<DocumentRow>> Search(DocumentFilter filter) => WithActor(_ => documents.Search(filter));
     public Task<DocumentDetail> GetDocument(Guid id) => WithActor(_ => documents.Get(id));
+    public Task<long> NextRegistrationNumber(int year, bool outgoing = false, bool memo = false) =>
+        WithActor(_ => documents.NextRegistrationNumber(year, outgoing, memo));
     public Task<DocumentDetail> Save(Guid? id, DocumentWrite value) => WithActor(actor => documents.Save(id, value, actor));
     public Task<DocumentDetail> CorrectRegistration(Guid id, RegistrationCorrection value) => WithActor(actor => documents.CorrectRegistration(id, value, actor));
     public Task Archive(Guid id, int version, bool archive) => WithActor(actor => documents.Archive(id, version, archive, actor));

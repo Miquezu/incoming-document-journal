@@ -70,6 +70,7 @@ public sealed class DocumentWrite
     public string? Recipient { get; set; } = "";
     public string? Executor { get; set; } = "";
     public DateOnly RegistrationDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+    public long? RegistrationNumber { get; set; }
     public DateOnly? IncomingDate { get; set; }
     public string? IncomingNumber { get; set; } = "";
     public string? Sender { get; set; } = "";

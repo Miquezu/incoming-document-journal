@@ -7,6 +7,31 @@ namespace Journal.Data;
 
 public sealed class DocumentStore(Db source)
 {
+    internal const string NumberUnavailable = "Этот номер за указанный год уже использован или зарезервирован. Повторная выдача запрещена, даже после исправления или удаления карточки. Введённый номер не заменён: выберите другой или запросите следующее предложение.";
+
+    private static async Task<long> NextNumber(JournalDbContext db, int year, bool outgoing, bool memo)
+    {
+        var last = memo ? (await db.MemoAnnualCounters.FindAsync(year))?.LastNumber ?? 0
+            : outgoing ? (await db.OutgoingAnnualCounters.FindAsync(year))?.LastNumber ?? 0
+            : (await db.AnnualCounters.FindAsync(year))?.LastNumber ?? 0;
+        if (last == long.MaxValue) throw new ApiError(409, "Автоматические номера за этот год исчерпаны. Можно указать ранее не выданный положительный номер вручную.");
+        return last + 1;
+    }
+
+    public async Task<long> NextRegistrationNumber(int year, bool outgoing = false, bool memo = false)
+    {
+        if (year is < 1900 or > 9999 || outgoing && memo) throw new ApiError(400, "Некорректный год или раздел регистрации.");
+        await using var db = source.CreateDbContext();
+        // A suggestion is only a read: opening/changing/closing a draft must not consume a number.
+        return await NextNumber(db, year, outgoing, memo);
+    }
+
+    private static async Task<bool> NumberUsed(JournalDbContext db, int year, long number, bool outgoing, bool memo) =>
+        memo ? await db.MemoRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
+        : outgoing ? await db.OutgoingRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
+        : await db.AnnualCounters.AnyAsync(c => c.Year == year && c.ReservedThrough >= number) ||
+            await db.RegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number);
+
     public async Task<Page<DocumentRow>> Search(DocumentFilter filter, bool all = false)
     {
         await using var db = source.CreateDbContext();
@@ -131,21 +156,19 @@ public sealed class DocumentStore(Db source)
             if (value.IsOutgoing != before.IsOutgoing || value.IsMemo != before.IsMemo)
                 throw new ApiError(400, "Раздел зарегистрированного документа изменять нельзя.");
             if (Rules.Validate(value, before.Year) is { } yearError) throw new ApiError(400, yearError);
-            if (value.RegistrationDate != before.RegistrationDate || value.NomenclatureCode != before.NomenclatureCode)
-                throw new ApiError(400, "Для изменения даты регистрации или кода используйте отдельное действие «Исправить регистрацию» с указанием причины.");
+            if (value.RegistrationDate != before.RegistrationDate || value.NomenclatureCode != before.NomenclatureCode ||
+                value.RegistrationNumber.HasValue && value.RegistrationNumber != before.Number)
+                throw new ApiError(400, "Для изменения даты регистрации, номера или кода используйте отдельное действие «Исправить регистрацию» с указанием причины.");
         }
         Document document;
         if (id is null)
         {
-            var lastNumber = value.IsMemo
-                ? (await db.MemoAnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0
-                : value.IsOutgoing
-                ? (await db.OutgoingAnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0
-                : (await db.AnnualCounters.FindAsync(value.RegistrationDate.Year))?.LastNumber ?? 0;
-            if (lastNumber == long.MaxValue) throw new ApiError(409, "Номера за этот год исчерпаны.");
+            var number = value.RegistrationNumber ?? await NextNumber(db, value.RegistrationDate.Year, value.IsOutgoing, value.IsMemo);
+            if (await NumberUsed(db, value.RegistrationDate.Year, number, value.IsOutgoing, value.IsMemo))
+                throw new ApiError(409, NumberUnavailable);
             // SQLite triggers reserve the identity and raise the counter in the same transaction.
             document = new Document { Id = docId, IsOutgoing = value.IsOutgoing, IsMemo = value.IsMemo, NomenclatureCode = value.NomenclatureCode,
-                RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = lastNumber + 1 };
+                RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = number };
             db.Documents.Add(document);
         }
         else
@@ -200,13 +223,8 @@ public sealed class DocumentStore(Db source)
             throw new ApiError(400, "Регистрационные реквизиты не изменены.");
         if (identityChanged && before.SharedCopy is not null && !value.KeepExistingFolder)
             throw new ApiError(409, "Карточка привязана к общей папке. Подтвердите сохранение прежней папки с остановкой копирования. Перенос затем подтверждается отдельно на вкладке «Файлы».");
-        if (sequenceChanged && (before.IsMemo
-            ? await db.MemoRegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)
-            : before.IsOutgoing
-            ? await db.OutgoingRegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)
-            : await db.AnnualCounters.AnyAsync(c => c.Year == value.Year && c.ReservedThrough >= value.Number) ||
-                await db.RegistrationReservations.AnyAsync(r => r.Year == value.Year && r.Number == value.Number)))
-            throw new ApiError(409, "Этот номер за указанный год уже использован или зарезервирован. Повторная выдача запрещена, даже после исправления или удаления карточки.");
+        if (sequenceChanged && await NumberUsed(db, value.Year, value.Number, before.IsOutgoing, before.IsMemo))
+            throw new ApiError(409, NumberUnavailable);
         var document = await db.Documents.SingleAsync(d => d.Id == id);
         document.RegistrationDate = value.RegistrationDate;
         document.RegistrationYear = value.Year;

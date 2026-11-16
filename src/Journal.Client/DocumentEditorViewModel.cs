@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -30,14 +31,24 @@ public partial class DocumentEditorViewModel : ObservableObject
     public string EditorTitle => IsMemo ? "Карточка служебной / докладной записки" : IsOutgoing ? "Карточка исходящего документа" : "Карточка входящего документа";
     public string PartyHeading => IsMemo ? "Реквизиты записки" : IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
     public string TitleLabel => IsMemo ? "Тема *" : IsOutgoing ? "Тема" : "Название";
-    public string RegistrationHelp => IsMemo ? "Один счётчик для обоих типов записок, с 1 каждого года. Автор обязателен. Передача и файлы необязательны; даты передачи нет."
-        : IsOutgoing ? "Выберите код 01–07 и дату. Последовательный номер общий для всех кодов в году, присваивается при сохранении. Текстовые поля необязательны."
-        : "Номер присваивается автоматически. Остальные реквизиты необязательны.";
+    public string RegistrationHelp => "Предложенный номер можно заменить ранее не выданным положительным целым номером. Пропущенный номер остаётся доступным, следующий автоматический — после наибольшего выданного. Старые резервации повторно не выдаются. " +
+        (IsMemo ? "Один счётчик для обоих типов записок, с 1 каждого года. Автор обязателен."
+        : IsOutgoing ? "Код 01–07 выбирается отдельно; порядковый номер общий для всех кодов в году."
+        : "Остальные реквизиты необязательны.");
     public IReadOnlyList<string> NomenclatureCodes => Registration.Codes;
-    public string RegistrationIdentity => Current is null ? IsOutgoing ? $"Исходящий · {NomenclatureCode}/номер при сохранении" : "Номер будет присвоен при сохранении"
+    public bool IsNew => Current is null;
+    public bool HasRegistration => Current is not null;
+    public string RegistrationNumberLabel => RegistrationDate.HasValue ? $"Регистрационный № · {RegistrationDate.Value.Year} *" : "Регистрационный № *";
+    public string RegistrationIdentity => Current is null ? $"Новая карточка · {RegistrationDate?.Year} · № {(IsOutgoing ? NomenclatureCode + "/" : "")}{RegistrationNumberText} · не сохранена"
         : $"№ {Current.DisplayNumber} · {Current.Year} · версия {Current.Version}";
     public string State => IsBusy ? "Выполняется операция — редактирование заблокировано" : Current?.IsArchived == true ? "Архив — только чтение"
-        : Current is null ? "Карточка не сохранена" : IsDirty ? "Есть несохранённые изменения" : "Сохранено локально";
+        : Current is null ? "Карточка не сохранена" + (RegistrationNumberError is null ? "" : ": " + RegistrationNumberError)
+        : IsDirty ? "Есть несохранённые изменения" : "Сохранено локально";
+    public string RegistrationNumberHelp => RegistrationNumberError ??
+        (Current is not null ? "Изменение номера — только отдельным исправлением с причиной."
+        : (registrationNumberEdited ? $"Ручной номер не заменён. Проверьте его для {RegistrationDate?.Year} года. " : "") +
+          (findingNumber ? "Получаем предложение…" : suggestionError ??
+           (suggestedNumber.HasValue ? $"Предложен № {Registration.Display(NomenclatureCode, suggestedNumber.Value)} за {RegistrationDate?.Year} год. Это не бронь; занятость проверяется при сохранении." : "Укажите дату регистрации.")));
     public bool CanEdit => !IsBusy && Current?.IsArchived != true;
     public bool CanEditRegistrationDate => CanEdit && Current is null;
     public bool CanCorrectRegistration => CanEdit && !IsDirty && Current is not null && Current.SharedCopy?.MovePending != true && Rules.CanCorrectRegistration(Current.CreatedAt, DateTimeOffset.UtcNow);
@@ -72,7 +83,17 @@ public partial class DocumentEditorViewModel : ObservableObject
     public ObservableCollection<EmployeeInfo> TransferOptions { get; } = [];
     public ObservableCollection<AttachmentInfo> Attachments { get; } = [];
     private readonly Dictionary<Guid, string> pendingFiles = [];
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanEdit)), NotifyPropertyChangedFor(nameof(CanEditRegistrationDate)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyPropertyChangedFor(nameof(IsReadOnly)), NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isBusy;
+    private bool settingRegistrationNumber;
+    private bool registrationNumberEdited;
+    private bool findingNumber;
+    private int numberRequest;
+    private int numberEdits;
+    private long? suggestedNumber;
+    private string? suggestionError;
+    internal Task RegistrationSuggestionTask { get; private set; } = Task.CompletedTask;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity))] private string registrationNumberText = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(RegistrationNumberHelp))] private string? registrationNumberError;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanEdit)), NotifyPropertyChangedFor(nameof(CanEditRegistrationDate)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyPropertyChangedFor(nameof(IsReadOnly)), NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyCanExecuteChangedFor(nameof(SaveCommand)), NotifyCanExecuteChangedFor(nameof(SuggestRegistrationNumberCommand))] private bool isBusy;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(State)), NotifyPropertyChangedFor(nameof(AttachmentHelp)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)), NotifyPropertyChangedFor(nameof(CanSave)), NotifyPropertyChangedFor(nameof(CanManageFiles)), NotifyPropertyChangedFor(nameof(CanAddFiles)), NotifyPropertyChangedFor(nameof(CanCopy)), NotifyPropertyChangedFor(nameof(CanMoveFolder)), NotifyPropertyChangedFor(nameof(CanCorrectRegistration)), NotifyCanExecuteChangedFor(nameof(SaveCommand))] private bool isDirty;
     [ObservableProperty] private DateTime? registrationDate = DateTime.Today;
     [ObservableProperty] private DateTime? incomingDate;
@@ -80,7 +101,7 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty] private string sender = "";
     [ObservableProperty] private string title = "";
     [ObservableProperty] private string content = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity))] private string nomenclatureCode = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity)), NotifyPropertyChangedFor(nameof(RegistrationNumberHelp))] private string nomenclatureCode = "";
     [ObservableProperty] private string recipient = "";
     [ObservableProperty] private string executor = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsPayment)), NotifyPropertyChangedFor(nameof(IsReport)), NotifyPropertyChangedFor(nameof(ShowTitle))] private string memoType = "payment";
@@ -100,6 +121,7 @@ public partial class DocumentEditorViewModel : ObservableObject
         NomenclatureCode = document?.NomenclatureCode ?? (IsOutgoing ? "01" : "");
         if (document is not null)
         {
+            SetRegistrationNumber(document.Number.ToString(CultureInfo.InvariantCulture));
             RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
             IncomingDate = document.IncomingDate?.ToDateTime(TimeOnly.MinValue);
             IncomingNumber = document.IncomingNumber; Sender = document.Sender; Title = document.Title;
@@ -132,7 +154,82 @@ public partial class DocumentEditorViewModel : ObservableObject
                 or nameof(NomenclatureCode) or nameof(Recipient) or nameof(Executor) or nameof(MemoType) or nameof(Author)
                 or nameof(TransferredToEmployee) or nameof(TransferredToText) or nameof(PaymentRecipient) or nameof(AmountText)) IsDirty = true;
         };
+        if (Current is null) RegistrationSuggestionTask = RefreshRegistrationSuggestion();
     }
+
+    partial void OnRegistrationNumberTextChanged(string value)
+    {
+        if (settingRegistrationNumber) return;
+        registrationNumberEdited = true;
+        numberEdits++;
+        RegistrationNumberError = null;
+        IsDirty = true;
+        OnPropertyChanged(nameof(RegistrationNumberHelp));
+    }
+
+    partial void OnRegistrationDateChanged(DateTime? oldValue, DateTime? newValue)
+    {
+        OnPropertyChanged(nameof(RegistrationNumberLabel));
+        OnPropertyChanged(nameof(RegistrationIdentity));
+        if (Current is null && oldValue?.Year != newValue?.Year)
+            RegistrationSuggestionTask = RefreshRegistrationSuggestion();
+    }
+
+    private void SetRegistrationNumber(string text)
+    {
+        settingRegistrationNumber = true;
+        try { RegistrationNumberText = text; }
+        finally { settingRegistrationNumber = false; }
+    }
+
+    private async Task RefreshRegistrationSuggestion(bool replaceManual = false)
+    {
+        if (Current is not null) return;
+        var request = ++numberRequest;
+        var edits = numberEdits;
+        var year = RegistrationDate?.Year;
+        suggestedNumber = null; suggestionError = null; RegistrationNumberError = null;
+        if (!registrationNumberEdited) SetRegistrationNumber("");
+        findingNumber = year is >= 1900 and <= 9999;
+        OnPropertyChanged(nameof(RegistrationNumberHelp));
+        if (!findingNumber)
+        {
+            suggestionError = "Укажите дату регистрации не ранее 1900 года.";
+            OnPropertyChanged(nameof(RegistrationNumberHelp));
+            return;
+        }
+        try
+        {
+            var number = await Journal.NextRegistrationNumber(year!.Value, IsOutgoing, IsMemo);
+            if (request != numberRequest || Current is not null) return;
+            suggestedNumber = number;
+            // An older lookup must not overwrite a newer year or text typed while it was in flight.
+            if (!registrationNumberEdited || replaceManual && edits == numberEdits)
+            {
+                registrationNumberEdited = false;
+                SetRegistrationNumber(number.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+        catch (Exception ex)
+        {
+            if (request == numberRequest && Current is null) suggestionError = ex.Message;
+        }
+        finally
+        {
+            if (request == numberRequest)
+            {
+                findingNumber = false;
+                OnPropertyChanged(nameof(RegistrationNumberHelp));
+            }
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanEditRegistrationDate))]
+    private Task SuggestRegistrationNumberAsync() => Work(async () =>
+    {
+        RegistrationSuggestionTask = RefreshRegistrationSuggestion(replaceManual: true);
+        await RegistrationSuggestionTask;
+    });
 
     public async Task Work(Func<Task> action)
     {
@@ -181,10 +278,16 @@ public partial class DocumentEditorViewModel : ObservableObject
         ApplyPdfSuggestions(selection, replaceFilled);
     }
 
-    [RelayCommand(CanExecute = nameof(CanSave))]
-    private Task SaveAsync() => Work(async () =>
+    internal DocumentWrite ReadForm()
     {
         if (!RegistrationDate.HasValue) throw new ArgumentException("Укажите дату регистрации.");
+        long? number = null;
+        if (Current is null)
+        {
+            if (RegistrationNumberText.Length > 19 || !long.TryParse(RegistrationNumberText, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed < 1)
+                throw new ArgumentException("Укажите положительный целый регистрационный номер (до 9223372036854775807) или нажмите «Предложить следующий».");
+            number = parsed;
+        }
         var value = new DocumentWrite
         {
             IsMemo = IsMemo, MemoType = IsMemo ? MemoType : "", AuthorId = IsMemo ? Author?.Id : null,
@@ -192,14 +295,28 @@ public partial class DocumentEditorViewModel : ObservableObject
             TransferredTo = IsMemo && TransferredToEmployee?.FullName != TransferredToText ? TransferredToText : "",
             PaymentRecipient = IsPayment ? PaymentRecipient : "", AmountKopecks = IsPayment ? Memo.ParseAmount(AmountText) : null,
             IsOutgoing = IsOutgoing, NomenclatureCode = NomenclatureCode, Recipient = Recipient, Executor = Executor,
-            RegistrationDate = DateOnly.FromDateTime(RegistrationDate.Value),
+            RegistrationDate = DateOnly.FromDateTime(RegistrationDate.Value), RegistrationNumber = number,
             IncomingDate = IncomingDate.HasValue ? DateOnly.FromDateTime(IncomingDate.Value) : null,
             IncomingNumber = IncomingNumber, Sender = Sender, Title = IsPayment ? "" : Title, Content = Content,
             Employees = Employees.Where(e => e.IsSelected && !IsMemo).Select(e => new Assignment(e.Employee.Id,
                 e.TransferDate.HasValue ? DateOnly.FromDateTime(e.TransferDate.Value) : null)).ToList(), Version = Current?.Version ?? 0
         };
         if (Rules.Validate(value, Current?.Year) is { } error) throw new ArgumentException(error);
-        Apply(await Journal.Save(Current?.Id, value));
+        return value;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSave))]
+    private Task SaveAsync() => Work(async () =>
+    {
+        await RegistrationSuggestionTask;
+        RegistrationNumberError = null;
+        var value = ReadForm();
+        try { Apply(await Journal.Save(Current?.Id, value)); }
+        catch (ApiError ex) when (Current is null && ex.Status == 409)
+        {
+            RegistrationNumberError = ex.Message;
+            return; // Keep the exact draft, including staged files, until an explicit retry/change.
+        }
         IsDirty = pendingFiles.Count > 0;
         foreach (var (id, path) in pendingFiles.ToArray())
         {
@@ -220,7 +337,10 @@ public partial class DocumentEditorViewModel : ObservableObject
         if (Current is not null && (document.Id != Current.Id || document.Version != Current.Version + 1))
             throw new InvalidOperationException("Во время операции документ изменён в другом экземпляре приложения. Операция могла сохраниться. Закройте и заново откройте карточку перед дальнейшим редактированием.");
         Current = document;
+        numberRequest++;
         var dirty = IsDirty;
+        SetRegistrationNumber(document.Number.ToString(CultureInfo.InvariantCulture));
+        RegistrationNumberError = null;
         RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
         NomenclatureCode = document.NomenclatureCode;
         if (IsMemo)
@@ -240,6 +360,7 @@ public partial class DocumentEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(CopySummary)); OnPropertyChanged(nameof(CopyAction));
         OnPropertyChanged(nameof(CanMoveFolder)); OnPropertyChanged(nameof(MoveAction));
         OnPropertyChanged(nameof(CanEditRegistrationDate)); OnPropertyChanged(nameof(CanCorrectRegistration));
+        OnPropertyChanged(nameof(IsNew)); OnPropertyChanged(nameof(HasRegistration)); OnPropertyChanged(nameof(RegistrationNumberHelp)); SuggestRegistrationNumberCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CopyNeedsAttention)); OnPropertyChanged(nameof(CopyStatus)); OnPropertyChanged(nameof(AttachmentHelp));
         OnPropertyChanged(nameof(CanReadAttachment)); OnPropertyChanged(nameof(CanDeleteAttachment));
     }

@@ -1,5 +1,31 @@
 # Проверки
 
+## Предложенный и ручной номер при создании — 16.11.2026
+
+Добавлены `RegistrationNumberTests`, `RegistrationNumberClientTests` и проверки настоящих WPF-полей в прежнем STA-тесте. Схема/миграции/backup-guard и пользовательские данные не меняются; проверки создают только новые синтетические SQLite и файлы. Проверки предыдущих этапов ниже не доказывают эти изменения.
+
+- Все три журнала и оба типа записок: предложение без записи/резервации; 9 → предложен 10 → сохранён 11 → следующий 12 → вручную 10 → следующий по-прежнему 12; разные годы, общий порядковый номер кодов/типов, совместимый `null` для прежних автоматических вызовов.
+- Выданные/исправленные/архивные/удалённые номера, перезапуск и legacy `reserved_through`; запрет обычного изменения номера; положительность/Int64, прямые SQL-коллизии и rollback при сбое аудита. Два экземпляра с устаревшим предложением и гонка ручного создания с исправлением; отсутствие подмены/лишнего аудита.
+- Исчерпанный Int64 без переполнения, сохранение настоящего пробела; общие папки и XLSX по **сохранённому** ручному номеру. Создание/восстановление backup с разреженными резервациями и историческим диапазоном, после восстановления пробел доступен, максимум и исходная БД не меняются.
+- Клиент: предзаполнение, ручной ввод и смена даты/года, поздние ответы запросов, явная замена кнопкой, конфликт без потери полей/очереди файлов, ошибки ввода без автоматического fallback, read-only регистрации после сохранения. STA: подпись с годом, привязки, UI Automation names/live-region, клавиатурный фокус в узком окне и busy-блокировка во всех трёх разделах.
+
+Release-сборка — **0 ошибок/предупреждений**. Итоговая выбранная выборка: **80 SQLite/файловых + 30 клиентских = 110 успешных**, **0 ошибок/пропусков**; полный набор не запускался. Из них 31 новый случай данных и 20 новых клиентских, плюс расширение прежнего STA-теста. Результаты: `artifacts/test-results/registration-numbers-implementation-20261116/{build-verified.log,data-final.trx,client-verified.trx,diff-check.log}`. `git diff --check` и отдельная whitespace-проверка двух новых файлов прошли. Снимки `screenshots/Editor-manual-number-{incoming,outgoing,memo}.png` просмотрены: год/ручной номер и отдельный код видны, пояснение помещается в узком окне; у новой карточки ненужное действие исправления скрыто до сохранения.
+
+Промежуточный `client.trx` обнаружил ошибку новой тестовой фикстуры: после синтетического `Apply` оставался dirty-флаг, поэтому исправление закономерно было недоступно. Фикстура теперь моделирует завершённое сохранение. `client-final.trx` затем остановился на прежнем assertion нативного `IsMouseOver`; этот тест не изменялся, полный выбранный повтор `client-verified.trx` прошёл **30/30**. Промежуточные результаты сохранены, не заменяют итоговые.
+
+**Допущение UX:** ручной номер при смене года сохраняется без дополнительного модального подтверждения; новый год и напоминание показаны рядом с полем, замена возможна только явной кнопкой. Существующие семидневные исправления/причины/архив/удаление, файловые ключи и подтверждения папок не менялись. Рабочая конфигурация/БД/вложения не открывались, коммитов нет. Полный набор, настоящий SMB/ACL, физический принтер/Office и ручная приёмка не проверялись. Инструмент независимого review в этой субсессии недоступен; собственная сверка связанных вызовов не выдаётся за независимый аудит.
+
+Воспроизведение только выбранной выборки:
+
+```powershell
+dotnet build Journal.sln -c Release --no-restore --nologo
+$data = 'FullyQualifiedName~RegistrationNumberTests|FullyQualifiedName~RegistrationCorrectionTests|FullyQualifiedName~OutgoingDocumentTests|FullyQualifiedName~MemoDocumentTests|FullyQualifiedName~BackupTests.WAL_snapshot_restores_all_journals'
+$client = 'FullyQualifiedName~RegistrationNumberClientTests|FullyQualifiedName~OutgoingClientTests|FullyQualifiedName~MemoClientTests|FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_blocks_editing|FullyQualifiedName~ClientTests.Editor_separates_registration_correction'
+dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $data
+dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter $client
+git diff --check
+```
+
 ## Фильтр «Общая копия» — 15.11.2026
 
 Release-сборка решения — **0 ошибок/предупреждений**. Выбранные **20 SQLite/файловых + 7 клиентских = 27 успешных**, **0 ошибок/пропусков**; полный набор не запускался. Из них 14 новых случаев данных и 3 клиентских, остальные — связанные регрессии, включая STA-загрузку окон. Результаты: `artifacts/test-results/shared-copy-filter-20261115/{build.log,build-final.log,data.trx,client.trx}`; сохранены синтетические UI-снимки в `screenshots/`. `git diff --check` и отдельная проверка whitespace новых тестовых файлов прошли.
