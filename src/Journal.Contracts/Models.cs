@@ -7,6 +7,7 @@ public sealed record EmployeeInfo(Guid Id, string FullName, bool IsActive)
 }
 public sealed record EmployeeWrite(string FullName, bool IsActive);
 public sealed record Assignment(Guid EmployeeId, DateOnly? TransferDate);
+public sealed record BusinessTrip(Guid? EmployeeId = null, string FullName = "", DateOnly? From = null, DateOnly? To = null, string City = "", string Organization = "");
 public sealed record AttachmentInfo(Guid Id, string FileName, long Size, DateTimeOffset AddedAt)
 {
     public string CopyStatus { get; init; } = "Только локально";
@@ -32,9 +33,10 @@ public sealed record SharedFolderMove(int Version, string SourceFolder, string T
 public static class Registration
 {
     public static IReadOnlyList<string> Codes { get; } = Array.AsReadOnly(new[] { "01", "02", "03", "04", "05", "06", "07" });
-    public static string Display(string code, long number) => string.IsNullOrEmpty(code)
+    public static string Display(string code, long number, bool tripOrder = false) => tripOrder
+        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-л" : string.IsNullOrEmpty(code)
         ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : code + "/" + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    public static string Folder(string code, long number) => Display(code, number).Replace('/', '-');
+    public static string Folder(string code, long number, bool tripOrder = false) => Display(code, number, tripOrder).Replace('/', '-');
 }
 
 public static class Memo
@@ -56,8 +58,26 @@ public static class Memo
     }
 }
 
+public static class OrganizationOrder
+{
+    public const string Folder = "Приказы организации";
+}
+
+public static class TripOrder
+{
+    public const string Folder = "Приказы о командировках";
+    public const string DefaultTitle = "О командировании";
+    public static string PersonName(string name) => string.Join(" ", name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    public static string PersonKey(string name) => PersonName(name).ToUpperInvariant();
+}
+
 public sealed class DocumentWrite
 {
+    public bool IsTripOrder { get; set; }
+    public List<BusinessTrip> Trips { get; set; } = [];
+    public bool IsOrder { get; set; }
+    public Guid? DeveloperId { get; set; }
+    public string? Developer { get; set; } = "";
     public bool IsMemo { get; set; }
     public string MemoType { get; set; } = "";
     public Guid? AuthorId { get; set; }
@@ -83,6 +103,11 @@ public sealed class DocumentWrite
 public sealed class DocumentDetail
 {
     public Guid Id { get; set; }
+    public bool IsTripOrder { get; set; }
+    public List<BusinessTrip> Trips { get; set; } = [];
+    public bool IsOrder { get; set; }
+    public Guid? DeveloperId { get; set; }
+    public string Developer { get; set; } = "";
     public bool IsMemo { get; set; }
     public string MemoType { get; set; } = "";
     public Guid? AuthorId { get; set; }
@@ -94,8 +119,8 @@ public sealed class DocumentDetail
     public string NomenclatureCode { get; set; } = "";
     public string Recipient { get; set; } = "";
     public string Executor { get; set; } = "";
-    public string DisplayNumber => Registration.Display(NomenclatureCode, Number);
-    public string FolderName => Registration.Folder(NomenclatureCode, Number);
+    public string DisplayNumber => Registration.Display(NomenclatureCode, Number, IsTripOrder);
+    public string FolderName => Registration.Folder(NomenclatureCode, Number, IsTripOrder);
     public long Number { get; set; }
     public int Year { get; set; }
     public DateOnly RegistrationDate { get; set; }
@@ -116,6 +141,14 @@ public sealed record DocumentRow(Guid Id, long Number, int Year, DateOnly Regist
     DateOnly? IncomingDate, string IncomingNumber, string Sender, string Title, string Content,
     string Employees, bool IsArchived, int Version)
 {
+    public bool IsTripOrder { get; init; }
+    public string TripEmployee { get; init; } = "";
+    public DateOnly? TripFrom { get; init; }
+    public DateOnly? TripTo { get; init; }
+    public string TripCity { get; init; } = "";
+    public string TripOrganization { get; init; } = "";
+    public bool IsOrder { get; init; }
+    public string Developer { get; init; } = "";
     public bool IsMemo { get; init; }
     public string MemoType { get; init; } = "";
     public string MemoTypeName => Memo.TypeName(MemoType);
@@ -129,12 +162,20 @@ public sealed record DocumentRow(Guid Id, long Number, int Year, DateOnly Regist
     public string NomenclatureCode { get; init; } = "";
     public string Recipient { get; init; } = "";
     public string Executor { get; init; } = "";
-    public string DisplayNumber => Registration.Display(NomenclatureCode, Number);
+    public string DisplayNumber => Registration.Display(NomenclatureCode, Number, IsTripOrder);
 }
 public sealed record Page<T>(List<T> Items, long Total, int PageNumber, int PageSize);
 
 public sealed class DocumentFilter
 {
+    public bool IsTripOrder { get; set; }
+    public string? TripEmployee { get; set; }
+    public DateOnly? TripFrom { get; set; }
+    public DateOnly? TripTo { get; set; }
+    public string? TripCity { get; set; }
+    public string? TripOrganization { get; set; }
+    public bool IsOrder { get; set; }
+    public string? Developer { get; set; }
     public bool IsMemo { get; set; }
     public string? MemoType { get; set; }
     public Guid? AuthorId { get; set; }
@@ -179,9 +220,11 @@ public sealed class AuditFilter
 public sealed record AuditRow(long Id, Guid? DocumentId, int? Year, long? Number,
     DateTimeOffset At, string Actor, string Action, string Data)
 {
+    public bool IsTripOrder { get; init; }
+    public bool IsOrder { get; init; }
     public bool IsMemo { get; init; }
     public bool IsOutgoing { get; init; }
     public string NomenclatureCode { get; init; } = "";
-    public string DisplayNumber => Number.HasValue ? Registration.Display(NomenclatureCode, Number.Value) : "";
-    public string Section => IsMemo ? Memo.Folder : IsOutgoing ? "Исходящие" : "Входящие / общее";
+    public string DisplayNumber => Number.HasValue ? Registration.Display(NomenclatureCode, Number.Value, IsTripOrder) : "";
+    public string Section => IsTripOrder ? TripOrder.Folder : IsOrder ? OrganizationOrder.Folder : IsMemo ? Memo.Folder : IsOutgoing ? "Исходящие" : "Входящие / общее";
 }

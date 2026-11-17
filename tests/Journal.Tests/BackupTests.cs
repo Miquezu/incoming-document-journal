@@ -51,6 +51,9 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var incoming = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), Title = "Входящее" });
         var outgoing = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsOutgoing = true, NomenclatureCode = "07", Title = "Исходящее" });
         var memo = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsMemo = true, MemoType = "report", AuthorId = employee.Id, Title = "Докладная" });
+        var order = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsOrder = true, DeveloperId = employee.Id, Title = "Приказ" });
+        var tripOrder = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsTripOrder = true, Title = TripOrder.DefaultTitle,
+            Trips = [new(employee.Id, From: new(2230, 2, 1), City: "Тверь"), new(FullName: "Внешний командируемый", To: new(2230, 3, 1), Organization: "ООО Пример")] });
         var shared = Path.Combine(data.Root, "shared-canary"); Directory.CreateDirectory(shared);
         var sharedFile = Path.Combine(shared, "не-изменять.txt"); await File.WriteAllTextAsync(sharedFile, "Внешняя копия");
         await journal.SetRegisteredMailRoot(shared);
@@ -68,14 +71,14 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var history = (await journal.History(new())).Total;
         var archive = Path.Combine(data.Root, "complete.journalbackup");
         var result = await journal.CreateBackup(archive);
-        Assert.Equal(3, result.AttachmentCount); Assert.Same(result, journal.LastBackup);
+        Assert.Equal(5, result.AttachmentCount); Assert.Same(result, journal.LastBackup);
         Assert.InRange(result.CreatedAtUtc, DateTimeOffset.UtcNow.AddMinutes(-1), result.VerifiedAtUtc);
         Assert.Equal(dbBefore, ReadShared(data.Source.DatabasePath));
         Assert.Equal(walBefore, ReadShared(data.Source.DatabasePath + "-wal"));
         Assert.Empty(Directory.GetFiles(data.Root, "*.part")); Assert.Empty(Directory.GetDirectories(data.Root, ".documentjournal-backup-*"));
         using (var zip = ZipFile.OpenRead(archive))
         {
-            Assert.Equal(5, zip.Entries.Count);
+            Assert.Equal(7, zip.Entries.Count);
             using var snapshot = zip.GetEntry("journal.db")!.Open();
             var header = new byte[100]; snapshot.ReadExactly(header);
             Assert.Equal(1, header[18]); Assert.Equal(1, header[19]);
@@ -84,7 +87,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var output = Path.Combine(data.Root, "restored");
         var archiveBefore = File.ReadAllBytes(archive);
         var restored = await journal.RestoreBackup(archive, output);
-        Assert.Equal(result.CreatedAtUtc, restored.CreatedAtUtc); Assert.Equal(3, restored.AttachmentCount);
+        Assert.Equal(result.CreatedAtUtc, restored.CreatedAtUtc); Assert.Equal(5, restored.AttachmentCount);
         Assert.Same(result, journal.LastBackup);
         Assert.True(File.Exists(Path.Combine(output, "RESTORE-VERIFIED.txt")));
         Assert.Equal(archiveBefore, File.ReadAllBytes(archive));
@@ -93,14 +96,18 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var restoredSource = new Db("Data Source=" + Path.Combine(output, "journal.db"));
         await using (var db = restoredSource.CreateDbContext())
         {
-            Assert.Equal(3, await db.Documents.CountAsync()); Assert.False(await db.Documents.AnyAsync(d => d.Id == newer.Id));
+            Assert.Equal(5, await db.Documents.CountAsync()); Assert.False(await db.Documents.AnyAsync(d => d.Id == newer.Id));
             Assert.Equal(history, await db.Audit.LongCountAsync());
             Assert.Equal(shared, (await db.RegisteredMailSettings.SingleAsync()).Root);
             Assert.Equal(1, (await db.AnnualCounters.SingleAsync()).LastNumber);
             Assert.Equal(1, (await db.OutgoingAnnualCounters.SingleAsync()).LastNumber);
             Assert.Equal(1, (await db.MemoAnnualCounters.SingleAsync()).LastNumber);
+            Assert.Equal(1, (await db.OrderAnnualCounters.SingleAsync()).LastNumber);
+            Assert.Equal(employee.Id, (await db.Documents.SingleAsync(d => d.IsOrder)).DeveloperId);
+            Assert.Equal(1, (await db.TripOrderAnnualCounters.SingleAsync()).LastNumber);
+            Assert.Equal(tripOrder.Trips, (await new DocumentStore(restoredSource).Get(tripOrder.Id)).Trips);
         }
-        foreach (var document in new[] { incoming, outgoing, memo })
+        foreach (var document in new[] { incoming, outgoing, memo, order, tripOrder })
         {
             var attachment = Assert.Single(document.Attachments);
             Assert.Equal(new byte[] { 0, 1, 2, 3, 255 }, File.ReadAllBytes(Path.Combine(output, "files", document.Id.ToString("N"), attachment.Id.ToString("N"))));
@@ -182,7 +189,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                         "missing-trigger" => "DROP TRIGGER reserve_registration_insert;",
                         "altered-trigger" => "DROP TRIGGER reserve_registration_insert; CREATE TRIGGER reserve_registration_insert BEFORE INSERT ON documents BEGIN SELECT 1; END;",
                         "extra-trigger" => "CREATE TRIGGER evil BEFORE INSERT ON employees BEGIN SELECT randomblob(1000000000); END;",
-                        "missing-index" => "DROP INDEX IX_documents_is_memo_is_outgoing_registration_year_registration_number;",
+                        "missing-index" => "DROP INDEX IX_documents_is_trip_order_is_order_is_memo_is_outgoing_registration_year_registration_number;",
                         "altered-table" => "ALTER TABLE documents ADD COLUMN untrusted TEXT;",
                         "recursive-history-view" => RecursiveView("__EFMigrationsHistory", "MigrationId"),
                         "recursive-audit-view" => RecursiveView("audit", "id"),
@@ -374,7 +381,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Equal(new byte[] { 0, 1, 2, 3, 255 }, File.ReadAllBytes(Path.Combine(folder, first.ToString("N"))));
     }
 
-    [Theory][InlineData("reserve_registration_insert")][InlineData("protect_audit_delete")]
+    [Theory][InlineData("reserve_registration_insert")][InlineData("protect_audit_delete")][InlineData("reserve_order_insert")][InlineData("protect_order_reservation_delete")]
+    [InlineData("reserve_trip_order_insert")][InlineData("validate_trip_update")]
     public async Task Creation_rejects_a_live_test_schema_with_a_missing_required_trigger(string trigger)
     {
         var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal();
@@ -384,6 +392,10 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             {
                 "reserve_registration_insert" => "DROP TRIGGER reserve_registration_insert;",
                 "protect_audit_delete" => "DROP TRIGGER protect_audit_delete;",
+                "reserve_order_insert" => "DROP TRIGGER reserve_order_insert;",
+                "protect_order_reservation_delete" => "DROP TRIGGER protect_order_reservation_delete;",
+                "reserve_trip_order_insert" => "DROP TRIGGER reserve_trip_order_insert;",
+                "validate_trip_update" => "DROP TRIGGER validate_trip_update;",
                 _ => throw new ArgumentException("Unknown test trigger.")
             });
         var path = Path.Combine(data.Root, "rejected.journalbackup");
@@ -405,6 +417,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         foreach (var value in new[] { "'2026-02-30'", "'0000-01-01'", "'10000-01-01'", "''", "X'323032362D30312D3031'" })
             yield return ["documents", "incoming_date", value];
         yield return ["document_employees", "transfer_date", "'2026-02-30'"];
+        yield return ["document_trips", "trip_from", "'2026-02-30'"];
+        yield return ["document_trips", "trip_to", "'2026-02-30'"];
         yield return ["documents", "version", "2147483648"];
         yield return ["users", "failed_attempts", "-2147483649"];
         yield return ["audit", "registration_year", "2147483648"];
@@ -518,6 +532,20 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
     [InlineData("UPDATE registered_mail_folders SET move_year=10000,move_number=1;")]
     [InlineData("UPDATE registered_mail_folders SET owner_year=1900,owner_number=0;")]
     [InlineData("UPDATE users SET failed_attempts=-1;")]
+    [InlineData("UPDATE documents SET developer='Одновременно с сотрудником' WHERE is_order=1;")]
+    [InlineData("UPDATE documents SET is_order=1 WHERE is_memo=1;")]
+    [InlineData("UPDATE documents SET content='Недопустимое содержание' WHERE is_order=1;")]
+    [InlineData("UPDATE audit SET is_order=1 WHERE is_memo=1;")]
+    [InlineData("DELETE FROM order_registration_reservations;")]
+    [InlineData("DELETE FROM order_annual_counters;")]
+    [InlineData("UPDATE registered_mail_folders SET is_order=1;")]
+    [InlineData("DELETE FROM trip_order_registration_reservations;")]
+    [InlineData("DELETE FROM trip_order_annual_counters;")]
+    [InlineData("UPDATE documents SET is_trip_order=1 WHERE is_order=1;")]
+    [InlineData("UPDATE documents SET content='Недопустимое содержание' WHERE is_trip_order=1;")]
+    [InlineData("UPDATE audit SET is_trip_order=1 WHERE is_memo=1;")]
+    [InlineData("UPDATE registered_mail_folders SET is_trip_order=1;")]
+    [InlineData("UPDATE document_trips SET document_id=(SELECT id FROM documents WHERE is_order=1);")]
     public async Task Invalid_domain_ranges_nullable_pairs_and_enum_combinations_are_not_verified(string sql)
     {
         var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal(); await SeedValueTables(data);
@@ -528,6 +556,41 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => journal.RestoreBackup(archive, destination).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Contains("Нарушены", error.Message);
         Assert.False(File.Exists(Path.Combine(destination, "RESTORE-VERIFIED.txt"))); Assert.False(Directory.Exists(Path.Combine(destination, "files")));
+    }
+
+    [Theory][InlineData("employee-free")][InlineData("employee-employee")][InlineData("free-free")]
+    public async Task Duplicate_trip_people_with_authentic_schema_and_rehashed_manifest_are_rejected_after_name_resolution(string kind)
+    {
+        var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal();
+        await journal.SaveEmployee(null, new("Иванов Иван", true)); var employee = Assert.Single(await journal.Employees());
+        Guid? otherId = null;
+        if (kind == "employee-employee")
+        {
+            await journal.SaveEmployee(null, new("Петров Пётр", true));
+            otherId = (await journal.Employees()).Single(e => e.Id != employee.Id).Id;
+        }
+        var document = await WithAttachment(journal, data.Root, new()
+        {
+            IsTripOrder = true, Title = TripOrder.DefaultTitle,
+            Trips = [new(kind == "free-free" ? null : employee.Id, kind == "free-free" ? employee.FullName : ""), new(otherId, otherId.HasValue ? "" : "Петров Пётр")]
+        });
+        var original = Path.Combine(data.Root, "people-original.journalbackup"); await journal.CreateBackup(original);
+        var entries = ReadZip(original);
+        var sql = kind == "free-free"
+            ? "UPDATE document_trips SET full_name='  пЕтРоВ\u00a0 \u00a0ПЁТР ' WHERE position=0;"
+            : $"UPDATE employees SET full_name='  пЕтРоВ\u00a0 \u00a0ПЁТР ' WHERE id='{employee.Id.ToString("D").ToUpperInvariant()}';";
+        MutateValues(entries, Path.Combine(data.Root, "duplicate-people.db"), sql);
+        var damaged = Path.Combine(data.Root, "duplicate-people.journalbackup"); WriteZip(damaged, entries, null);
+        var bytes = File.ReadAllBytes(damaged); var last = journal.LastBackup; var history = (await journal.History(new())).Total;
+        var destination = Path.Combine(data.Root, "duplicate-people-rejected");
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => journal.RestoreBackup(damaged, destination).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains("Нарушены", error.Message);
+        Assert.False(File.Exists(Path.Combine(destination, "RESTORE-VERIFIED.txt"))); Assert.False(Directory.Exists(Path.Combine(destination, "files")));
+        Assert.Equal(bytes, File.ReadAllBytes(damaged)); Assert.Same(last, journal.LastBackup);
+        Assert.Equal(document.Trips, (await journal.GetDocument(document.Id)).Trips);
+        Assert.Equal(employee, (await journal.Employees()).Single(e => e.Id == employee.Id));
+        Assert.Equal(history, (await journal.History(new())).Total);
+        await journal.RestoreBackup(original, Path.Combine(data.Root, "valid-people-restored"));
     }
 
     [Fact] public async Task Scalar_scan_does_not_stop_at_a_first_row_or_page()
@@ -565,18 +628,19 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                     sql.AppendLine($"UPDATE \"{table.Name}\" SET \"{column.Name}\"={ticks.ToString(CultureInfo.InvariantCulture)};");
         sql.AppendLine($"""
             UPDATE documents SET registration_year={year},registration_number=9223372036854775807,
-                registration_date='{(maximum ? "9999-12-31" : "1900-01-01")}',incoming_date=CASE WHEN is_memo=0 THEN '{date}' END,version=2147483647;
+                registration_date='{(maximum ? "9999-12-31" : "1900-01-01")}',incoming_date=CASE WHEN is_memo=0 AND is_order=0 AND is_trip_order=0 THEN '{date}' END,version=2147483647;
             UPDATE documents SET amount_kopecks=9223372036854775807 WHERE memo_type='payment';
             UPDATE document_employees SET transfer_date='{date}';
+            UPDATE document_trips SET trip_from='{date}',trip_to='{date}';
             UPDATE audit SET registration_year=CASE WHEN registration_year IS NOT NULL THEN {year} END,
                 registration_number=CASE WHEN registration_number IS NOT NULL THEN 9223372036854775807 END;
             UPDATE registered_mail_folders SET registration_year={year},registration_number=9223372036854775807,
                 owner_year={year},owner_number=9223372036854775807,move_year={year},move_number=9223372036854775807,move_code='';
             UPDATE users SET failed_attempts=2147483647;
             """);
-        foreach (var table in new[] { "annual_counters", "outgoing_annual_counters", "memo_annual_counters" })
+        foreach (var table in new[] { "annual_counters", "outgoing_annual_counters", "memo_annual_counters", "order_annual_counters", "trip_order_annual_counters" })
             sql.AppendLine($"UPDATE {table} SET year={year},last_number=9223372036854775807;");
-        foreach (var table in new[] { "registration_reservations", "outgoing_registration_reservations", "memo_registration_reservations" })
+        foreach (var table in new[] { "registration_reservations", "outgoing_registration_reservations", "memo_registration_reservations", "order_registration_reservations", "trip_order_registration_reservations" })
             sql.AppendLine($"UPDATE {table} SET year={year},number=9223372036854775807;");
         MutateValues(entries, Path.Combine(data.Root, "boundaries.db"), sql.ToString());
         var archive = Path.Combine(data.Root, "boundaries.journalbackup"); WriteZip(archive, entries, null);
@@ -585,7 +649,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.True(File.Exists(Path.Combine(destination, "RESTORE-VERIFIED.txt")));
         var restored = new Db("Data Source=" + Path.Combine(destination, "journal.db"));
         await using var db = restored.CreateDbContext();
-        var documents = await db.Documents.AsNoTracking().ToListAsync(); Assert.Equal(3, documents.Count);
+        var documents = await db.Documents.AsNoTracking().ToListAsync(); Assert.Equal(5, documents.Count);
         foreach (var document in documents)
         {
             Assert.Equal(year, document.RegistrationYear); Assert.Equal(long.MaxValue, document.RegistrationNumber);
@@ -595,7 +659,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var payment = documents.Single(d => d.IsMemo);
         Assert.Equal(long.MaxValue, payment.AmountKopecks); Assert.Null(payment.IncomingDate); Assert.Null(payment.TransferredToId);
         Assert.Equal(long.MaxValue, Memo.ParseAmount(Memo.Amount(payment.AmountKopecks)));
-        Assert.Equal(DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture), documents.First(d => !d.IsMemo).IncomingDate);
+        Assert.Equal(DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture), documents.First(d => !d.IsMemo && !d.IsOrder && !d.IsTripOrder).IncomingDate);
         Assert.Equal(int.MaxValue, (await db.Users.SingleAsync()).FailedAttempts);
         Assert.Equal(ticks, (await db.Sessions.SingleAsync()).ExpiresAt.UtcTicks);
         Assert.Single(await db.Employees.ToListAsync()); Assert.Single(await db.DocumentUsers.ToListAsync());
@@ -605,6 +669,9 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Single(await db.RegisteredMailSettings.ToListAsync()); Assert.Single(await db.RegisteredMailFolders.ToListAsync());
         Assert.Single(await db.AnnualCounters.ToListAsync()); Assert.Single(await db.OutgoingAnnualCounters.ToListAsync()); Assert.Single(await db.MemoAnnualCounters.ToListAsync());
         Assert.Single(await db.RegistrationReservations.ToListAsync()); Assert.Single(await db.OutgoingRegistrationReservations.ToListAsync()); Assert.Single(await db.MemoRegistrationReservations.ToListAsync());
+        Assert.Single(await db.OrderAnnualCounters.ToListAsync()); Assert.Single(await db.OrderRegistrationReservations.ToListAsync());
+        Assert.Single(await db.TripOrderAnnualCounters.ToListAsync()); Assert.Single(await db.TripOrderRegistrationReservations.ToListAsync());
+        Assert.Equal(DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture), (await db.DocumentTrips.SingleAsync()).From);
     }
 
     [Theory][InlineData("registration_date", "'2026-99-99'")][InlineData("created_at", "-1")][InlineData("updated_at", "3155378976000000000")]
@@ -663,6 +730,9 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             RegistrationDate = new(2026, 1, 1), IsMemo = true, MemoType = "payment", AuthorId = employee.Id,
             PaymentRecipient = "Получатель", AmountKopecks = 1
         });
+        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), IsOrder = true, DeveloperId = employee.Id, Title = "Приказ" });
+        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), IsTripOrder = true, Title = TripOrder.DefaultTitle,
+            Trips = [new(employee.Id)] });
         await using var db = data.Source.CreateDbContext();
         var user = new User { Login = "legacy-test", FullName = "Наследуемый тестовый пользователь" };
         db.Users.Add(user); db.Sessions.Add(new() { UserId = user.Id, TokenHash = "synthetic-token", ExpiresAt = DateTimeOffset.UtcNow });

@@ -291,7 +291,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         await using var db = data.Source.CreateDbContext(); Assert.False(db.Database.HasPendingModelChanges());
         Assert.Equal(documentRootPage, await db.Database.SqlQueryRaw<long>("SELECT rootpage AS Value FROM sqlite_schema WHERE name='documents'").SingleAsync());
         Assert.Equal(auditRootPage, await db.Database.SqlQueryRaw<long>("SELECT rootpage AS Value FROM sqlite_schema WHERE name='audit'").SingleAsync());
-        Assert.Equal(new[] { "author_id", "transferred_to_id" }, await db.Database.SqlQueryRaw<string>(
+        Assert.Equal(new[] { "author_id", "developer_id", "transferred_to_id" }, await db.Database.SqlQueryRaw<string>(
             """SELECT "from" AS Value FROM pragma_foreign_key_list('documents') WHERE "table"='employees' AND on_delete='RESTRICT' ORDER BY "from" """).ToArrayAsync());
         Assert.Equal("opaque-hash", (await db.Users.FindAsync(user))!.PasswordHash); Assert.False((await db.Documents.FindAsync(incoming))!.AllUsers);
         Assert.Equal(user, (await db.DocumentUsers.SingleAsync()).UserId);

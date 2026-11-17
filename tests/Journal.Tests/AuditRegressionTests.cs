@@ -33,7 +33,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
             await journal.SaveEmployee(null, new("Синтетический автор", true));
             author = (await journal.Employees()).Single().Id;
         }
-        return await journal.Save(null, new() { RegistrationDate = new(2480, 1, 1), IsOutgoing = kind == "outgoing",
+        return await journal.Save(null, new() { RegistrationDate = new(2480, 1, 1), IsOrder = kind == "order", IsOutgoing = kind == "outgoing",
             NomenclatureCode = kind == "outgoing" ? "01" : "", IsMemo = kind == "memo",
             MemoType = kind == "memo" ? "report" : "", AuthorId = author, Title = "Синтетический документ" });
     }
@@ -46,7 +46,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
         var d = await Save(journal, kind);
         var file = Path.Combine(data.Root, "synthetic.bin"); File.WriteAllBytes(file, [1, 2, 255]);
         await journal.Upload(d.Id, d.Version, file); d = await journal.GetDocument(d.Id);
-        var copyRoot = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo);
+        var copyRoot = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder);
         Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, copyRoot));
         var year = sameYear ? 2480 : 2481;
         d = await journal.CorrectRegistration(d.Id, new(new(year, 2, 3), year, 25, "Исправление до первого копирования", d.Version, true)
@@ -58,7 +58,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     {
         await using var db = source.CreateDbContext();
         var plan = (await db.RegisteredMailFolders.FindAsync(id))!;
-        var prefix = plan.IsMemo ? "DocumentJournal/memo/1" : plan.NomenclatureCode.Length != 0 ? "DocumentJournal/outgoing/1" : "DocumentJournal/1";
+        var prefix = plan.IsOrder ? "DocumentJournal/order/1" : plan.IsMemo ? "DocumentJournal/memo/1" : plan.NomenclatureCode.Length != 0 ? "DocumentJournal/outgoing/1" : "DocumentJournal/1";
         var registration = plan.NomenclatureCode.Length != 0 ? $"{plan.Year}/{plan.NomenclatureCode}/{plan.Number}" : $"{plan.Year}/{plan.Number}";
         return Encoding.UTF8.GetBytes($"{prefix}\n{plan.Token}\n{id:D}\n{registration}\n");
     }
@@ -137,7 +137,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
         await data.Source.Initialize(TimeSpan.FromSeconds(1));
     }
 
-    [Theory][InlineData("incoming")][InlineData("outgoing")][InlineData("memo")]
+    [Theory][InlineData("incoming")][InlineData("outgoing")][InlineData("memo")][InlineData("order")]
     public async Task Stage_with_a_captured_ID_is_not_a_substitute_for_a_missing_original(string kind)
     {
         var data = await OfflinePlan(kind); using var journal = data.Journal;
@@ -170,6 +170,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     [Theory]
     [InlineData("incoming", false)][InlineData("outgoing", false)][InlineData("memo", false)]
     [InlineData("incoming", true)][InlineData("outgoing", true)][InlineData("memo", true)]
+    [InlineData("order", false)][InlineData("order", true)]
     public async Task Never_created_offline_folder_stays_pending_without_creating_or_claiming_paths_after_restart(string kind, bool sameYear)
     {
         var data = await OfflinePlan(kind, sameYear); var id = data.Document.Id; var request = data.Request;
@@ -206,12 +207,13 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     [Theory]
     [InlineData("incoming", false)][InlineData("outgoing", false)][InlineData("memo", false)]
     [InlineData("incoming", true)][InlineData("outgoing", true)][InlineData("memo", true)]
+    [InlineData("order", false)][InlineData("order", true)]
     public async Task Previously_created_missing_folder_is_not_replaced_even_after_FolderReady_was_reset(string kind, bool missingYear)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var incoming = Path.Combine(data.Root, "Входящие"); Directory.CreateDirectory(incoming);
         await journal.SetRegisteredMailRoot(incoming);
-        var d = await Save(journal, kind); var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo);
+        var d = await Save(journal, kind); var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder);
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root)); d = await journal.GetDocument(d.Id);
         var old = d.SharedCopy!.Folder; var marker = Path.Combine(old, RegisteredMailStore.OwnerFile);
         File.Move(marker, marker + ".held");
@@ -233,6 +235,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     [InlineData("incoming", "target")][InlineData("outgoing", "target")][InlineData("memo", "target")]
     [InlineData("incoming", "stage")][InlineData("outgoing", "stage")][InlineData("memo", "stage")]
     [InlineData("incoming", "source")][InlineData("outgoing", "source")][InlineData("memo", "source")]
+    [InlineData("order", "target")][InlineData("order", "stage")][InlineData("order", "source")]
     public async Task Unconfirmed_root_move_does_not_claim_existing_directories_even_with_the_exact_marker(string kind, string occupied)
     {
         var data = await OfflinePlan(kind); using var journal = data.Journal;
@@ -274,6 +277,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
 
     [Theory][InlineData("Исходящая почта")][InlineData("Служебные и докладные записки")]
     [InlineData("ИСХОДЯЩАЯ ПОЧТА\\")][InlineData("СЛУЖЕБНЫЕ И ДОКЛАДНЫЕ ЗАПИСКИ\\")]
+    [InlineData("Приказы организации")][InlineData("ПРИКАЗЫ ОРГАНИЗАЦИИ\\")]
     public async Task Reserved_incoming_roots_are_rejected_without_changing_settings_or_audit(string name)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
@@ -287,6 +291,8 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     [Theory]
     [InlineData("incoming", "Исходящая почта")][InlineData("outgoing", "Исходящая почта")][InlineData("memo", "Исходящая почта")]
     [InlineData("incoming", "Служебные и докладные записки")][InlineData("outgoing", "Служебные и докладные записки")][InlineData("memo", "Служебные и докладные записки")]
+    [InlineData("incoming", "Приказы организации")][InlineData("outgoing", "Приказы организации")][InlineData("memo", "Приказы организации")]
+    [InlineData("order", "Исходящая почта")][InlineData("order", "Служебные и докладные записки")][InlineData("order", "Приказы организации")]
     public async Task Previously_saved_reserved_setting_cannot_create_a_binding_in_any_journal(string kind, string name)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
@@ -295,7 +301,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
         db.RegisteredMailSettings.Add(new() { Root = invalid + "\\" }); await db.SaveChangesAsync();
         Assert.Equal(invalid + "\\", await journal.RegisteredMailRoot()); // Settings can still open to fix a legacy value.
         var d = await Save(journal, kind);
-        var expected = kind == "memo" ? Path.Combine(data.Root, Memo.Folder)
+        var expected = kind == "order" ? Path.Combine(data.Root, OrganizationOrder.Folder) : kind == "memo" ? Path.Combine(data.Root, Memo.Folder)
             : kind == "outgoing" ? Path.Combine(data.Root, "Исходящая почта") : invalid;
         var error = await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, expected));
         Assert.Equal(400, error.Status); Assert.Contains("Корень входящих", error.Message);
@@ -304,24 +310,24 @@ public sealed class AuditRegressionTests(SqliteFixture f)
         Assert.Empty(Directory.GetFileSystemEntries(invalid));
         var corrected = Path.Combine(data.Root, "Исправленные входящие"); Directory.CreateDirectory(corrected);
         await journal.SetRegisteredMailRoot(corrected);
-        Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo)));
+        Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder)));
         Assert.False((await journal.GetDocument(d.Id)).SharedCopy!.NeedsRetry);
     }
 
-    [Theory][InlineData("incoming")][InlineData("outgoing")][InlineData("memo")]
+    [Theory][InlineData("incoming")][InlineData("outgoing")][InlineData("memo")][InlineData("order")]
     public void Excel_preserves_literal_SpreadsheetML_escape_sequences_in_all_journals(string kind)
     {
         const string text = " =1+1 <>& Ё 😀 _x0041_ _x0000_ _x000a_ _x005F_ _x005f_x0041_ _x0041_x0042_ _xFFFF__x1234_ _X0041_ _x123_ _x12GH_ ";
         var row = new DocumentRow(Guid.NewGuid(), 1, 2026, new(2026, 1, 1), null, text, text, text, text, text, false, 1)
-            { IsOutgoing = kind == "outgoing", NomenclatureCode = "01", Recipient = text, Executor = text,
+            { IsOrder = kind == "order", Developer = text, IsOutgoing = kind == "outgoing", NomenclatureCode = "01", Recipient = text, Executor = text,
                 IsMemo = kind == "memo", MemoType = "report", Author = text, TransferredTo = text, PaymentRecipient = text };
-        using var zip = new ZipArchive(new MemoryStream(ExcelExport.Create([row], row.IsOutgoing, row.IsMemo)));
+        using var zip = new ZipArchive(new MemoryStream(ExcelExport.Create([row], row.IsOutgoing, row.IsMemo, row.IsOrder)));
         using var sheet = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         var xml = XDocument.Load(sheet); var cells = xml.Descendants(ns + "row").Skip(1).Single().Elements(ns + "c").ToArray();
-        var title = cells[kind == "memo" ? 8 : 6].Value;
+        var title = cells[kind == "order" ? 3 : kind == "memo" ? 8 : 6].Value;
         Assert.Contains("_x005F_x005F_", title); Assert.Contains("_x005F_x0041_", title);
-        var textCells = kind == "memo" ? new[] { 4, 5, 6, 8 } : new[] { 4, 5, 6, 7, 11 };
+        var textCells = kind == "order" ? new[] { 3, 4 } : kind == "memo" ? new[] { 4, 5, 6, 8 } : new[] { 4, 5, 6, 7, 11 };
         foreach (var index in textCells)
         {
             var decoded = Regex.Replace(cells[index].Value, "_x([0-9a-fA-F]{4})_",

@@ -17,8 +17,10 @@ public partial class MainWindow : Window
     public MainWindow(LocalJournal journal)
     {
         vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm; sectionsReady = true;
+        Resources["SectionHeaderWidth"] = 120d;
+        SizeChanged += (_, _) => Resources["SectionHeaderWidth"] = ActualWidth < 700 ? 80d : 120d;
         UpdateSectionColumns();
-        vm.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo)) UpdateSectionColumns(); };
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo) or nameof(vm.IsOrder) or nameof(vm.IsTripOrder)) UpdateSectionColumns(); };
         Loaded += async (_, _) => await vm.Initialize();
         Closing += (_, e) => { if (vm.IsBusy) e.Cancel = true; };
     }
@@ -28,16 +30,21 @@ public partial class MainWindow : Window
         IncomingDateColumn.Visibility = IncomingNumberColumn.Visibility = SenderColumn.Visibility = vm.IsIncoming ? Visibility.Visible : Visibility.Collapsed;
         RecipientColumn.Visibility = ExecutorColumn.Visibility = vm.IsOutgoing ? Visibility.Visible : Visibility.Collapsed;
         MemoTypeColumn.Visibility = AuthorColumn.Visibility = TransferredToColumn.Visibility = PaymentRecipientColumn.Visibility = AmountColumn.Visibility = vm.IsMemo ? Visibility.Visible : Visibility.Collapsed;
-        EmployeesColumn.Visibility = vm.IsMemo ? Visibility.Collapsed : Visibility.Visible;
+        DeveloperColumn.Visibility = vm.IsOrder ? Visibility.Visible : Visibility.Collapsed;
+        TripEmployeeColumn.Visibility = TripFromColumn.Visibility = TripToColumn.Visibility = TripCityColumn.Visibility = TripOrganizationColumn.Visibility = vm.IsTripOrder ? Visibility.Visible : Visibility.Collapsed;
+        EmployeesColumn.Visibility = vm.IsMail ? Visibility.Visible : Visibility.Collapsed;
+        RegistrationDateColumn.Header = vm.IsTripOrder ? "Дата приказа" : "Регистрация";
         TitleColumn.Header = vm.TitleLabel;
     }
 
     private async void OnJournalTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab || (tab != JournalTab && tab != OutgoingTab && tab != MemoTab)) return;
+        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab || (tab != JournalTab && tab != OutgoingTab && tab != MemoTab && tab != OrdersTab && tab != TripOrdersTab)) return;
         // Reuse the existing journal workspace/actions; only the selected section and columns differ.
-        JournalTab.Content = null; OutgoingTab.Content = null; MemoTab.Content = null; tab.Content = JournalWorkspace;
-        if (tab == MemoTab) await vm.MemosCommand.ExecuteAsync(null);
+        JournalTab.Content = null; OutgoingTab.Content = null; MemoTab.Content = null; OrdersTab.Content = null; TripOrdersTab.Content = null; tab.Content = JournalWorkspace;
+        if (tab == TripOrdersTab) await vm.TripOrdersCommand.ExecuteAsync(null);
+        else if (tab == OrdersTab) await vm.OrdersCommand.ExecuteAsync(null);
+        else if (tab == MemoTab) await vm.MemosCommand.ExecuteAsync(null);
         else if (tab == OutgoingTab) await vm.OutgoingCommand.ExecuteAsync(null);
         else await vm.IncomingCommand.ExecuteAsync(null);
     }
@@ -49,7 +56,7 @@ public partial class MainWindow : Window
         {
             var document = id.HasValue ? await vm.Journal.GetDocument(id.Value) : null;
             var staff = await vm.Journal.Employees();
-            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo);
+            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder);
             await editor.RegistrationSuggestionTask;
             new DocumentEditorWindow(editor) { Owner = this }.ShowDialog();
         });
@@ -62,7 +69,7 @@ public partial class MainWindow : Window
     private void OnFocusSearch(object sender, ExecutedRoutedEventArgs e)
     {
         if (vm.IsBusy) return;
-        Tabs.SelectedItem = vm.IsMemo ? MemoTab : vm.IsOutgoing ? OutgoingTab : JournalTab;
+        Tabs.SelectedItem = vm.IsTripOrder ? TripOrdersTab : vm.IsOrder ? OrdersTab : vm.IsMemo ? MemoTab : vm.IsOutgoing ? OutgoingTab : JournalTab;
         Tabs.UpdateLayout(); SearchBox.Focus(); SearchBox.SelectAll();
     }
     private void OnFilters(object sender, RoutedEventArgs e)
@@ -118,25 +125,44 @@ public partial class MainWindow : Window
             var dialog = new PrintDialog();
             dialog.PrintTicket.PageOrientation = PageOrientation.Landscape;
             if (dialog.ShowDialog() != true) return;
-            var document = new FlowDocument { FontFamily = new FontFamily("Segoe UI"), FontSize = 10, PagePadding = new Thickness(20),
-                PageWidth = dialog.PrintableAreaWidth, PageHeight = dialog.PrintableAreaHeight, ColumnWidth = dialog.PrintableAreaWidth };
-            document.Blocks.Add(new Paragraph(new Bold(new Run($"{vm.WindowTitle} · {DateTime.Now:dd.MM.yyyy HH:mm} · записей: {rows.Count}"))));
-            var table = new Table { CellSpacing = 0 };
-            foreach (var width in new[] { 65, 75, 110, 130, 300, 170, 45 }) table.Columns.Add(new TableColumn { Width = new GridLength(width, GridUnitType.Star) });
-            var group = new TableRowGroup(); table.RowGroups.Add(group);
-            group.Rows.Add(PrintRow(vm.AppliedFilter.IsMemo
-                ? ["№ / год", "Регистрация", "Тип / автор", "Кому передана", "Платёж / общая сумма", "Тема", "Архив"]
-                : vm.AppliedFilter.IsOutgoing
-                ? ["№ / год", "Дата", "ФИО исполнителя", "Кому", "Тема / содержание", "Сотрудники / передача", "Архив"]
-                : ["№/год", "Регистрация", "Входящий", "Отправитель", "Название / содержание", "Сотрудники / передача", "Архив"], true));
-            foreach (var row in rows)
-                group.Rows.Add(PrintRow(PrintValues(row), false));
-            document.Blocks.Add(table);
+            var document = CreatePrintDocument(rows, vm.AppliedFilter, vm.WindowTitle, new Size(dialog.PrintableAreaWidth, dialog.PrintableAreaHeight));
             dialog.PrintDocument(((IDocumentPaginatorSource)document).DocumentPaginator, vm.WindowTitle);
         });
     }
 
-    internal static string[] PrintValues(DocumentRow row) => row.IsMemo
+    internal static FlowDocument CreatePrintDocument(IReadOnlyList<DocumentRow> rows, DocumentFilter filter, string title, Size pageSize)
+    {
+        var document = new FlowDocument { FontFamily = new FontFamily("Segoe UI"), FontSize = 10, PagePadding = new Thickness(20),
+            PageWidth = pageSize.Width, PageHeight = pageSize.Height, ColumnWidth = pageSize.Width };
+        document.Blocks.Add(new Paragraph(new Bold(new Run($"{title} · {DateTime.Now:dd.MM.yyyy HH:mm} · записей: {rows.Count}"))));
+        var table = new Table { CellSpacing = 0, Margin = new Thickness(0) };
+        var weights = filter.IsTripOrder ? new[] { 65, 75, 150, 150, 75, 75, 110, 170, 45 }
+            : filter.IsOrder ? new[] { 65, 75, 300, 170, 45 } : new[] { 65, 75, 110, 130, 300, 170, 45 };
+        var contentWidth = pageSize.Width - document.PagePadding.Left - document.PagePadding.Right;
+        var totalWeight = weights.Sum();
+        // FlowDocument tables interpret Star as percentages capped at 100, not Grid-style weights.
+        foreach (var weight in weights) table.Columns.Add(new TableColumn { Width = new GridLength(contentWidth * weight / totalWeight) });
+        var group = new TableRowGroup(); table.RowGroups.Add(group);
+        group.Rows.Add(PrintRow(filter.IsTripOrder
+            ? ["№ / год", "Дата приказа", "Название", "Командируемый", "Поездка с", "Поездка по", "Город", "Организация", "Архив"]
+            : filter.IsOrder
+            ? ["№ / год", "Регистрация", "Тема приказа", "Разработчик", "Архив"]
+            : filter.IsMemo
+            ? ["№ / год", "Регистрация", "Тип / автор", "Кому передана", "Платёж / общая сумма", "Тема", "Архив"]
+            : filter.IsOutgoing
+            ? ["№ / год", "Дата", "ФИО исполнителя", "Кому", "Тема / содержание", "Сотрудники / передача", "Архив"]
+            : ["№/год", "Регистрация", "Входящий", "Отправитель", "Название / содержание", "Сотрудники / передача", "Архив"], true));
+        foreach (var row in rows) group.Rows.Add(PrintRow(PrintValues(row), false));
+        document.Blocks.Add(table);
+        return document;
+    }
+
+    internal static string[] PrintValues(DocumentRow row) => row.IsTripOrder
+        ? [$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"), row.Title, row.TripEmployee,
+            row.TripFrom?.ToString("dd.MM.yyyy") ?? "", row.TripTo?.ToString("dd.MM.yyyy") ?? "", row.TripCity, row.TripOrganization, row.IsArchived ? "Да" : "Нет"]
+        : row.IsOrder
+        ? [$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"), row.Title, row.Developer, row.IsArchived ? "Да" : "Нет"]
+        : row.IsMemo
         ? [$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"), row.MemoTypeName + "\n" + row.Author,
             row.TransferredTo, row.PaymentRecipient + (row.AmountKopecks.HasValue ? "\n" + row.AmountRubles + " руб." : ""), row.Title, row.IsArchived ? "Да" : "Нет"]
         : [$"{row.DisplayNumber} / {row.Year}", row.RegistrationDate.ToString("dd.MM.yyyy"),

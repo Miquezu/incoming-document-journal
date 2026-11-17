@@ -7,7 +7,7 @@ namespace Journal.Client.Tests;
 public sealed class RegistrationNumberClientTests
 {
     private static DocumentEditorViewModel Editor(ClientDatabase data, string kind, IEnumerable<EmployeeInfo> staff) =>
-        new(data.Journal, null, staff, outgoing: kind == "outgoing", memo: kind is "payment" or "report");
+        new(data.Journal, null, staff, outgoing: kind == "outgoing", memo: kind is "payment" or "report", order: kind == "order", tripOrder: kind == "trip");
 
     private static void Complete(DocumentEditorViewModel vm, EmployeeInfo author, string kind)
     {
@@ -24,7 +24,8 @@ public sealed class RegistrationNumberClientTests
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Proposed_number_can_be_skipped_and_filled_later_and_saved_identity_is_locked(string kind)
     {
         using var data = new ClientDatabase(); var author = await Author(data);
@@ -46,11 +47,12 @@ public sealed class RegistrationNumberClientTests
         Assert.Equal("12", gap.RegistrationNumberText);
         gap.RegistrationNumberText = "10";
         await gap.SaveCommand.ExecuteAsync(null); Assert.Equal(10, gap.Current!.Number);
-        Assert.Equal(12, await data.Journal.NextRegistrationNumber(2300, vm.IsOutgoing, vm.IsMemo));
+        Assert.Equal(12, await data.Journal.NextRegistrationNumber(2300, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder));
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Year_follows_date_automatic_proposal_updates_but_manual_input_survives_inflight_lookups_and_explicit_refresh_is_required_to_replace_it(string kind)
     {
         using var data = new ClientDatabase();
@@ -81,7 +83,8 @@ public sealed class RegistrationNumberClientTests
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Stale_proposal_conflict_keeps_exact_number_fields_and_staged_files_until_explicit_refresh(string kind)
     {
         using var data = new ClientDatabase(); var author = await Author(data);
@@ -97,23 +100,24 @@ public sealed class RegistrationNumberClientTests
         Assert.Null(second.Current); Assert.True(second.IsDirty); Assert.True(second.CanSave); Assert.False(second.IsBusy);
         Assert.Equal("1", second.RegistrationNumberText); Assert.Single(second.Attachments);
         Assert.Contains("зарезервирован", second.RegistrationNumberError); Assert.Contains("не сохранена", second.State);
-        Assert.Equal(1, (await data.Journal.Search(new() { IsOutgoing = second.IsOutgoing, IsMemo = second.IsMemo, Year = 2300 })).Total);
+        Assert.Equal(1, (await data.Journal.Search(new() { IsOutgoing = second.IsOutgoing, IsMemo = second.IsMemo, IsOrder = second.IsOrder, IsTripOrder = second.IsTripOrder, Year = 2300 })).Total);
         await second.SuggestRegistrationNumberCommand.ExecuteAsync(null);
         Assert.Equal("2", second.RegistrationNumberText); Assert.Null(second.RegistrationNumberError);
         await second.SaveCommand.ExecuteAsync(null);
         Assert.Equal(2, second.Current!.Number); Assert.False(second.IsDirty); Assert.Single(second.Current.Attachments);
-        Assert.Equal(second.IsOutgoing ? "01-2" : "2", second.Current.FolderName);
+        Assert.Equal(second.IsTripOrder ? "2-л" : second.IsOutgoing ? "01-2" : "2", second.Current.FolderName);
         Assert.Equal("Синтетическое вложение", await File.ReadAllTextAsync(path));
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Form_rejects_empty_fractional_signed_overflow_and_code_prefixed_numbers_without_auto_fallback(string kind)
     {
         using var data = new ClientDatabase(); var author = await Author(data);
         var vm = Editor(data, kind, [author]); Complete(vm, author, kind);
         await vm.RegistrationSuggestionTask;
-        foreach (var text in new[] { "", "0", "-1", "+1", "1.5", "1,5", "1e2", "01/1", " 1", "9223372036854775808", "99999999999999999999", "00000000000000000001" })
+        foreach (var text in new[] { "", "0", "-1", "+1", "1.5", "1,5", "1e2", "01/1", "1-л", " 1", "9223372036854775808", "99999999999999999999", "00000000000000000001" })
         {
             vm.RegistrationNumberText = text;
             Assert.Throws<ArgumentException>(() => vm.ReadForm());
@@ -126,7 +130,8 @@ public sealed class RegistrationNumberClientTests
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Exhausted_suggestion_is_visible_but_does_not_overwrite_or_block_a_manual_unused_gap(string kind)
     {
         using var data = new ClientDatabase(); var author = await Author(data);

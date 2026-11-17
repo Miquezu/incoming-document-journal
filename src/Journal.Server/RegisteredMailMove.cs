@@ -36,7 +36,8 @@ internal sealed partial class RegisteredMailStore
             plan = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == id)
                 ?? throw new ApiError(409, "Общая папка ещё не привязана. Перенос не требуется.");
             SaveDestination.SharedPath(plan.Root);
-            if (plan.IsMemo != document.IsMemo || plan.IsMemo && plan.NomenclatureCode != "" ||
+            if (plan.IsTripOrder != document.IsTripOrder || plan.IsOrder != document.IsOrder || plan.IsMemo != document.IsMemo ||
+                (plan.IsTripOrder || plan.IsOrder || plan.IsMemo) && (plan.NomenclatureCode != "" || !string.IsNullOrEmpty(plan.OwnerCode) || !string.IsNullOrEmpty(plan.MoveCode)) ||
                 plan.Year is < 1900 or > 9999 || plan.Number <= 0 || plan.OwnerYear is < 1900 or > 9999 || plan.OwnerNumber is <= 0 ||
                 plan.MoveYear.HasValue != plan.MoveNumber.HasValue || plan.OwnerYear.HasValue != plan.OwnerNumber.HasValue ||
                 !ValidFolderCode(plan.NomenclatureCode) || plan.OwnerCode is not null && !ValidFolderCode(plan.OwnerCode) ||
@@ -71,7 +72,7 @@ internal sealed partial class RegisteredMailStore
             var resolved = Path.GetDirectoryName(root.Path)!;
             if (plan.ResolvedRoot is not null && !plan.ResolvedRoot.Equals(resolved, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Корень теперь указывает на другой диск/ресурс. Восстановите прежнее подключение; перенос остановлен.");
-            var targetPath = Path.Combine(resolved, plan.MoveYear!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.MoveCode ?? "", plan.MoveNumber!.Value));
+            var targetPath = Path.Combine(resolved, plan.MoveYear!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.MoveCode ?? "", plan.MoveNumber!.Value, plan.IsTripOrder));
             var targetParent = Path.GetDirectoryName(targetPath)!;
             if (Directory.Exists(targetParent))
             {
@@ -88,7 +89,7 @@ internal sealed partial class RegisteredMailStore
                 }
             }
 
-            var sourcePath = Path.Combine(resolved, plan.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.NomenclatureCode, plan.Number));
+            var sourcePath = Path.Combine(resolved, plan.Year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(plan.NomenclatureCode, plan.Number, plan.IsTripOrder));
             if (!Directory.Exists(Path.GetDirectoryName(sourcePath))) throw MissingMoveSource();
             using var original = DirectoryDestination(sourcePath);
             using var directory = original.OpenDirectoryForMove()
@@ -162,9 +163,9 @@ internal sealed partial class RegisteredMailStore
         var current = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == plan.DocumentId);
         if (current is null || current.Token != plan.Token || current.Year != plan.Year || current.Number != plan.Number ||
             current.MoveYear != plan.MoveYear || current.MoveNumber != plan.MoveNumber || current.Root != plan.Root ||
-            current.IsMemo != plan.IsMemo || current.NomenclatureCode != plan.NomenclatureCode || current.MoveCode != plan.MoveCode || current.OwnerCode != plan.OwnerCode ||
+            current.IsTripOrder != plan.IsTripOrder || current.IsOrder != plan.IsOrder || current.IsMemo != plan.IsMemo || current.NomenclatureCode != plan.NomenclatureCode || current.MoveCode != plan.MoveCode || current.OwnerCode != plan.OwnerCode ||
             current.OwnerYear != plan.OwnerYear || current.OwnerNumber != plan.OwnerNumber ||
-            !await db.Documents.AnyAsync(d => d.Id == plan.DocumentId && d.RegistrationYear == plan.MoveYear && d.RegistrationNumber == plan.MoveNumber && d.NomenclatureCode == (plan.MoveCode ?? "")))
+            !await db.Documents.AnyAsync(d => d.Id == plan.DocumentId && d.IsTripOrder == plan.IsTripOrder && d.IsOrder == plan.IsOrder && d.IsMemo == plan.IsMemo && d.RegistrationYear == plan.MoveYear && d.RegistrationNumber == plan.MoveNumber && d.NomenclatureCode == (plan.MoveCode ?? "")))
             throw new IOException("План переноса изменился. Обновите карточку; файлы не перезаписывались.");
         return current;
     }

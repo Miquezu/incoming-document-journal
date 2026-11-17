@@ -27,7 +27,16 @@
       <ComboBox x:Name="MemoTypeFilter" ItemsSource="{Binding FilterMemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" md:HintAssist.Hint="Тип записки" Width="240" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}"/>
     <DatePicker SelectedDate="{Binding DateFrom}" md:HintAssist.Hint="Регистрация с"/><DatePicker SelectedDate="{Binding DateTo}" md:HintAssist.Hint="Регистрация по"/>
    </WrapPanel>
-    <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+     <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+      <TextBox x:Name="OrderDeveloperFilter" Text="{Binding Developer, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Разработчик" Visibility="{Binding IsOrder, Converter={StaticResource VisibleWhenTrue}}"/>
+      <StackPanel x:Name="TripFilters" Visibility="{Binding IsTripOrder, Converter={StaticResource VisibleWhenTrue}}">
+       <ComboBox x:Name="TripEmployeeFilter" ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" md:HintAssist.Hint="Сотрудник из справочника"/>
+       <TextBox Text="{Binding TripEmployee, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="ФИО командируемого (включая свободный ввод)"/>
+       <WrapPanel><DatePicker SelectedDate="{Binding TripFrom}" md:HintAssist.Hint="Поездка пересекается с"/><DatePicker SelectedDate="{Binding TripTo}" md:HintAssist.Hint="По"/></WrapPanel>
+       <TextBlock Text="Достаточно пересечения диапазонов включительно; неизвестная граница поездки считается открытой. Все условия относятся к одной строке. Общий поиск находит ФИО, место и даты в формате ГГГГ-ММ-ДД. Номер вводится без «-л»." Style="{StaticResource HelpText}"/>
+       <TextBox Text="{Binding TripCity, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Город"/>
+       <TextBox Text="{Binding TripOrganization, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Организация"/>
+      </StackPanel>
     <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Отправитель" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
     <TextBox Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Кому" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
      <TextBox Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="ФИО исполнителя" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>

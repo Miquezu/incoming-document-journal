@@ -20,8 +20,8 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
     }
 
     [Theory]
-    [InlineData(false, null)] [InlineData(true, null)] [InlineData(false, "payment")] [InlineData(false, "report")]
-    public async Task Saved_states_match_the_card_before_paging_and_export_in_every_section(bool outgoing, string? memoType)
+    [InlineData(false, null, false)] [InlineData(true, null, false)] [InlineData(false, "payment", false)] [InlineData(false, "report", false)] [InlineData(false, null, true)]
+    public async Task Saved_states_match_the_card_before_paging_and_export_in_every_section(bool outgoing, string? memoType, bool order)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var employee = new Employee { FullName = "Синтетический автор" };
@@ -35,7 +35,7 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
             db.Employees.Add(employee);
             foreach (var name in cases)
             {
-                var d = new Document { IsOutgoing = outgoing, IsMemo = memoType is not null, MemoType = memoType ?? "",
+                var d = new Document { IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, MemoType = memoType ?? "",
                     AuthorId = memoType is null ? null : employee.Id, NomenclatureCode = outgoing ? "07" : "",
                     PaymentRecipient = memoType == "payment" ? name : "", AmountKopecks = memoType == "payment" ? 1 : null,
                     Title = memoType == "payment" ? "" : name, RegistrationYear = 2490, RegistrationNumber = expected.Count + 1,
@@ -52,7 +52,7 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
                     d.Attachments.Add(a);
                 }
                 if (state != "unconfirmed")
-                    d.CopyFolder = new RegisteredMailFolder { DocumentId = d.Id, IsMemo = d.IsMemo,
+                    d.CopyFolder = new RegisteredMailFolder { DocumentId = d.Id, IsMemo = d.IsMemo, IsOrder = order,
                         Root = Path.Combine(data.Root, "never-created"), Year = name == "year-mismatch" ? 2489 : d.RegistrationYear,
                         Number = name == "number-mismatch" ? 100 : d.RegistrationNumber,
                         NomenclatureCode = name == "code-mismatch" ? "01" : d.NomenclatureCode,
@@ -85,7 +85,7 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
             var ids = cards.Where(d => (archive == "all" || d.IsArchived == (archive == "archived")) &&
                 (state == "all" || state == (d.SharedCopy is null ? "unconfirmed" : d.SharedCopy.NeedsRetry ? "attention" : "completed")))
                 .OrderBy(d => d.Number).Select(d => d.Id).ToArray();
-            var filter = new DocumentFilter { IsOutgoing = outgoing, IsMemo = memoType is not null, Archive = archive,
+            var filter = new DocumentFilter { IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, Archive = archive,
                 SharedCopy = state, Descending = false, Page = 2, PageSize = 2 };
             var page = await journal.Search(filter);
             Assert.Equal(ids.Length, page.Total); Assert.Equal(ids.Skip(2).Take(2), page.Items.Select(d => d.Id));
@@ -108,14 +108,14 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
     }
 
     [Theory]
-    [InlineData(false, null)] [InlineData(true, null)] [InlineData(false, "payment")] [InlineData(false, "report")]
-    public async Task Filters_follow_confirmation_copying_corrections_pending_move_and_explicit_retry(bool outgoing, string? memoType)
+    [InlineData(false, null, false)] [InlineData(true, null, false)] [InlineData(false, "payment", false)] [InlineData(false, "report", false)] [InlineData(false, null, true)]
+    public async Task Filters_follow_confirmation_copying_corrections_pending_move_and_explicit_retry(bool outgoing, string? memoType, bool order)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         await journal.SaveEmployee(null, new("Автор", true)); var author = Assert.Single(await journal.Employees()).Id;
         var incoming = Path.Combine(data.Root, "Зарегистрированная почта"); await journal.SetRegisteredMailRoot(incoming);
-        var root = await journal.RegisteredMailRoot(outgoing, memoType is not null);
-        var d = await journal.Save(null, new() { IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "",
+        var root = await journal.RegisteredMailRoot(outgoing, memoType is not null, order);
+        var d = await journal.Save(null, new() { IsOrder = order, IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "",
             IsMemo = memoType is not null, MemoType = memoType ?? "", AuthorId = memoType is null ? null : author,
             PaymentRecipient = memoType == "payment" ? "Получатель" : "", AmountKopecks = memoType == "payment" ? 1 : null,
             Title = memoType == "report" ? "Тема" : "", RegistrationDate = new(2491, 1, 1) });
@@ -143,7 +143,7 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
         using (var restarted = new LocalJournal(data.Config))
         {
             await restarted.OpenLocal(); Assert.True((await restarted.GetDocument(d.Id)).SharedCopy!.MovePending);
-            Assert.Equal(d.Id, Assert.Single(await restarted.Rows(new() { IsOutgoing = outgoing, IsMemo = memoType is not null, SharedCopy = "attention" })).Id);
+            Assert.Equal(d.Id, Assert.Single(await restarted.Rows(new() { IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, SharedCopy = "attention" })).Id);
         }
         Assert.NotNull(await journal.Upload(d.Id, d.Version, original)); await Check("attention");
         Directory.Move(request.TargetFolder, request.TargetFolder + ".held-test"); // Only the new synthetic collision is relocated.
@@ -161,7 +161,7 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
             Assert.Equal(state, d.SharedCopy is null ? "unconfirmed" : d.SharedCopy.NeedsRetry ? "attention" : "completed");
             foreach (var mode in new[] { "all", "unconfirmed", "attention", "completed" })
             {
-                var rows = await journal.Rows(new() { IsOutgoing = outgoing, IsMemo = memoType is not null, SharedCopy = mode });
+                var rows = await journal.Rows(new() { IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, SharedCopy = mode });
                 if (mode == "all" || mode == state) Assert.Equal(d.Id, Assert.Single(rows).Id); else Assert.Empty(rows);
             }
         }

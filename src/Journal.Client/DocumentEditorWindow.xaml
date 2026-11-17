@@ -21,15 +21,17 @@
        <StackPanel Width="260" Margin="4">
         <Label x:Name="RegistrationNumberLabel" Content="{Binding RegistrationNumberLabel}" Target="{Binding ElementName=RegistrationNumberBox}" Padding="0" Margin="0,0,0,6"/>
         <!-- One excess digit lets validation reject overflow instead of truncating a paste to a valid number. -->
-        <TextBox x:Name="RegistrationNumberBox" Text="{Binding RegistrationNumberText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRegistrationDate}" MaxLength="20" Margin="0" AutomationProperties.Name="{Binding RegistrationNumberLabel}"/>
+        <DockPanel><TextBlock x:Name="RegistrationSuffix" DockPanel.Dock="Right" Text="{Binding RegistrationSuffix}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="{Binding IsTripOrder, Converter={StaticResource VisibleWhenTrue}}"/>
+         <TextBox x:Name="RegistrationNumberBox" Text="{Binding RegistrationNumberText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRegistrationDate}" MaxLength="20" Margin="0" AutomationProperties.Name="{Binding RegistrationNumberLabel}"/>
+        </DockPanel>
        </StackPanel>
        <StackPanel Width="220" Margin="4" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}">
         <Label Content="Код номенклатуры *" Target="{Binding ElementName=NomenclatureCodePicker}" Padding="0" Margin="0,0,0,6"/>
         <ComboBox x:Name="NomenclatureCodePicker" ItemsSource="{Binding NomenclatureCodes}" SelectedItem="{Binding NomenclatureCode}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Код номенклатуры 01–07"/>
        </StackPanel>
       <StackPanel Width="184" Margin="4">
-       <Label x:Name="RegistrationDateLabel" Content="Дата регистрации *" Target="{Binding ElementName=RegistrationDatePicker}" Padding="0" Margin="0,0,0,6"/>
-       <DatePicker x:Name="RegistrationDatePicker" SelectedDate="{Binding RegistrationDate}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Дата регистрации *"/>
+        <Label x:Name="RegistrationDateLabel" Content="{Binding RegistrationDateLabel}" Target="{Binding ElementName=RegistrationDatePicker}" Padding="0" Margin="0,0,0,6"/>
+        <DatePicker x:Name="RegistrationDatePicker" SelectedDate="{Binding RegistrationDate}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="{Binding RegistrationDateLabel}"/>
        </StackPanel>
        <Button x:Name="SuggestRegistrationNumberAction" Content="Предложить следующий" Tag="Refresh" Command="{Binding SuggestRegistrationNumberCommand}" Visibility="{Binding IsNew, Converter={StaticResource VisibleWhenTrue}}" VerticalAlignment="Bottom" ToolTip="Явно заменить введённый номер следующим предложением за год выбранной даты. Номер не резервируется."/>
        <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" Visibility="{Binding HasRegistration, Converter={StaticResource VisibleWhenTrue}}" VerticalAlignment="Bottom"/>
@@ -39,7 +41,11 @@
         <TextBlock Text="{Binding RegistrationHelp}" Style="{StaticResource HelpText}"/>
         <TextBlock Text="После создания — отдельным действием с причиной, в течение семи календарных дат с создания (день создания — первый). Сначала сохраните остальные правки; архив восстановите. Смена года/номера (или кода исходящего) останавливает копирование: перенос общей папки подтверждается отдельно на вкладке «Файлы»." Style="{StaticResource HelpText}"/>
       </StackPanel></Expander>
-       <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+        <TextBlock Text="{Binding PartyHeading}" Style="{StaticResource GroupTitle}"/>
+        <StackPanel x:Name="OrderFields" Visibility="{Binding IsOrder, Converter={StaticResource VisibleWhenTrue}}">
+         <ComboBox x:Name="OrderDeveloperPicker" ItemsSource="{Binding DeveloperOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding DeveloperEmployee}" Text="{Binding DeveloperText, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Разработчик (сотрудник или текст)"/>
+         <TextBlock Text="Выберите сотрудника из списка или введите произвольный текст. Тема и разработчик необязательны." Style="{StaticResource HelpText}"/>
+        </StackPanel>
        <StackPanel x:Name="MemoFields" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
         <ComboBox x:Name="MemoTypePicker" ItemsSource="{Binding MemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Тип записки *"/>
         <TextBlock Text="При смене типа и сохранении поля прежнего типа очищаются в карточке; прежние значения остаются в истории." Style="{StaticResource HelpText}"/>
@@ -69,7 +75,7 @@
       <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Содержание (необязательно)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="100000" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
     </StackPanel></ScrollViewer>
    </TabItem>
-   <TabItem x:Name="AssignmentsTab" Header="Передача" Tag="AccountMultipleOutline">
+    <TabItem x:Name="AssignmentsTab" Header="Передача" Tag="AccountMultipleOutline" Visibility="{Binding ShowTransfers, Converter={StaticResource VisibleWhenTrue}}">
     <ScrollViewer x:Name="AssignmentsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><StackPanel>
       <StackPanel Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
        <TextBlock Text="Кому передана" Style="{StaticResource GroupTitle}"/>
@@ -85,7 +91,27 @@
      </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
     </StackPanel></ScrollViewer>
    </TabItem>
-   <TabItem x:Name="FilesTab" Header="Файлы" Tag="Paperclip">
+    <TabItem x:Name="TripsTab" Header="Командируемые" Tag="Airplane" Visibility="{Binding IsTripOrder, Converter={StaticResource VisibleWhenTrue}}">
+     <DockPanel Margin="8">
+      <StackPanel DockPanel.Dock="Top">
+       <TextBlock Text="Одна строка на человека. Выберите сотрудника или введите ФИО. Любые сведения можно заполнить позже; один человек не должен повторяться." Style="{StaticResource HelpText}"/>
+       <Button x:Name="AddTripAction" Content="Добавить командируемого" Tag="Plus" Command="{Binding AddTripCommand}" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left"/>
+      </StackPanel>
+      <ScrollViewer x:Name="TripsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+       <ItemsControl x:Name="Trips" ItemsSource="{Binding Trips}" IsEnabled="{Binding CanEdit}"><ItemsControl.ItemTemplate><DataTemplate>
+        <StackPanel Orientation="Horizontal">
+         <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" Text="{Binding EmployeeText, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" Width="260" md:HintAssist.Hint="Командируемый (сотрудник / ФИО)"/>
+         <DatePicker SelectedDate="{Binding From}" md:HintAssist.Hint="Поездка с" Width="172"/>
+         <DatePicker SelectedDate="{Binding To}" md:HintAssist.Hint="Поездка по" Width="172"/>
+         <TextBox Text="{Binding City, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Город" MaxLength="500" Width="180"/>
+         <TextBox Text="{Binding Organization, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Организация" MaxLength="500" Width="240"/>
+         <Button Content="Удалить строку" Tag="Close" Command="{Binding DataContext.RemoveTripCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
+        </StackPanel>
+       </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+      </ScrollViewer>
+     </DockPanel>
+    </TabItem>
+    <TabItem x:Name="FilesTab" Header="Файлы" Tag="Paperclip">
     <ScrollViewer x:Name="FilesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,12,4,0">
       <Grid Height="{Binding ViewportHeight, ElementName=FilesScroll}" MinHeight="420">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="*" MinHeight="142"/></Grid.RowDefinitions>

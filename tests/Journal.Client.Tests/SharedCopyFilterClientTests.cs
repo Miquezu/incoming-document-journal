@@ -9,8 +9,8 @@ namespace Journal.Client.Tests;
 
 public class SharedCopyFilterClientTests
 {
-    [Theory] [InlineData(false, false)] [InlineData(true, false)] [InlineData(false, true)]
-    public async Task Drafts_summary_pages_reset_and_section_switches_keep_the_applied_copy_filter(bool outgoing, bool memo)
+    [Theory] [InlineData(false, false, false)] [InlineData(true, false, false)] [InlineData(false, true, false)] [InlineData(false, false, true)]
+    public async Task Drafts_summary_pages_reset_and_section_switches_keep_the_applied_copy_filter(bool outgoing, bool memo, bool order)
     {
         using var data = new ClientDatabase(); var journal = data.Journal;
         await journal.SaveEmployee(null, new("Автор", true)); var staff = await journal.Employees();
@@ -19,15 +19,15 @@ public class SharedCopyFilterClientTests
         var documents = new List<DocumentDetail>();
         for (var i = 0; i < 4; i++)
         {
-            var d = await journal.Save(null, new() { IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "",
+            var d = await journal.Save(null, new() { IsOrder = order, IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "",
                 IsMemo = memo, MemoType = memo ? "report" : "", AuthorId = memo ? staff[0].Id : null, Title = $"Документ {i}" });
             documents.Add(d);
-            if (i >= 2) Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(outgoing, memo)));
+            if (i >= 2) Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(outgoing, memo, order)));
         }
         await using (var input = new MemoryStream([1]))
             await new FileStore(data.Source, data.Configuration).Upload(documents[3].Id, documents[3].Version, "pending.bin", input, 1, journal.Actor, default);
         var vm = new MainViewModel(journal); await vm.Initialize();
-        if (memo) await vm.MemosCommand.ExecuteAsync(null); else if (outgoing) await vm.OutgoingCommand.ExecuteAsync(null);
+        if (order) await vm.OrdersCommand.ExecuteAsync(null); else if (memo) await vm.MemosCommand.ExecuteAsync(null); else if (outgoing) await vm.OutgoingCommand.ExecuteAsync(null);
         Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter!.SharedCopy);
         Assert.Equal(4, vm.Documents.Count);
         var original = vm.AppliedFilter;
@@ -72,17 +72,17 @@ public class SharedCopyFilterClientTests
         Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
         Assert.Equal("Фильтры · 0", vm.FilterButtonText); Assert.DoesNotContain("Общая копия:", vm.AppliedFilterSummary);
         Assert.Equal(50, vm.PageSize); Assert.Equal(4, vm.Documents.Count);
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 4; i++)
         {
             vm.SharedCopy = "attention"; await vm.SearchCommand.ExecuteAsync(null);
-            var next = vm.IsIncoming ? vm.OutgoingCommand : vm.IsOutgoing ? vm.MemosCommand : vm.IncomingCommand;
+            var next = vm.IsIncoming ? vm.OutgoingCommand : vm.IsOutgoing ? vm.MemosCommand : vm.IsMemo ? vm.OrdersCommand : vm.IncomingCommand;
             await next.ExecuteAsync(null);
             Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter!.SharedCopy);
             Assert.Equal(1, vm.AppliedFilter.Page); Assert.False(vm.HasPendingFilters);
             Assert.Equal("Фильтры · 0", vm.FilterButtonText);
         }
         original = vm.AppliedFilter; vm.SharedCopy = "unconfirmed";
-        var same = vm.IsMemo ? vm.MemosCommand : vm.IsOutgoing ? vm.OutgoingCommand : vm.IncomingCommand;
+        var same = vm.IsOrder ? vm.OrdersCommand : vm.IsMemo ? vm.MemosCommand : vm.IsOutgoing ? vm.OutgoingCommand : vm.IncomingCommand;
         await same.ExecuteAsync(null);
         Assert.Same(original, vm.AppliedFilter); Assert.Equal("unconfirmed", vm.SharedCopy); Assert.True(vm.HasPendingFilters);
     }

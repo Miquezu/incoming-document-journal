@@ -194,26 +194,31 @@ internal sealed class BackupDatabaseGuard : IDisposable
     internal void RequireInvariants()
     {
         CheckBudget();
+        connection.CreateFunction<string, string>("trip_person_key", value => { CheckBudget(); return TripOrder.PersonKey(value); }, isDeterministic: true);
         using var command = connection.CreateCommand();
         command.CommandText = """
-            WITH issued(memo,outgoing,year,number) AS (
-                SELECT is_memo,is_outgoing,registration_year,registration_number FROM documents
-                UNION ALL SELECT is_memo,is_outgoing,registration_year,registration_number FROM audit
+            WITH issued(trips,orders,memo,outgoing,year,number) AS (
+                SELECT is_trip_order,is_order,is_memo,is_outgoing,registration_year,registration_number FROM documents
+                UNION ALL SELECT is_trip_order,is_order,is_memo,is_outgoing,registration_year,registration_number FROM audit
                     WHERE registration_year BETWEEN 1900 AND 9999 AND registration_number>0
-                UNION ALL SELECT is_memo,CASE WHEN nomenclature_code='' THEN 0 ELSE 1 END,registration_year,registration_number FROM registered_mail_folders
-            ), counters(memo,outgoing,year,last,reserved) AS (
-                SELECT 0,0,year,last_number,reserved_through FROM annual_counters
-                UNION ALL SELECT 0,1,year,last_number,0 FROM outgoing_annual_counters
-                UNION ALL SELECT 1,0,year,last_number,0 FROM memo_annual_counters
-            ), reservations(memo,outgoing,year,number) AS (
-                SELECT 0,0,year,number FROM registration_reservations
-                UNION ALL SELECT 0,1,year,number FROM outgoing_registration_reservations
-                UNION ALL SELECT 1,0,year,number FROM memo_registration_reservations
+                UNION ALL SELECT is_trip_order,is_order,is_memo,CASE WHEN nomenclature_code='' THEN 0 ELSE 1 END,registration_year,registration_number FROM registered_mail_folders
+            ), counters(trips,orders,memo,outgoing,year,last,reserved) AS (
+                SELECT 0,0,0,0,year,last_number,reserved_through FROM annual_counters
+                UNION ALL SELECT 0,0,0,1,year,last_number,0 FROM outgoing_annual_counters
+                UNION ALL SELECT 0,0,1,0,year,last_number,0 FROM memo_annual_counters
+                UNION ALL SELECT 0,1,0,0,year,last_number,0 FROM order_annual_counters
+                UNION ALL SELECT 1,0,0,0,year,last_number,0 FROM trip_order_annual_counters
+            ), reservations(trips,orders,memo,outgoing,year,number) AS (
+                SELECT 0,0,0,0,year,number FROM registration_reservations
+                UNION ALL SELECT 0,0,0,1,year,number FROM outgoing_registration_reservations
+                UNION ALL SELECT 0,0,1,0,year,number FROM memo_registration_reservations
+                UNION ALL SELECT 0,1,0,0,year,number FROM order_registration_reservations
+                UNION ALL SELECT 1,0,0,0,year,number FROM trip_order_registration_reservations
             )
-            SELECT 1 FROM issued i LEFT JOIN counters c ON c.memo=i.memo AND c.outgoing=i.outgoing AND c.year=i.year
+            SELECT 1 FROM issued i LEFT JOIN counters c ON c.trips=i.trips AND c.orders=i.orders AND c.memo=i.memo AND c.outgoing=i.outgoing AND c.year=i.year
                 WHERE c.year IS NULL OR c.last<i.number OR typeof(i.year)<>'integer' OR typeof(i.number)<>'integer' OR (i.number>c.reserved AND NOT EXISTS (
-                    SELECT 1 FROM reservations r WHERE r.memo=i.memo AND r.outgoing=i.outgoing AND r.year=i.year AND r.number=i.number))
-            UNION ALL SELECT 1 FROM reservations r LEFT JOIN counters c ON c.memo=r.memo AND c.outgoing=r.outgoing AND c.year=r.year
+                    SELECT 1 FROM reservations r WHERE r.trips=i.trips AND r.orders=i.orders AND r.memo=i.memo AND r.outgoing=i.outgoing AND r.year=i.year AND r.number=i.number))
+            UNION ALL SELECT 1 FROM reservations r LEFT JOIN counters c ON c.trips=r.trips AND c.orders=r.orders AND c.memo=r.memo AND c.outgoing=r.outgoing AND c.year=r.year
                 WHERE c.year IS NULL OR c.last<r.number OR typeof(r.year)<>'integer' OR typeof(r.number)<>'integer'
             UNION ALL SELECT 1 FROM counters WHERE reserved<0 OR reserved>last OR typeof(year)<>'integer' OR typeof(last)<>'integer' OR typeof(reserved)<>'integer'
             LIMIT 1;
@@ -221,13 +226,19 @@ internal sealed class BackupDatabaseGuard : IDisposable
         if (command.ExecuteScalar() is not null) throw new InvalidDataException("Нарушены счётчики или бессрочные резервации номеров.");
         command.CommandText = """
             SELECT 1 FROM documents WHERE COALESCE((
-                (is_memo=0 AND ((is_outgoing=0 AND nomenclature_code='') OR (is_outgoing=1 AND nomenclature_code IN ('01','02','03','04','05','06','07')))
+                ((is_memo=0 AND ((is_outgoing=0 AND nomenclature_code='') OR (is_outgoing=1 AND nomenclature_code IN ('01','02','03','04','05','06','07')))
                     AND memo_type='' AND author_id IS NULL AND transferred_to_id IS NULL AND transferred_to='' AND payment_recipient='' AND amount_kopecks IS NULL)
                 OR (is_memo=1 AND is_outgoing=0 AND nomenclature_code='' AND author_id IS NOT NULL AND length(transferred_to)<=500
                     AND (transferred_to_id IS NULL OR transferred_to='') AND incoming_date IS NULL AND incoming_number='' AND sender=''
                     AND recipient='' AND executor='' AND content='' AND
                     ((memo_type='payment' AND title='' AND length(trim(payment_recipient)) BETWEEN 1 AND 2000 AND typeof(amount_kopecks)='integer' AND amount_kopecks>0)
-                    OR (memo_type='report' AND length(trim(title)) BETWEEN 1 AND 500 AND payment_recipient='' AND amount_kopecks IS NULL)))
+                    OR (memo_type='report' AND length(trim(title)) BETWEEN 1 AND 500 AND payment_recipient='' AND amount_kopecks IS NULL))))
+                AND ((is_order=0 AND developer_id IS NULL AND developer='') OR
+                    (is_order=1 AND is_memo=0 AND is_outgoing=0 AND nomenclature_code='' AND length(title)<=500 AND length(developer)<=500
+                    AND (developer_id IS NULL OR developer='') AND incoming_date IS NULL AND incoming_number='' AND sender=''
+                    AND recipient='' AND executor='' AND content=''))
+                AND (is_trip_order=0 OR (is_order=0 AND is_memo=0 AND is_outgoing=0 AND nomenclature_code='' AND length(title)<=500
+                    AND incoming_date IS NULL AND incoming_number='' AND sender='' AND recipient='' AND executor='' AND content=''))
             ),0)=0 LIMIT 1;
             """;
         if (command.ExecuteScalar() is not null) throw new InvalidDataException("Нарушены инварианты раздела или реквизитов документа.");
@@ -236,12 +247,21 @@ internal sealed class BackupDatabaseGuard : IDisposable
             UNION ALL SELECT 1 FROM audit WHERE
                 (registration_year IS NULL)<>(registration_number IS NULL) OR
                 registration_year NOT BETWEEN 1900 AND 9999 OR registration_number<=0 OR
-                (is_memo=1 AND is_outgoing=1) OR (is_outgoing=0 AND nomenclature_code<>'') OR (is_outgoing=1 AND nomenclature_code='')
+                is_trip_order+is_order+is_memo+is_outgoing>1 OR
+                (is_outgoing=0 AND nomenclature_code<>'') OR (is_outgoing=1 AND nomenclature_code='')
             UNION ALL SELECT 1 FROM registered_mail_folders WHERE
                 registration_year NOT BETWEEN 1900 AND 9999 OR registration_number<=0 OR
                 (owner_year IS NULL)<>(owner_number IS NULL) OR owner_year NOT BETWEEN 1900 AND 9999 OR owner_number<=0 OR
                 (move_year IS NULL)<>(move_number IS NULL) OR move_year NOT BETWEEN 1900 AND 9999 OR move_number<=0 OR
-                (is_memo=1 AND (nomenclature_code<>'' OR COALESCE(owner_code,'')<>'' OR COALESCE(move_code,'')<>''))
+                is_trip_order+is_order+is_memo>1 OR
+                ((is_memo=1 OR is_order=1 OR is_trip_order=1) AND (nomenclature_code<>'' OR COALESCE(owner_code,'')<>'' OR COALESCE(move_code,'')<>''))
+            UNION ALL SELECT 1 FROM registered_mail_folders f JOIN documents d ON d.id=f.document_id
+                WHERE f.is_trip_order<>d.is_trip_order OR f.is_order<>d.is_order OR f.is_memo<>d.is_memo
+            UNION ALL SELECT 1 FROM document_trips t JOIN documents d ON d.id=t.document_id WHERE d.is_trip_order<>1
+            UNION ALL SELECT 1 FROM document_employees e JOIN documents d ON d.id=e.document_id WHERE d.is_trip_order=1
+            UNION ALL SELECT 1 FROM document_trips t LEFT JOIN employees e ON e.id=t.employee_id
+                WHERE trip_person_key(coalesce(e.full_name,t.full_name))<>''
+                GROUP BY t.document_id,trip_person_key(coalesce(e.full_name,t.full_name)) HAVING count(*)>1
             UNION ALL SELECT 1 FROM users WHERE failed_attempts<0
             LIMIT 1;
             """;

@@ -19,6 +19,11 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
     public DbSet<OutgoingRegistrationReservation> OutgoingRegistrationReservations => Set<OutgoingRegistrationReservation>();
     public DbSet<MemoAnnualCounter> MemoAnnualCounters => Set<MemoAnnualCounter>();
     public DbSet<MemoRegistrationReservation> MemoRegistrationReservations => Set<MemoRegistrationReservation>();
+    public DbSet<OrderAnnualCounter> OrderAnnualCounters => Set<OrderAnnualCounter>();
+    public DbSet<OrderRegistrationReservation> OrderRegistrationReservations => Set<OrderRegistrationReservation>();
+    public DbSet<TripOrderAnnualCounter> TripOrderAnnualCounters => Set<TripOrderAnnualCounter>();
+    public DbSet<TripOrderRegistrationReservation> TripOrderRegistrationReservations => Set<TripOrderRegistrationReservation>();
+    public DbSet<DocumentTrip> DocumentTrips => Set<DocumentTrip>();
     public DbSet<Document> Documents => Set<Document>();
     public DbSet<DocumentUser> DocumentUsers => Set<DocumentUser>();
     public DbSet<DocumentEmployee> DocumentEmployees => Set<DocumentEmployee>();
@@ -119,6 +124,42 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             });
             e.HasKey(x => new { x.Year, x.Number });
         });
+        model.Entity<OrderAnnualCounter>(e =>
+        {
+            e.ToTable("order_annual_counters", t =>
+            {
+                t.HasCheckConstraint("order_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                t.HasTrigger("protect_order_counter_update"); t.HasTrigger("protect_order_counter_delete");
+            });
+            e.HasKey(x => x.Year); e.Property(x => x.Year).ValueGeneratedNever();
+        });
+        model.Entity<OrderRegistrationReservation>(e =>
+        {
+            e.ToTable("order_registration_reservations", t =>
+            {
+                t.HasCheckConstraint("order_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                t.HasTrigger("protect_order_reservation_update"); t.HasTrigger("protect_order_reservation_delete");
+            });
+            e.HasKey(x => new { x.Year, x.Number });
+        });
+        model.Entity<TripOrderAnnualCounter>(e =>
+        {
+            e.ToTable("trip_order_annual_counters", t =>
+            {
+                t.HasCheckConstraint("trip_order_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                t.HasTrigger("protect_trip_order_counter_update"); t.HasTrigger("protect_trip_order_counter_delete");
+            });
+            e.HasKey(x => x.Year); e.Property(x => x.Year).ValueGeneratedNever();
+        });
+        model.Entity<TripOrderRegistrationReservation>(e =>
+        {
+            e.ToTable("trip_order_registration_reservations", t =>
+            {
+                t.HasCheckConstraint("trip_order_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                t.HasTrigger("protect_trip_order_reservation_update"); t.HasTrigger("protect_trip_order_reservation_delete");
+            });
+            e.HasKey(x => new { x.Year, x.Number });
+        });
         model.Entity<Document>(e =>
         {
             e.ToTable("documents", t =>
@@ -134,8 +175,16 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
                 t.HasTrigger("reserve_outgoing_update");
                 t.HasTrigger("reserve_memo_insert"); t.HasTrigger("reserve_memo_update");
                 t.HasTrigger("validate_memo_insert"); t.HasTrigger("validate_memo_update");
+                t.HasTrigger("reserve_order_insert"); t.HasTrigger("reserve_order_update");
+                t.HasTrigger("validate_order_insert"); t.HasTrigger("validate_order_update");
+                t.HasTrigger("reserve_trip_order_insert"); t.HasTrigger("reserve_trip_order_update");
+                t.HasTrigger("validate_trip_order_insert"); t.HasTrigger("validate_trip_order_update");
             });
-            e.HasIndex(x => new { x.IsMemo, x.IsOutgoing, x.RegistrationYear, x.RegistrationNumber }).IsUnique();
+            e.HasIndex(x => new { x.IsTripOrder, x.IsOrder, x.IsMemo, x.IsOutgoing, x.RegistrationYear, x.RegistrationNumber }).IsUnique();
+            e.Property(x => x.IsTripOrder).HasDefaultValue(false);
+            e.Property(x => x.IsOrder).HasDefaultValue(false);
+            e.Property(x => x.Developer).HasMaxLength(500).HasDefaultValue("");
+            e.HasOne(x => x.DeveloperEmployee).WithMany().HasForeignKey(x => x.DeveloperId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.IsMemo).HasDefaultValue(false);
             e.Property(x => x.MemoType).HasDefaultValue("");
             e.Property(x => x.TransferredTo).HasMaxLength(500).HasDefaultValue("");
@@ -172,6 +221,23 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.EmployeeId, x.DocumentId });
         });
+        model.Entity<DocumentTrip>(e =>
+        {
+            e.ToTable("document_trips", t =>
+            {
+                t.HasCheckConstraint("trip_position", "position BETWEEN 0 AND 499");
+                t.HasCheckConstraint("trip_dates", "trip_from IS NULL OR trip_to IS NULL OR trip_to >= trip_from");
+                t.HasCheckConstraint("trip_person", "(employee_id IS NULL OR full_name='') AND length(full_name)<=200 AND length(city)<=500 AND length(organization)<=500");
+                t.HasTrigger("validate_trip_insert"); t.HasTrigger("validate_trip_update");
+            });
+            e.HasKey(x => new { x.DocumentId, x.Position });
+            e.HasOne(x => x.Document).WithMany(x => x.Trips).HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Employee).WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.DocumentId, x.EmployeeId }).IsUnique();
+            e.Property(x => x.FullName).HasMaxLength(200).HasDefaultValue("");
+            e.Property(x => x.City).HasMaxLength(500).HasDefaultValue("");
+            e.Property(x => x.Organization).HasMaxLength(500).HasDefaultValue("");
+        });
         model.Entity<Attachment>(e =>
         {
             e.ToTable("attachments", t => t.HasCheckConstraint("attachment_size", "size >= 0"));
@@ -188,6 +254,8 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.Property(x => x.IsOutgoing).HasDefaultValue(false);
             e.Property(x => x.NomenclatureCode).HasDefaultValue("");
             e.Property(x => x.IsMemo).HasDefaultValue(false);
+            e.Property(x => x.IsOrder).HasDefaultValue(false);
+            e.Property(x => x.IsTripOrder).HasDefaultValue(false);
         });
         model.Entity<FileDeletion>(e => { e.ToTable("file_deletions"); e.HasKey(x => x.StorageKey); e.Property(x => x.QueuedAt).HasDefaultValueSql(now); });
         model.Entity<RegisteredMailSetting>(e =>
@@ -202,13 +270,16 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.HasIndex(x => x.Token).IsUnique();
             e.Property(x => x.NomenclatureCode).HasDefaultValue("");
             e.Property(x => x.IsMemo).HasDefaultValue(false);
+            e.Property(x => x.IsOrder).HasDefaultValue(false);
+            e.Property(x => x.IsTripOrder).HasDefaultValue(false);
         });
     }
 
     public void AddAudit(AuditActor actor, string action, object data, DocumentDetail? document = null) => Audit.Add(new AuditEntry
     {
         DocumentId = document?.Id, RegistrationYear = document?.Year, RegistrationNumber = document?.Number,
-        IsOutgoing = document?.IsOutgoing ?? false, IsMemo = document?.IsMemo ?? false, NomenclatureCode = document?.NomenclatureCode ?? "",
+        IsOutgoing = document?.IsOutgoing ?? false, IsMemo = document?.IsMemo ?? false, IsOrder = document?.IsOrder ?? false,
+        IsTripOrder = document?.IsTripOrder ?? false, NomenclatureCode = document?.NomenclatureCode ?? "",
         ActorId = actor.Id, Actor = $"{actor.FullName} ({actor.Login})", Action = action,
         Data = JsonSerializer.Serialize(data, AuditJson)
     });
@@ -263,6 +334,11 @@ public sealed class RegistrationReservation
 public sealed class Document
 {
     [Column("id")] public Guid Id { get; set; } = Guid.NewGuid();
+    [Column("is_trip_order")] public bool IsTripOrder { get; set; }
+    [Column("is_order")] public bool IsOrder { get; set; }
+    [Column("developer_id")] public Guid? DeveloperId { get; set; }
+    [Column("developer")] public string Developer { get; set; } = "";
+    public Employee? DeveloperEmployee { get; set; }
     [Column("is_memo")] public bool IsMemo { get; set; }
     [Column("memo_type")] public string MemoType { get; set; } = "";
     [Column("author_id")] public Guid? AuthorId { get; set; }
@@ -291,6 +367,7 @@ public sealed class Document
     [Column("updated_at")] public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public List<DocumentUser> VisibleUsers { get; set; } = [];
     public List<DocumentEmployee> Assignments { get; set; } = [];
+    public List<DocumentTrip> Trips { get; set; } = [];
     public List<Attachment> Attachments { get; set; } = [];
     public RegisteredMailFolder? CopyFolder { get; set; }
 }
@@ -311,6 +388,20 @@ public sealed class DocumentEmployee
     public Employee Employee { get; set; } = null!;
 }
 
+public sealed class DocumentTrip
+{
+    [Column("document_id")] public Guid DocumentId { get; set; }
+    [Column("position")] public int Position { get; set; }
+    [Column("employee_id")] public Guid? EmployeeId { get; set; }
+    [Column("full_name")] public string FullName { get; set; } = "";
+    [Column("trip_from")] public DateOnly? From { get; set; }
+    [Column("trip_to")] public DateOnly? To { get; set; }
+    [Column("city")] public string City { get; set; } = "";
+    [Column("organization")] public string Organization { get; set; } = "";
+    public Document Document { get; set; } = null!;
+    public Employee? Employee { get; set; }
+}
+
 public sealed class Attachment
 {
     [Column("id")] public Guid Id { get; set; } = Guid.NewGuid();
@@ -329,6 +420,8 @@ public sealed class Attachment
 public sealed class AuditEntry
 {
     [Column("id")] public long Id { get; set; }
+    [Column("is_trip_order")] public bool IsTripOrder { get; set; }
+    [Column("is_order")] public bool IsOrder { get; set; }
     [Column("is_memo")] public bool IsMemo { get; set; }
     [Column("is_outgoing")] public bool IsOutgoing { get; set; }
     [Column("nomenclature_code")] public string NomenclatureCode { get; set; } = "";
@@ -358,6 +451,8 @@ public sealed class RegisteredMailSetting
 public sealed class RegisteredMailFolder
 {
     [Column("document_id")] public Guid DocumentId { get; set; }
+    [Column("is_trip_order")] public bool IsTripOrder { get; set; }
+    [Column("is_order")] public bool IsOrder { get; set; }
     [Column("is_memo")] public bool IsMemo { get; set; }
     [Column("nomenclature_code")] public string NomenclatureCode { get; set; } = "";
     [Column("owner_code")] public string? OwnerCode { get; set; }
@@ -381,7 +476,7 @@ public sealed class RegisteredMailFolder
     [Column("move_attempt_at")] public DateTimeOffset? MoveAttemptAt { get; set; }
     public Document Document { get; set; } = null!;
     [NotMapped] public string Path => PathFor(Year, Number);
-    public string PathFor(int year, long number, string? code = null) => System.IO.Path.Combine(Root, year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(code ?? NomenclatureCode, number));
+    public string PathFor(int year, long number, string? code = null) => System.IO.Path.Combine(Root, year.ToString(System.Globalization.CultureInfo.InvariantCulture), Registration.Folder(code ?? NomenclatureCode, number, IsTripOrder));
 }
 
 public sealed class OutgoingAnnualCounter
@@ -403,6 +498,30 @@ public sealed class MemoAnnualCounter
 }
 
 public sealed class MemoRegistrationReservation
+{
+    [Column("year")] public int Year { get; set; }
+    [Column("number")] public long Number { get; set; }
+}
+
+public sealed class OrderAnnualCounter
+{
+    [Column("year")] public int Year { get; set; }
+    [Column("last_number")] public long LastNumber { get; set; }
+}
+
+public sealed class OrderRegistrationReservation
+{
+    [Column("year")] public int Year { get; set; }
+    [Column("number")] public long Number { get; set; }
+}
+
+public sealed class TripOrderAnnualCounter
+{
+    [Column("year")] public int Year { get; set; }
+    [Column("last_number")] public long LastNumber { get; set; }
+}
+
+public sealed class TripOrderRegistrationReservation
 {
     [Column("year")] public int Year { get; set; }
     [Column("number")] public long Number { get; set; }

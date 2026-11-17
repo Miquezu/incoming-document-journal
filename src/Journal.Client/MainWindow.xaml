@@ -9,7 +9,7 @@
  </Window.CommandBindings>
  <Window.InputBindings><KeyBinding Key="F5" Command="{Binding RefreshCommand}"/></Window.InputBindings>
  <ScrollViewer x:Name="MainScroll" Margin="8" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
- <DockPanel Height="{Binding ViewportHeight, ElementName=MainScroll}" MinHeight="420">
+ <DockPanel Height="{Binding ViewportHeight, ElementName=MainScroll}" MinHeight="460">
   <ProgressBar DockPanel.Dock="Top" Height="3" IsIndeterminate="{Binding IsBusy}" Margin="4,0,4,4"/>
   <Border Style="{StaticResource Surface}" Padding="8">
      <TabControl x:Name="Tabs" SelectionChanged="OnJournalTabChanged" IsEnabled="{Binding IsIdle}" AutomationProperties.Name="Разделы журнала">
@@ -22,7 +22,7 @@
         <Setter Property="Padding" Value="8"/>
         <Setter Property="ToolTip" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
         <Setter Property="AutomationProperties.Name" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
-        <Setter Property="HeaderTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=TabItem}}" VerticalAlignment="Center"/></DataTemplate></Setter.Value></Setter>
+          <Setter Property="HeaderTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=TabItem}}" MaxWidth="{DynamicResource SectionHeaderWidth}" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center"/></DataTemplate></Setter.Value></Setter>
        </Style>
       </TabControl.ItemContainerStyle>
       <TabItem x:Name="JournalTab" Header="Входящие">
@@ -68,18 +68,24 @@
       <DataGrid.Columns>
          <DataGridTextColumn Header="№" Binding="{Binding DisplayNumber}" Width="90" MinWidth="65" ElementStyle="{StaticResource TableText}"/>
         <DataGridTextColumn Header="Год" Binding="{Binding Year}" Width="65" MinWidth="65" ElementStyle="{StaticResource TableText}"/>
-        <DataGridTextColumn Header="Регистрация" Binding="{Binding RegistrationDate, StringFormat=dd.MM.yyyy}" Width="110" MinWidth="110" ElementStyle="{StaticResource TableText}"/>
+        <DataGridTextColumn x:Name="RegistrationDateColumn" Header="Регистрация" Binding="{Binding RegistrationDate, StringFormat=dd.MM.yyyy}" Width="110" MinWidth="110" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn x:Name="IncomingDateColumn" Header="Дата входящего" Binding="{Binding IncomingDate, StringFormat=dd.MM.yyyy}" Width="140" MinWidth="140" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn x:Name="IncomingNumberColumn" Header="№ входящего" Binding="{Binding IncomingNumber}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
           <DataGridTextColumn x:Name="SenderColumn" Header="Отправитель" Binding="{Binding Sender}" Width="1.2*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
           <DataGridTextColumn x:Name="RecipientColumn" Header="Кому" Binding="{Binding Recipient}" Width="1.3*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="ExecutorColumn" Header="ФИО исполнителя" Binding="{Binding Executor}" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="ExecutorColumn" Header="ФИО исполнителя" Binding="{Binding Executor}" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="DeveloperColumn" Header="Разработчик" Binding="{Binding Developer}" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="MemoTypeColumn" Header="Тип" Binding="{Binding MemoTypeName}" Width="160" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="AuthorColumn" Header="Автор" Binding="{Binding Author}" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="TransferredToColumn" Header="Кому передана" Binding="{Binding TransferredTo}" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="PaymentRecipientColumn" Header="Получатели платежа" Binding="{Binding PaymentRecipient}" Width="1.5*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="AmountColumn" Header="Сумма, руб." Binding="{Binding AmountRubles}" Width="140" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
-          <DataGridTextColumn x:Name="TitleColumn" Header="Название" Binding="{Binding Title}" Width="2*" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="TitleColumn" Header="Название" Binding="{Binding Title}" Width="2*" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="TripEmployeeColumn" Header="Командируемый" Binding="{Binding TripEmployee}" Width="*" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="TripFromColumn" Header="Поездка с" Binding="{Binding TripFrom, StringFormat=dd.MM.yyyy}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="TripToColumn" Header="Поездка по" Binding="{Binding TripTo, StringFormat=dd.MM.yyyy}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="TripCityColumn" Header="Город" Binding="{Binding TripCity}" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="TripOrganizationColumn" Header="Организация" Binding="{Binding TripOrganization}" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
           <DataGridTextColumn x:Name="EmployeesColumn" Header="Сотрудники" Binding="{Binding EmployeeNames}" Width="*" MinWidth="180">
          <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding Employees}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></DataGridTextColumn.ElementStyle>
         </DataGridTextColumn>
@@ -93,7 +99,9 @@
     </Grid>
     </TabItem>
       <TabItem x:Name="OutgoingTab" Header="Исходящие"/>
-      <TabItem x:Name="MemoTab" Header="Служебные и докладные"/>
+       <TabItem x:Name="MemoTab" Header="Служебные и докладные"/>
+        <TabItem x:Name="OrdersTab" Header="Приказы организации"/>
+        <TabItem x:Name="TripOrdersTab" Header="Приказы о командировках"/>
      <TabItem x:Name="StaffTab" Header="Сотрудники" Tag="BadgeAccountHorizontalOutline" HeaderTemplate="{StaticResource CompactSectionHeader}">
     <DockPanel Margin="0,12,0,0">
      <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">

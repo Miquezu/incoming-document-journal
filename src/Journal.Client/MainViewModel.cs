@@ -17,7 +17,11 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     public Dictionary<string, string> Archives { get; } = new() { ["active"] = "Текущие", ["archived"] = "Архив", ["all"] = "Все" };
     public Dictionary<string, string> SharedCopyStates { get; } = new()
         { ["all"] = "Все", ["unconfirmed"] = "Не подтверждена", ["attention"] = "Требует внимания", ["completed"] = "Завершена" };
-    public Dictionary<string, string> Sorts => IsMemo
+    public Dictionary<string, string> Sorts => IsTripOrder
+        ? new() { ["number"] = "Номер приказа", ["date"] = "Дата приказа", ["title"] = "Название приказа" }
+        : IsOrder
+        ? new() { ["number"] = "Регистрационный номер", ["date"] = "Дата регистрации", ["title"] = "Тема приказа", ["developer"] = "Разработчик" }
+        : IsMemo
         ? new() { ["number"] = "Регистрационный номер", ["date"] = "Дата регистрации", ["memoType"] = "Тип записки", ["author"] = "Автор",
             ["transferredTo"] = "Кому передана", ["paymentRecipient"] = "Получатели платежа", ["amount"] = "Общая сумма", ["title"] = "Тема" }
         : IsOutgoing
@@ -26,22 +30,23 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     public Dictionary<string, string> FilterCodes { get; } = new[] { "" }.Concat(Registration.Codes).ToDictionary(c => c, c => c == "" ? "Все коды" : c);
     public IReadOnlyDictionary<string, string> FilterMemoTypes { get; } = new Dictionary<string, string>(Memo.Types) { [""] = "Оба типа" };
     public string MailSectionName => IsOutgoing ? "Исходящие" : "Входящие";
-    public string SectionName => IsMemo ? Memo.Folder : MailSectionName;
-    public string WindowTitle => IsMemo ? "Журнал служебных и докладных записок" : IsOutgoing ? "Журнал исходящих документов" : "Журнал входящих документов";
-    public bool IsIncoming => !IsOutgoing && !IsMemo;
-    public bool IsMail => !IsMemo;
-    public string PartyHeading => IsMemo ? "Реквизиты записки" : IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
-    public string TitleLabel => IsMemo || IsOutgoing ? "Тема" : "Название";
+    public string SectionName => IsTripOrder ? TripOrder.Folder : IsOrder ? OrganizationOrder.Folder : IsMemo ? Memo.Folder : MailSectionName;
+    public string WindowTitle => IsTripOrder ? "Журнал приказов о командировках" : IsOrder ? "Журнал приказов организации" : IsMemo ? "Журнал служебных и докладных записок" : IsOutgoing ? "Журнал исходящих документов" : "Журнал входящих документов";
+    public bool IsIncoming => !IsOutgoing && !IsMemo && !IsOrder && !IsTripOrder;
+    public bool IsMail => !IsMemo && !IsOrder && !IsTripOrder;
+    public string PartyHeading => IsTripOrder || IsOrder ? "Реквизиты приказа" : IsMemo ? "Реквизиты записки" : IsOutgoing ? "Адресат и исполнитель" : "Реквизиты отправителя";
+    public string TitleLabel => IsTripOrder ? "Название приказа" : IsOrder ? "Тема приказа" : IsMemo || IsOutgoing ? "Тема" : "Название";
     public int[] PageSizes { get; } = [25, 50, 100, 200];
     public DocumentFilter? AppliedFilter { get; private set; }
     private object? appliedDraft;
     private object Draft => (Text, Year, Number, DateFrom, DateTo, IncomingFrom, IncomingTo, IncomingNumber,
         Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, SharedCopy, Sort, Descending, PageSize, IsOutgoing, NomenclatureCode, Recipient, Executor,
-        IsMemo, MemoType, Author?.Id, TransferredTo, PaymentRecipient, AmountText);
+        IsMemo, MemoType, Author?.Id, TransferredTo, PaymentRecipient, AmountText, IsOrder, Developer,
+        IsTripOrder, TripEmployee, TripFrom, TripTo, TripCity, TripOrganization);
     public bool HasPendingFilters => appliedDraft is not null && !appliedDraft.Equals(Draft);
     public string FilterButtonText => $"Фильтры · {AppliedConditions.Count}";
     public string AppliedSearchSummary => AppliedFilter is { } f
-         ? $"{(f.IsMemo ? Memo.Folder : f.IsOutgoing ? "Исходящие" : "Входящие")}: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
+         ? $"{(f.IsTripOrder ? TripOrder.Folder : f.IsOrder ? OrganizationOrder.Folder : f.IsMemo ? Memo.Folder : f.IsOutgoing ? "Исходящие" : "Входящие")}: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
     public string AppliedFilterSummary => AppliedFilter is { } f
         ? string.Join("\n", new[] { $"Состояние: {Archives[f.Archive]}" }.Concat(AppliedConditions)
             .Append($"Порядок: {Sorts[f.Sort]} {(f.Descending ? "↓" : "↑")} · {f.PageSize} строк на странице")) : "Поиск ещё не выполнен";
@@ -55,7 +60,10 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
             void Period(string label, DateOnly? from, DateOnly? to) { if (from.HasValue || to.HasValue) conditions.Add($"{label}: {from?.ToString("dd.MM.yyyy") ?? "…"} — {to?.ToString("dd.MM.yyyy") ?? "…"}"); }
             TextCondition("Поиск", f.Text); TextCondition("Год", f.Year?.ToString()); TextCondition("№ регистрации", f.Number?.ToString());
             Period("Регистрация", f.DateFrom, f.DateTo);
-            TextCondition("Отправитель", f.Sender); TextCondition(f.IsOutgoing || f.IsMemo ? "Тема" : "Название", f.Title); TextCondition("Содержание", f.Content);
+            TextCondition("Отправитель", f.Sender); TextCondition(f.IsTripOrder ? "Название приказа" : f.IsOrder ? "Тема приказа" : f.IsOutgoing || f.IsMemo ? "Тема" : "Название", f.Title); TextCondition("Содержание", f.Content);
+            TextCondition("Командируемый", f.TripEmployee); Period("Пересечение поездки", f.TripFrom, f.TripTo);
+            TextCondition("Город", f.TripCity); TextCondition("Организация", f.TripOrganization);
+            TextCondition("Разработчик", f.Developer);
             TextCondition("Тип", f.MemoType is null ? null : Memo.TypeName(f.MemoType));
             if (f.AuthorId.HasValue) TextCondition("Автор", EmployeeOptions.FirstOrDefault(e => e.Id == f.AuthorId)?.FullName ?? f.AuthorId.ToString());
             TextCondition("Кому передана", f.TransferredTo); TextCondition("Получатели платежа", f.PaymentRecipient);
@@ -79,6 +87,12 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsIncoming)), NotifyPropertyChangedFor(nameof(IsMail)), NotifyPropertyChangedFor(nameof(SectionName)),
         NotifyPropertyChangedFor(nameof(WindowTitle)), NotifyPropertyChangedFor(nameof(Sorts)), NotifyPropertyChangedFor(nameof(PartyHeading)),
         NotifyPropertyChangedFor(nameof(TitleLabel))] private bool isMemo;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsIncoming)), NotifyPropertyChangedFor(nameof(IsMail)), NotifyPropertyChangedFor(nameof(SectionName)),
+        NotifyPropertyChangedFor(nameof(WindowTitle)), NotifyPropertyChangedFor(nameof(Sorts)), NotifyPropertyChangedFor(nameof(PartyHeading)),
+        NotifyPropertyChangedFor(nameof(TitleLabel))] private bool isOrder;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsIncoming)), NotifyPropertyChangedFor(nameof(IsMail)), NotifyPropertyChangedFor(nameof(SectionName)),
+        NotifyPropertyChangedFor(nameof(WindowTitle)), NotifyPropertyChangedFor(nameof(Sorts)), NotifyPropertyChangedFor(nameof(PartyHeading)),
+        NotifyPropertyChangedFor(nameof(TitleLabel))] private bool isTripOrder;
     public bool IsIdle => !IsBusy;
     [ObservableProperty] private string status = "Готово";
     [ObservableProperty] private string auditStatus = "";
@@ -100,6 +114,12 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string nomenclatureCode = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string recipient = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string executor = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string developer = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string tripEmployee = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? tripFrom;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private DateTime? tripTo;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string tripCity = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string tripOrganization = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string memoType = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private EmployeeInfo? author;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string transferredTo = "";
@@ -152,6 +172,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         long? n = string.IsNullOrWhiteSpace(Number) ? null : long.TryParse(Number, out var parsedNumber) ? parsedNumber : throw new ArgumentException("Номер должен быть числом.");
         var f = new DocumentFilter
         {
+            IsTripOrder = IsTripOrder, TripEmployee = TripEmployee, TripFrom = Date(TripFrom), TripTo = Date(TripTo), TripCity = TripCity, TripOrganization = TripOrganization,
+            IsOrder = IsOrder, Developer = Developer,
             IsMemo = IsMemo, MemoType = MemoType, AuthorId = Author?.Id == Guid.Empty ? null : Author?.Id,
             TransferredTo = TransferredTo, PaymentRecipient = PaymentRecipient, AmountKopecks = string.IsNullOrWhiteSpace(AmountText) ? null : Memo.ParseAmount(AmountText),
             IsOutgoing = IsOutgoing, NomenclatureCode = NomenclatureCode, Recipient = Recipient, Executor = Executor,
@@ -204,7 +226,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
 
     private void ResetDraft()
     {
-        Text = Year = Number = IncomingNumber = Sender = Title = Content = NomenclatureCode = Recipient = Executor = "";
+        Text = Year = Number = IncomingNumber = Sender = Title = Content = NomenclatureCode = Recipient = Executor = Developer = "";
+        TripEmployee = TripCity = TripOrganization = ""; TripFrom = TripTo = null;
         MemoType = TransferredTo = PaymentRecipient = AmountText = ""; Author = EmployeeOptions.FirstOrDefault();
         DateFrom = DateTo = IncomingFrom = IncomingTo = TransferFrom = TransferTo = null;
         Employee = EmployeeOptions.FirstOrDefault(); Archive = "active"; Sort = "number"; Descending = true; PageSize = 50;
@@ -214,11 +237,13 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [RelayCommand] private Task IncomingAsync() => SelectSection(false);
     [RelayCommand] private Task OutgoingAsync() => SelectSection(true);
     [RelayCommand] private Task MemosAsync() => SelectSection(false, memo: true);
-    private Task SelectSection(bool outgoing, bool memo = false) => Work(async () =>
+    [RelayCommand] private Task OrdersAsync() => SelectSection(false, order: true);
+    [RelayCommand] private Task TripOrdersAsync() => SelectSection(false, tripOrder: true);
+    private Task SelectSection(bool outgoing, bool memo = false, bool order = false, bool tripOrder = false) => Work(async () =>
     {
-        if (IsOutgoing == outgoing && IsMemo == memo) return;
+        if (IsOutgoing == outgoing && IsMemo == memo && IsOrder == order && IsTripOrder == tripOrder) return;
         SelectedDocument = null; Documents.Clear(); AppliedFilter = null; appliedDraft = null;
-        IsOutgoing = outgoing; IsMemo = memo;
+        IsOutgoing = outgoing; IsMemo = memo; IsOrder = order; IsTripOrder = tripOrder;
         ResetDraft();
         await SearchCore(BuildFilter(), applyDraft: true);
     });

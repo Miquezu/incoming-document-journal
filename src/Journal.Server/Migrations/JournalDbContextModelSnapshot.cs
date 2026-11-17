@@ -150,11 +150,23 @@ namespace Journal.Data.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("is_memo");
 
+                    b.Property<bool>("IsOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_order");
+
                     b.Property<bool>("IsOutgoing")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false)
                         .HasColumnName("is_outgoing");
+
+                    b.Property<bool>("IsTripOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_trip_order");
 
                     b.Property<string>("NomenclatureCode")
                         .IsRequired()
@@ -217,6 +229,18 @@ namespace Journal.Data.Migrations
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("(unixepoch('now') * 10000000 + 621355968000000000)");
 
+                    b.Property<string>("Developer")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("developer");
+
+                    b.Property<Guid?>("DeveloperId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("developer_id");
+
                     b.Property<string>("Executor")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -249,11 +273,23 @@ namespace Journal.Data.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("is_memo");
 
+                    b.Property<bool>("IsOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_order");
+
                     b.Property<bool>("IsOutgoing")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false)
                         .HasColumnName("is_outgoing");
+
+                    b.Property<bool>("IsTripOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_trip_order");
 
                     b.Property<string>("MemoType")
                         .IsRequired()
@@ -343,9 +379,11 @@ namespace Journal.Data.Migrations
 
                     b.HasIndex("AuthorId");
 
+                    b.HasIndex("DeveloperId");
+
                     b.HasIndex("TransferredToId");
 
-                    b.HasIndex("IsMemo", "IsOutgoing", "RegistrationYear", "RegistrationNumber")
+                    b.HasIndex("IsTripOrder", "IsOrder", "IsMemo", "IsOutgoing", "RegistrationYear", "RegistrationNumber")
                         .IsUnique();
 
                     b.ToTable("documents", null, t =>
@@ -356,6 +394,10 @@ namespace Journal.Data.Migrations
 
                             t.HasTrigger("reserve_memo_update");
 
+                            t.HasTrigger("reserve_order_insert");
+
+                            t.HasTrigger("reserve_order_update");
+
                             t.HasTrigger("reserve_outgoing_insert");
 
                             t.HasTrigger("reserve_outgoing_update");
@@ -364,6 +406,10 @@ namespace Journal.Data.Migrations
 
                             t.HasTrigger("reserve_registration_update");
 
+                            t.HasTrigger("reserve_trip_order_insert");
+
+                            t.HasTrigger("reserve_trip_order_update");
+
                             t.HasTrigger("validate_document_kind_insert");
 
                             t.HasTrigger("validate_document_kind_update");
@@ -371,6 +417,14 @@ namespace Journal.Data.Migrations
                             t.HasTrigger("validate_memo_insert");
 
                             t.HasTrigger("validate_memo_update");
+
+                            t.HasTrigger("validate_order_insert");
+
+                            t.HasTrigger("validate_order_update");
+
+                            t.HasTrigger("validate_trip_order_insert");
+
+                            t.HasTrigger("validate_trip_order_update");
 
                             t.HasCheckConstraint("document_version", "version > 0");
 
@@ -397,6 +451,73 @@ namespace Journal.Data.Migrations
                     b.HasIndex("EmployeeId", "DocumentId");
 
                     b.ToTable("document_employees", (string)null);
+                });
+
+            modelBuilder.Entity("Journal.Data.DocumentTrip", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("document_id");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("position");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("city");
+
+                    b.Property<Guid?>("EmployeeId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("employee_id");
+
+                    b.Property<DateOnly?>("From")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("trip_from");
+
+                    b.Property<string>("FullName")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("full_name");
+
+                    b.Property<string>("Organization")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("")
+                        .HasColumnName("organization");
+
+                    b.Property<DateOnly?>("To")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("trip_to");
+
+                    b.HasKey("DocumentId", "Position");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.HasIndex("DocumentId", "EmployeeId")
+                        .IsUnique();
+
+                    b.ToTable("document_trips", null, t =>
+                        {
+                            t.HasTrigger("validate_trip_insert");
+
+                            t.HasTrigger("validate_trip_update");
+
+                            t.HasCheckConstraint("trip_dates", "trip_from IS NULL OR trip_to IS NULL OR trip_to >= trip_from");
+
+                            t.HasCheckConstraint("trip_person", "(employee_id IS NULL OR full_name='') AND length(full_name)<=200 AND length(city)<=500 AND length(organization)<=500");
+
+                            t.HasCheckConstraint("trip_position", "position BETWEEN 0 AND 499");
+                        });
                 });
 
             modelBuilder.Entity("Journal.Data.DocumentUser", b =>
@@ -505,6 +626,50 @@ namespace Journal.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Journal.Data.OrderAnnualCounter", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("LastNumber")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("last_number");
+
+                    b.HasKey("Year");
+
+                    b.ToTable("order_annual_counters", null, t =>
+                        {
+                            t.HasTrigger("protect_order_counter_delete");
+
+                            t.HasTrigger("protect_order_counter_update");
+
+                            t.HasCheckConstraint("order_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Journal.Data.OrderRegistrationReservation", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("Number")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("number");
+
+                    b.HasKey("Year", "Number");
+
+                    b.ToTable("order_registration_reservations", null, t =>
+                        {
+                            t.HasTrigger("protect_order_reservation_delete");
+
+                            t.HasTrigger("protect_order_reservation_update");
+
+                            t.HasCheckConstraint("order_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                        });
+                });
+
             modelBuilder.Entity("Journal.Data.OutgoingAnnualCounter", b =>
                 {
                     b.Property<int>("Year")
@@ -564,6 +729,18 @@ namespace Journal.Data.Migrations
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(false)
                         .HasColumnName("is_memo");
+
+                    b.Property<bool>("IsOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_order");
+
+                    b.Property<bool>("IsTripOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_trip_order");
 
                     b.Property<long?>("LastAttemptAt")
                         .HasColumnType("INTEGER")
@@ -714,6 +891,50 @@ namespace Journal.Data.Migrations
                     b.ToTable("sessions", (string)null);
                 });
 
+            modelBuilder.Entity("Journal.Data.TripOrderAnnualCounter", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("LastNumber")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("last_number");
+
+                    b.HasKey("Year");
+
+                    b.ToTable("trip_order_annual_counters", null, t =>
+                        {
+                            t.HasTrigger("protect_trip_order_counter_delete");
+
+                            t.HasTrigger("protect_trip_order_counter_update");
+
+                            t.HasCheckConstraint("trip_order_counter_identity", "year BETWEEN 1900 AND 9999 AND last_number > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Journal.Data.TripOrderRegistrationReservation", b =>
+                {
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("year");
+
+                    b.Property<long>("Number")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("number");
+
+                    b.HasKey("Year", "Number");
+
+                    b.ToTable("trip_order_registration_reservations", null, t =>
+                        {
+                            t.HasTrigger("protect_trip_order_reservation_delete");
+
+                            t.HasTrigger("protect_trip_order_reservation_update");
+
+                            t.HasCheckConstraint("trip_order_reservation_identity", "number > 0 AND year BETWEEN 1900 AND 9999");
+                        });
+                });
+
             modelBuilder.Entity("Journal.Data.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -797,12 +1018,19 @@ namespace Journal.Data.Migrations
                         .HasForeignKey("AuthorId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Journal.Data.Employee", "DeveloperEmployee")
+                        .WithMany()
+                        .HasForeignKey("DeveloperId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Journal.Data.Employee", "TransferredToEmployee")
                         .WithMany()
                         .HasForeignKey("TransferredToId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Author");
+
+                    b.Navigation("DeveloperEmployee");
 
                     b.Navigation("TransferredToEmployee");
                 });
@@ -820,6 +1048,24 @@ namespace Journal.Data.Migrations
                         .HasForeignKey("EmployeeId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("Document");
+
+                    b.Navigation("Employee");
+                });
+
+            modelBuilder.Entity("Journal.Data.DocumentTrip", b =>
+                {
+                    b.HasOne("Journal.Data.Document", "Document")
+                        .WithMany("Trips")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Journal.Data.Employee", "Employee")
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Document");
 
@@ -872,6 +1118,8 @@ namespace Journal.Data.Migrations
                     b.Navigation("Attachments");
 
                     b.Navigation("CopyFolder");
+
+                    b.Navigation("Trips");
 
                     b.Navigation("VisibleUsers");
                 });

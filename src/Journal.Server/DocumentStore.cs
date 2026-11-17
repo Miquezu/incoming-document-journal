@@ -9,33 +9,39 @@ public sealed class DocumentStore(Db source)
 {
     internal const string NumberUnavailable = "Этот номер за указанный год уже использован или зарезервирован. Повторная выдача запрещена, даже после исправления или удаления карточки. Введённый номер не заменён: выберите другой или запросите следующее предложение.";
 
-    private static async Task<long> NextNumber(JournalDbContext db, int year, bool outgoing, bool memo)
+    private static async Task<long> NextNumber(JournalDbContext db, int year, bool outgoing, bool memo, bool order, bool tripOrder)
     {
-        var last = memo ? (await db.MemoAnnualCounters.FindAsync(year))?.LastNumber ?? 0
+        var last = tripOrder ? (await db.TripOrderAnnualCounters.FindAsync(year))?.LastNumber ?? 0
+            : order ? (await db.OrderAnnualCounters.FindAsync(year))?.LastNumber ?? 0
+            : memo ? (await db.MemoAnnualCounters.FindAsync(year))?.LastNumber ?? 0
             : outgoing ? (await db.OutgoingAnnualCounters.FindAsync(year))?.LastNumber ?? 0
             : (await db.AnnualCounters.FindAsync(year))?.LastNumber ?? 0;
         if (last == long.MaxValue) throw new ApiError(409, "Автоматические номера за этот год исчерпаны. Можно указать ранее не выданный положительный номер вручную.");
         return last + 1;
     }
 
-    public async Task<long> NextRegistrationNumber(int year, bool outgoing = false, bool memo = false)
+    public async Task<long> NextRegistrationNumber(int year, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false)
     {
-        if (year is < 1900 or > 9999 || outgoing && memo) throw new ApiError(400, "Некорректный год или раздел регистрации.");
+        if (year is < 1900 or > 9999 || outgoing && memo || order && (outgoing || memo) || tripOrder && (order || outgoing || memo))
+            throw new ApiError(400, "Некорректный год или раздел регистрации.");
         await using var db = source.CreateDbContext();
         // A suggestion is only a read: opening/changing/closing a draft must not consume a number.
-        return await NextNumber(db, year, outgoing, memo);
+        return await NextNumber(db, year, outgoing, memo, order, tripOrder);
     }
 
-    private static async Task<bool> NumberUsed(JournalDbContext db, int year, long number, bool outgoing, bool memo) =>
-        memo ? await db.MemoRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
+    private static async Task<bool> NumberUsed(JournalDbContext db, int year, long number, bool outgoing, bool memo, bool order, bool tripOrder) =>
+        tripOrder ? await db.TripOrderRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
+        : order ? await db.OrderRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
+        : memo ? await db.MemoRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
         : outgoing ? await db.OutgoingRegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number)
         : await db.AnnualCounters.AnyAsync(c => c.Year == year && c.ReservedThrough >= number) ||
             await db.RegistrationReservations.AnyAsync(r => r.Year == year && r.Number == number);
 
     public async Task<Page<DocumentRow>> Search(DocumentFilter filter, bool all = false)
     {
+        if (filter.IsTripOrder) return await SearchTrips(filter, all);
         await using var db = source.CreateDbContext();
-        var q = DocumentQuery.Build(db.Documents.AsNoTracking().Include(d => d.Author).Include(d => d.TransferredToEmployee), filter);
+        var q = DocumentQuery.Build(db.Documents.AsNoTracking().Include(d => d.Author).Include(d => d.TransferredToEmployee).Include(d => d.DeveloperEmployee), filter);
         await using var tx = await db.Database.BeginTransactionAsync();
         var count = await q.LongCountAsync();
         if (all && count > 10000) throw new ApiError(422, "Для экспорта/печати выберите не более 10000 документов. Уточните фильтр.");
@@ -47,7 +53,8 @@ public sealed class DocumentStore(Db source)
         await foreach (var document in q.Skip(all ? 0 : (int)offset).Take(all ? 10000 : filter.PageSize).AsAsyncEnumerable())
         {
             chars += document.Content.Length + document.Title.Length + document.Sender.Length + document.Recipient.Length + document.Executor.Length +
-                document.PaymentRecipient.Length + document.TransferredTo.Length + (document.Author?.FullName.Length ?? 0) + (document.TransferredToEmployee?.FullName.Length ?? 0);
+                document.PaymentRecipient.Length + document.TransferredTo.Length + (document.Author?.FullName.Length ?? 0) + (document.TransferredToEmployee?.FullName.Length ?? 0) +
+                document.Developer.Length + (document.DeveloperEmployee?.FullName.Length ?? 0);
             if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
             documents.Add(document);
         }
@@ -70,7 +77,8 @@ public sealed class DocumentStore(Db source)
         }
         var rows = documents.Select(d => new DocumentRow(d.Id, d.RegistrationNumber, d.RegistrationYear, d.RegistrationDate,
             d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)
-            { EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "", IsOutgoing = d.IsOutgoing,
+            { IsOrder = d.IsOrder, Developer = d.DeveloperEmployee?.FullName ?? d.Developer,
+                EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "", IsOutgoing = d.IsOutgoing,
                 NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor,
                 IsMemo = d.IsMemo, MemoType = d.MemoType, Author = d.Author?.FullName ?? "",
                 TransferredTo = d.TransferredToEmployee?.FullName ?? d.TransferredTo, PaymentRecipient = d.PaymentRecipient, AmountKopecks = d.AmountKopecks }).ToList();
@@ -78,14 +86,45 @@ public sealed class DocumentStore(Db source)
         return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
     }
 
+    private async Task<Page<DocumentRow>> SearchTrips(DocumentFilter filter, bool all)
+    {
+        await using var db = source.CreateDbContext();
+        var q = DocumentQuery.TripRows(db.Documents.AsNoTracking(), filter);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var count = await q.LongCountAsync();
+        if (all && count > 10000) throw new ApiError(422, "Для экспорта/печати выберите не более 10000 строк поездок. Уточните фильтр.");
+        var offset = ((long)filter.Page - 1) * filter.PageSize;
+        if (!all && offset > int.MaxValue) return new Page<DocumentRow>([], count, filter.Page, filter.PageSize);
+        var rows = new List<DocumentRow>();
+        long chars = 0;
+        await foreach (var row in q.Skip(all ? 0 : (int)offset).Take(all ? 10000 : filter.PageSize)
+            .Select(r => new DocumentRow(r.Document.Id, r.Document.RegistrationNumber, r.Document.RegistrationYear, r.Document.RegistrationDate,
+                null, "", "", r.Document.Title, "", "", r.Document.IsArchived, r.Document.Version)
+            {
+                IsTripOrder = true,
+                TripEmployee = r.Trip == null ? "" : r.Trip.EmployeeId.HasValue ? r.Trip.Employee!.FullName : r.Trip.FullName,
+                TripFrom = r.Trip == null ? null : r.Trip.From, TripTo = r.Trip == null ? null : r.Trip.To,
+                TripCity = r.Trip == null ? "" : r.Trip.City, TripOrganization = r.Trip == null ? "" : r.Trip.Organization
+            }).AsAsyncEnumerable())
+        {
+            chars += row.Title.Length + row.TripEmployee.Length + row.TripCity.Length + row.TripOrganization.Length;
+            if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
+            rows.Add(row);
+        }
+        await tx.CommitAsync();
+        return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
+    }
+
     internal static async Task<DocumentDetail> Read(JournalDbContext db, Guid id)
     {
-        var d = await db.Documents.AsNoTracking().Include(d => d.Assignments)
+        var d = await db.Documents.AsNoTracking().Include(d => d.Assignments).Include(d => d.Trips)
             .Include(d => d.Attachments).Include(d => d.CopyFolder).AsSplitQuery().SingleOrDefaultAsync(d => d.Id == id)
             ?? throw new ApiError(404, "Документ не найден.");
         return new DocumentDetail
         {
             Id = d.Id, Number = d.RegistrationNumber, Year = d.RegistrationYear, RegistrationDate = d.RegistrationDate,
+            IsTripOrder = d.IsTripOrder, Trips = d.Trips.OrderBy(t => t.Position).Select(t => new BusinessTrip(t.EmployeeId, t.FullName, t.From, t.To, t.City, t.Organization)).ToList(),
+            IsOrder = d.IsOrder, DeveloperId = d.DeveloperId, Developer = d.Developer,
             IsMemo = d.IsMemo, MemoType = d.MemoType, AuthorId = d.AuthorId, TransferredToId = d.TransferredToId,
             TransferredTo = d.TransferredTo, PaymentRecipient = d.PaymentRecipient, AmountKopecks = d.AmountKopecks,
             IsOutgoing = d.IsOutgoing, NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor,
@@ -101,7 +140,7 @@ public sealed class DocumentStore(Db source)
                 d.Attachments.Count(a => a.CopiedAt.HasValue && a.CopyError is null), d.Attachments.Count,
                 folder.LastError, folder.LastAttemptAt)
                 {
-                    RegistrationMismatch = folder.Year != d.RegistrationYear || folder.Number != d.RegistrationNumber || folder.NomenclatureCode != d.NomenclatureCode,
+                    RegistrationMismatch = folder.IsTripOrder != d.IsTripOrder || folder.IsOrder != d.IsOrder || folder.IsMemo != d.IsMemo || folder.Year != d.RegistrationYear || folder.Number != d.RegistrationNumber || folder.NomenclatureCode != d.NomenclatureCode,
                     MoveTargetFolder = folder.PathFor(folder.MoveYear ?? d.RegistrationYear, folder.MoveNumber ?? d.RegistrationNumber, folder.MoveCode ?? d.NomenclatureCode),
                     MovePending = folder.MoveYear.HasValue, MoveAttemptAt = folder.MoveAttemptAt,
                     MoveError = folder.MoveError
@@ -126,10 +165,10 @@ public sealed class DocumentStore(Db source)
 
     private static async Task Links(JournalDbContext db, Guid id, DocumentWrite value, DocumentDetail? old)
     {
-        if (value.IsMemo)
+        if (value.IsMemo || value.IsOrder)
         {
             // Disabled employees may remain only in the same existing role, as with legacy assignments.
-            foreach (var (employeeId, previous) in new[] { (value.AuthorId, old?.AuthorId), (value.TransferredToId, old?.TransferredToId) })
+            foreach (var (employeeId, previous) in new[] { (value.AuthorId, old?.AuthorId), (value.TransferredToId, old?.TransferredToId), (value.DeveloperId, old?.DeveloperId) })
                 if (employeeId.HasValue && !await db.Employees.AnyAsync(e => e.Id == employeeId && (e.IsActive || e.Id == previous)))
                     throw new ApiError(400, "Сотрудник не существует или отключён. Ранее выбранного отключённого сотрудника можно сохранить.");
         }
@@ -139,6 +178,17 @@ public sealed class DocumentStore(Db source)
         if (validEmployees != employeeIds.Length) throw new ApiError(400, "Некоторые сотрудники не существуют или отключены.");
         await db.DocumentEmployees.Where(a => a.DocumentId == id).ExecuteDeleteAsync();
         db.DocumentEmployees.AddRange(value.Employees.Select(a => new DocumentEmployee { DocumentId = id, EmployeeId = a.EmployeeId, TransferDate = a.TransferDate }));
+        var tripIds = value.Trips.Where(t => t.EmployeeId.HasValue).Select(t => t.EmployeeId!.Value).Distinct().ToArray();
+        var previousTripIds = old?.Trips.Where(t => t.EmployeeId.HasValue).Select(t => t.EmployeeId!.Value).ToArray() ?? [];
+        var people = await db.Employees.Where(e => tripIds.Contains(e.Id) && (e.IsActive || previousTripIds.Contains(e.Id)))
+            .ToDictionaryAsync(e => e.Id, e => e.FullName);
+        if (people.Count != tripIds.Length) throw new ApiError(400, "Некоторые командируемые не существуют или отключены.");
+        var names = value.Trips.Select(t => t.EmployeeId.HasValue ? people[t.EmployeeId.Value] : t.FullName)
+            .Where(n => !string.IsNullOrWhiteSpace(n)).Select(TripOrder.PersonKey).ToArray();
+        if (names.Distinct().Count() != names.Length) throw new ApiError(400, "Один человек не может повторяться в приказе (включая сотрудника и свободное ФИО).");
+        await db.DocumentTrips.Where(t => t.DocumentId == id).ExecuteDeleteAsync();
+        db.DocumentTrips.AddRange(value.Trips.Select((t, position) => new DocumentTrip { DocumentId = id, Position = position,
+            EmployeeId = t.EmployeeId, FullName = TripOrder.PersonName(t.FullName), From = t.From, To = t.To, City = t.City.Trim(), Organization = t.Organization.Trim() }));
     }
 
     public async Task<DocumentDetail> Save(Guid? id, DocumentWrite value, AuditActor actor)
@@ -153,7 +203,7 @@ public sealed class DocumentStore(Db source)
         {
             before = await Read(db, docId);
             CheckVersion(before, value.Version);
-            if (value.IsOutgoing != before.IsOutgoing || value.IsMemo != before.IsMemo)
+            if (value.IsOutgoing != before.IsOutgoing || value.IsMemo != before.IsMemo || value.IsOrder != before.IsOrder || value.IsTripOrder != before.IsTripOrder)
                 throw new ApiError(400, "Раздел зарегистрированного документа изменять нельзя.");
             if (Rules.Validate(value, before.Year) is { } yearError) throw new ApiError(400, yearError);
             if (value.RegistrationDate != before.RegistrationDate || value.NomenclatureCode != before.NomenclatureCode ||
@@ -163,11 +213,11 @@ public sealed class DocumentStore(Db source)
         Document document;
         if (id is null)
         {
-            var number = value.RegistrationNumber ?? await NextNumber(db, value.RegistrationDate.Year, value.IsOutgoing, value.IsMemo);
-            if (await NumberUsed(db, value.RegistrationDate.Year, number, value.IsOutgoing, value.IsMemo))
+            var number = value.RegistrationNumber ?? await NextNumber(db, value.RegistrationDate.Year, value.IsOutgoing, value.IsMemo, value.IsOrder, value.IsTripOrder);
+            if (await NumberUsed(db, value.RegistrationDate.Year, number, value.IsOutgoing, value.IsMemo, value.IsOrder, value.IsTripOrder))
                 throw new ApiError(409, NumberUnavailable);
             // SQLite triggers reserve the identity and raise the counter in the same transaction.
-            document = new Document { Id = docId, IsOutgoing = value.IsOutgoing, IsMemo = value.IsMemo, NomenclatureCode = value.NomenclatureCode,
+            document = new Document { Id = docId, IsOutgoing = value.IsOutgoing, IsMemo = value.IsMemo, IsOrder = value.IsOrder, IsTripOrder = value.IsTripOrder, NomenclatureCode = value.NomenclatureCode,
                 RegistrationYear = value.RegistrationDate.Year, RegistrationNumber = number };
             db.Documents.Add(document);
         }
@@ -185,6 +235,7 @@ public sealed class DocumentStore(Db source)
         document.Content = value.Content ?? "";
         document.Recipient = value.Recipient?.Trim() ?? "";
         document.Executor = value.Executor?.Trim() ?? "";
+        document.DeveloperId = value.DeveloperId; document.Developer = value.Developer?.Trim() ?? "";
         document.MemoType = value.MemoType; document.AuthorId = value.AuthorId;
         document.TransferredToId = value.TransferredToId; document.TransferredTo = value.TransferredTo?.Trim() ?? "";
         document.PaymentRecipient = value.PaymentRecipient?.Trim() ?? ""; document.AmountKopecks = value.AmountKopecks;
@@ -223,7 +274,7 @@ public sealed class DocumentStore(Db source)
             throw new ApiError(400, "Регистрационные реквизиты не изменены.");
         if (identityChanged && before.SharedCopy is not null && !value.KeepExistingFolder)
             throw new ApiError(409, "Карточка привязана к общей папке. Подтвердите сохранение прежней папки с остановкой копирования. Перенос затем подтверждается отдельно на вкладке «Файлы».");
-        if (sequenceChanged && await NumberUsed(db, value.Year, value.Number, before.IsOutgoing, before.IsMemo))
+        if (sequenceChanged && await NumberUsed(db, value.Year, value.Number, before.IsOutgoing, before.IsMemo, before.IsOrder, before.IsTripOrder))
             throw new ApiError(409, NumberUnavailable);
         var document = await db.Documents.SingleAsync(d => d.Id == id);
         document.RegistrationDate = value.RegistrationDate;
@@ -292,6 +343,12 @@ public sealed class DocumentStore(Db source)
         var employee = creating ? new Employee { Id = id } : await db.Employees.FindAsync(id) ?? throw new ApiError(404, "Сотрудник не найден.");
         var before = creating ? null : employee.Info();
         if (creating) db.Employees.Add(employee);
+        var personKey = TripOrder.PersonKey(value.FullName);
+        if (!creating && personKey != TripOrder.PersonKey(employee.FullName))
+            await foreach (var trip in db.DocumentTrips.Where(t => t.EmployeeId != id && t.Document.Trips.Any(other => other.EmployeeId == id))
+                .Select(t => new { Name = t.EmployeeId.HasValue ? t.Employee!.FullName : t.FullName, t.Document.RegistrationYear, t.Document.RegistrationNumber }).AsAsyncEnumerable())
+                if (TripOrder.PersonKey(trip.Name) == personKey)
+                    throw new ApiError(409, $"Переименование создаст повтор командируемого в приказе № {Registration.Display("", trip.RegistrationNumber, true)} за {trip.RegistrationYear} год. Исправьте строки приказа или укажите другое ФИО.");
         employee.FullName = value.FullName.Trim();
         employee.IsActive = value.IsActive;
         db.AddAudit(actor, creating ? "Создание сотрудника" : "Изменение сотрудника", new { Before = before, After = employee.Info() });
@@ -326,7 +383,7 @@ public sealed class DocumentStore(Db source)
         var offset = ((long)f.Page - 1) * f.PageSize;
         var rows = offset > int.MaxValue ? [] : await q.OrderByDescending(a => a.Id).Skip((int)offset).Take(f.PageSize)
             .Select(a => new AuditRow(a.Id, a.DocumentId, a.RegistrationYear, a.RegistrationNumber, a.At, a.Actor, a.Action, a.Data)
-                { IsOutgoing = a.IsOutgoing, IsMemo = a.IsMemo, NomenclatureCode = a.NomenclatureCode }).ToListAsync();
+                { IsOutgoing = a.IsOutgoing, IsMemo = a.IsMemo, IsOrder = a.IsOrder, IsTripOrder = a.IsTripOrder, NomenclatureCode = a.NomenclatureCode }).ToListAsync();
         await tx.CommitAsync();
         return new Page<AuditRow>(rows, total, f.Page, f.PageSize);
     }

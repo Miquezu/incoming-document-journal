@@ -11,7 +11,7 @@ public static class ExcelExport
 {
     private const string Ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-    public static byte[] Create(IReadOnlyList<DocumentRow> rows, bool outgoing = false, bool memo = false)
+    public static byte[] Create(IReadOnlyList<DocumentRow> rows, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))
@@ -49,7 +49,11 @@ public static class ExcelExport
             xml.WriteStartElement("pane", Ns); xml.WriteAttributeString("ySplit", "1"); xml.WriteAttributeString("topLeftCell", "A2"); xml.WriteAttributeString("state", "frozen"); xml.WriteEndElement();
             xml.WriteEndElement(); xml.WriteEndElement();
             xml.WriteStartElement("sheetData", Ns);
-            WriteRow(xml, 1, memo
+            WriteRow(xml, 1, tripOrder
+                ? ["Год", "№ приказа", "Дата приказа", "Название", "Командируемый", "Поездка с", "Поездка по", "Город", "Организация", "Архив", "ID"]
+                : order
+                ? ["Год", "№ регистрации", "Дата регистрации", "Тема приказа", "Разработчик", "Архив", "ID"]
+                : memo
                 ? ["Год", "№ регистрации", "Дата регистрации", "Тип", "Автор", "Кому передана", "Получатели платежа", "Общая сумма, руб.", "Тема", "Архив", "ID"]
                 : outgoing
                 ? ["Год", "№ регистрации", "Дата", "Код номенклатуры", "ФИО исполнителя", "Кому", "Тема",
@@ -61,6 +65,19 @@ public static class ExcelExport
             var index = 2;
             foreach (var row in rows)
             {
+                if (tripOrder)
+                {
+                    WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.DisplayNumber, row.RegistrationDate.ToString("dd.MM.yyyy"),
+                        row.Title, row.TripEmployee, row.TripFrom?.ToString("dd.MM.yyyy") ?? "", row.TripTo?.ToString("dd.MM.yyyy") ?? "",
+                        row.TripCity, row.TripOrganization, row.IsArchived ? "Да" : "Нет", row.Id.ToString()]);
+                    continue;
+                }
+                if (order)
+                {
+                    WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.DisplayNumber, row.RegistrationDate.ToString("dd.MM.yyyy"),
+                        row.Title, row.Developer, row.IsArchived ? "Да" : "Нет", row.Id.ToString()]);
+                    continue;
+                }
                 if (memo)
                 {
                     WriteRow(xml, index++, [row.Year.ToString(CultureInfo.InvariantCulture), row.DisplayNumber, row.RegistrationDate.ToString("dd.MM.yyyy"),
@@ -76,7 +93,7 @@ public static class ExcelExport
                     row.IsArchived ? "Да" : "Нет", row.Id.ToString()]);
             }
             xml.WriteEndElement();
-            xml.WriteStartElement("autoFilter", Ns); xml.WriteAttributeString("ref", $"A1:{(memo ? "K" : "Q")}{rows.Count + 1}"); xml.WriteEndElement();
+            xml.WriteStartElement("autoFilter", Ns); xml.WriteAttributeString("ref", $"A1:{(tripOrder ? "K" : order ? "G" : memo ? "K" : "Q")}{rows.Count + 1}"); xml.WriteEndElement();
             xml.WriteEndElement(); xml.WriteEndDocument();
         }
         return output.ToArray();

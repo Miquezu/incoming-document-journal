@@ -106,8 +106,8 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Equal("О согласовании документа", titleCell.Text);
                 Assert.Equal(titleCell.Text, titleCell.ToolTip);
                 var mainTabs = (TabControl)main.FindName("Tabs");
-                Assert.Equal(5, mainTabs.Items.Count);
-                Assert.Equal(new[] { "Входящие", "Исходящие", "Служебные и докладные", "Сотрудники", "История изменений" }, mainTabs.Items.OfType<TabItem>().Select(t => t.Header));
+                Assert.Equal(7, mainTabs.Items.Count);
+                Assert.Equal(new[] { "Входящие", "Исходящие", "Служебные и докладные", "Приказы организации", "Приказы о командировках", "Сотрудники", "История изменений" }, mainTabs.Items.OfType<TabItem>().Select(t => t.Header));
                 Assert.All(mainTabs.Items.OfType<TabItem>(), tab => Assert.Equal(Visibility.Visible, tab.Visibility));
                 Assert.DoesNotContain(Descendants<Button>(main), b => Equals(b.Content, "Выйти") || Equals(b.Content, "Сменить пароль"));
                 for (var i = 0; i < mainTabs.Items.Count; i++)
@@ -133,7 +133,7 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.DoesNotContain(fields.Children.OfType<TextBox>(), t => HintAssist.GetHint(t)?.ToString()?.Contains('*') == true);
                 var dates = new[] { (DatePicker)windows[5].FindName("RegistrationDatePicker"), (DatePicker)windows[5].FindName("IncomingDatePicker") };
                 var assignments = (ItemsControl)windows[5].FindName("Assignments");
-                Assert.Equal(new[] { "Реквизиты", "Передача", "Файлы" }, tabs.Items.OfType<TabItem>().Select(t => t.Header));
+                Assert.Equal(new[] { "Реквизиты", "Передача", "Файлы" }, tabs.Items.OfType<TabItem>().Where(t => t.Visibility == Visibility.Visible).Select(t => t.Header));
                 Assert.Same(ApplicationCommands.Save, ((Button)windows[5].FindName("SaveDocumentAction")).Command);
                 Assert.Equal("Карточка не сохранена", ((TextBlock)windows[5].FindName("LocalSaveStatus")).Text);
                 var registrationDetails = (Expander)windows[5].FindName("RegistrationDetails");
@@ -163,7 +163,7 @@ public class ClientTests(ITestOutputHelper output)
                 }
                 output.WriteLine("Registration label is visible and associated with its picker, both with a date and empty, including keyboard focus.");
                 Capture(windows[5], "Editor-compact");
-                foreach (TabItem tab in tabs.Items)
+                foreach (var tab in tabs.Items.OfType<TabItem>().Where(t => t.Visibility == Visibility.Visible))
                 {
                     tabs.SelectedItem = tab;
                     windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -248,6 +248,8 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Null(Assert.Single(readOnly.Employees).TransferDate);
                 main.Dispatcher.Invoke(() => VerifyOutgoingWindows(api, main));
                 main.Dispatcher.Invoke(() => VerifyMemoWindows(api, main));
+                main.Dispatcher.Invoke(() => VerifyOrderWindows(api, main));
+                main.Dispatcher.Invoke(() => VerifyTripOrderWindows(api, main));
                 main.Dispatcher.Invoke(() => VerifySectionNavigation(main));
                 mainTabs.SelectedItem = main.FindName("StaffTab");
                 mainVm.IsBusy = true;
@@ -578,7 +580,7 @@ public class ClientTests(ITestOutputHelper output)
         var previousMinimum = new Size(main.MinWidth, main.MinHeight);
         main.MinWidth = 640; main.MinHeight = 343; main.Width = 640; main.Height = 343; main.FontSize = 18;
         var tabs = (TabControl)main.FindName("Tabs");
-        foreach (var name in new[] { "OutgoingTab", "MemoTab", "JournalTab" })
+        foreach (var name in new[] { "OutgoingTab", "MemoTab", "OrdersTab", "TripOrdersTab", "JournalTab" })
         {
             tabs.SelectedItem = main.FindName(name); WaitUntilIdle(vm);
             main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -607,7 +609,7 @@ public class ClientTests(ITestOutputHelper output)
         var tabs = (TabControl)main.FindName("Tabs");
         Assert.False(TabAssist.GetIsOverflowing(tabs));
         var peers = UIElementAutomationPeer.CreatePeerForElement(tabs)!.GetChildren().OfType<TabItemAutomationPeer>().ToArray();
-        Assert.Equal(5, peers.Length);
+        Assert.Equal(7, peers.Length);
         var top = ((TabItem)tabs.Items[0]).TranslatePoint(new Point(), tabs).Y;
         foreach (TabItem tab in tabs.Items)
         {
@@ -704,9 +706,12 @@ public class ClientTests(ITestOutputHelper output)
         main.Activate();
         Assert.Null(main.FindName("IncomingSection")); Assert.Null(main.FindName("OutgoingSection"));
         Assert.Contains(ApplicationCommands.Find.InputGestures.OfType<KeyGesture>(), g => g.Key == Key.F && g.Modifiers == ModifierKeys.Control);
-        foreach (var name in new[] { "OutgoingTab", "MemoTab", "OutgoingTab", "JournalTab", "MemoTab", "JournalTab" })
+        foreach (var name in new[] { "OutgoingTab", "MemoTab", "OrdersTab", "JournalTab", "MemoTab", "OutgoingTab",
+            "OrdersTab", "MemoTab", "JournalTab", "OrdersTab", "OutgoingTab", "JournalTab",
+            "TripOrdersTab", "OrdersTab", "TripOrdersTab", "MemoTab", "TripOrdersTab", "OutgoingTab", "TripOrdersTab", "JournalTab" })
         {
-            vm.Text = "Неприменённый поиск"; vm.Sender = "Не переносить"; vm.Archive = "all"; vm.PageSize = 25; vm.SharedCopy = "attention";
+            vm.Text = "Неприменённый поиск"; vm.Sender = "Не переносить"; vm.Developer = "Не переносить"; vm.TripCity = "Не переносить";
+            vm.Archive = "all"; vm.PageSize = 25; vm.SharedCopy = "attention";
             vm.SelectedDocument = vm.Documents.FirstOrDefault();
             var tab = (TabItem)main.FindName(name);
             var peer = UIElementAutomationPeer.CreatePeerForElement(tabs)!.GetChildren().OfType<TabItemAutomationPeer>().Single(p => p.GetName() == (string)tab.Header);
@@ -714,21 +719,23 @@ public class ClientTests(ITestOutputHelper output)
             provider.Select(); WaitUntilIdle(vm);
             main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.True(provider.IsSelected); Assert.Same(tab, tabs.SelectedItem); Assert.Same(workspace, tab.Content);
-            Assert.All(tabs.Items.OfType<TabItem>().Take(3).Where(t => t != tab), t => Assert.Null(t.Content));
+            Assert.All(tabs.Items.OfType<TabItem>().Take(5).Where(t => t != tab), t => Assert.Null(t.Content));
             Assert.Equal(name == "MemoTab", vm.IsMemo); Assert.Equal(name == "OutgoingTab", vm.IsOutgoing);
+            Assert.Equal(name == "OrdersTab", vm.IsOrder); Assert.Equal(vm.IsOrder, vm.AppliedFilter!.IsOrder);
+            Assert.Equal(name == "TripOrdersTab", vm.IsTripOrder); Assert.Equal(vm.IsTripOrder, vm.AppliedFilter.IsTripOrder); Assert.Empty(vm.TripCity);
             Assert.Equal(vm.IsMemo, vm.AppliedFilter!.IsMemo); Assert.Equal(vm.IsOutgoing, vm.AppliedFilter.IsOutgoing);
-            Assert.Empty(vm.Text); Assert.Empty(vm.Sender); Assert.Equal("active", vm.Archive); Assert.Equal(50, vm.PageSize);
+            Assert.Empty(vm.Text); Assert.Empty(vm.Sender); Assert.Empty(vm.Developer); Assert.Equal("active", vm.Archive); Assert.Equal(50, vm.PageSize);
             Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
             Assert.False(vm.HasPendingFilters); Assert.Null(vm.SelectedDocument); Assert.Single(vm.Documents);
             Assert.Equal(vm.WindowTitle, main.Title);
             AssertSectionHeaders(main);
             var grid = (DataGrid)main.FindName("DocumentsGrid");
             var visibleColumns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
-            Assert.Equal(vm.IsMemo ? 10 : vm.IsOutgoing ? 8 : 9, visibleColumns.Length);
+            Assert.Equal(vm.IsTripOrder ? 10 : vm.IsOrder ? 6 : vm.IsMemo ? 10 : vm.IsOutgoing ? 8 : 9, visibleColumns.Length);
             Assert.All(visibleColumns, column => Assert.True(column.ActualWidth >= column.MinWidth));
-            Assert.All(visibleColumns.OfType<DataGridTextColumn>().Where(c => c.Binding is Binding { Path.Path: "Title" or "Sender" or "Recipient" or "Executor" or "EmployeeNames" or "Author" or "TransferredTo" or "PaymentRecipient" }),
+            Assert.All(visibleColumns.OfType<DataGridTextColumn>().Where(c => c.Binding is Binding { Path.Path: "Title" or "Developer" or "Sender" or "Recipient" or "Executor" or "EmployeeNames" or "Author" or "TransferredTo" or "PaymentRecipient" }),
                 column => Assert.True(column.Width.IsStar));
-            Assert.True(visibleColumns.Sum(c => c.ActualWidth) <= (vm.IsMemo ? 1340 : grid.ActualWidth));
+            Assert.True(visibleColumns.Sum(c => c.ActualWidth) <= (vm.IsTripOrder ? 1450 : vm.IsMemo ? 1340 : grid.ActualWidth));
             Capture(main, $"Main-readable-{name}");
             var filters = new SearchFiltersWindow(vm) { Owner = main };
             filters.Show(); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -772,7 +779,7 @@ public class ClientTests(ITestOutputHelper output)
         }
         vm.Text = "";
         Assert.True(((TabItem)main.FindName("JournalTab")).Focus());
-        foreach (var name in new[] { "OutgoingTab", "MemoTab", "StaffTab", "HistoryTab" })
+        foreach (var name in new[] { "OutgoingTab", "MemoTab", "OrdersTab", "TripOrdersTab", "StaffTab", "HistoryTab" })
         {
             InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(main), 0, Key.Right)
                 { RoutedEvent = Keyboard.KeyDownEvent });
@@ -781,7 +788,7 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Same(tab, tabs.SelectedItem); Assert.True(tab.IsKeyboardFocused, $"{name}: keyboard focus lost after section selection");
         }
         tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
-        output.WriteLine("Section navigation: all six journal transitions, UI Automation selection/names, auxiliary tabs, Ctrl+F focus/draft preservation and document history verified; backup menu retained.");
+        output.WriteLine("Section navigation: all twenty journal transitions, UI Automation selection/names, auxiliary tabs, Ctrl+F focus/draft preservation and document history verified; backup menu retained.");
     }
 
     private static void VerifyOutgoingWindows(LocalJournal api, MainWindow main)
@@ -892,6 +899,117 @@ public class ClientTests(ITestOutputHelper output)
         }
         Assert.False(vm.IsMemo); Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("AmountColumn")).Visibility);
         Assert.Same(main.FindName("JournalWorkspace"), ((TabItem)main.FindName("JournalTab")).Content);
+    }
+
+    private static void VerifyOrderWindows(LocalJournal api, MainWindow main)
+    {
+        var staff = api.Employees().GetAwaiter().GetResult(); var developer = staff.First(e => e.IsActive);
+        var saved = api.Save(null, new() { IsOrder = true, Title = "Приказ UI", DeveloperId = developer.Id }).GetAwaiter().GetResult();
+        var vm = (MainViewModel)main.DataContext; var tabs = (TabControl)main.FindName("Tabs");
+        tabs.SelectedItem = main.FindName("OrdersTab"); WaitUntilIdle(vm);
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.True(vm.IsOrder); Assert.False(vm.IsMail); Assert.Equal(saved.Id, Assert.Single(vm.Documents).Id);
+        Assert.Equal("Журнал приказов организации", main.Title);
+        Assert.Equal(Visibility.Visible, ((DataGridColumn)main.FindName("DeveloperColumn")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("EmployeesColumn")).Visibility);
+        var editor = new DocumentEditorViewModel(api, saved, staff);
+        var card = new DocumentEditorWindow(editor) { Owner = main, Width = 640, Height = 480 };
+        var filters = new SearchFiltersWindow(vm) { Owner = main };
+        var correction = new RegistrationCorrectionWindow(api, saved) { Owner = main };
+        try
+        {
+            card.Show(); filters.Show(); correction.Show();
+            main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(editor.IsDirty);
+            Assert.True(((StackPanel)card.FindName("OrderFields")).IsVisible);
+            Assert.False(((StackPanel)card.FindName("MemoFields")).IsVisible);
+            Assert.False(((TabItem)card.FindName("AssignmentsTab")).IsVisible);
+            Assert.False(((Button)card.FindName("PdfSuggestionsAction")).IsVisible);
+            Assert.Equal("Тема приказа", HintAssist.GetHint((TextBox)card.FindName("TitleBox")));
+            Assert.True(((TextBox)filters.FindName("OrderDeveloperFilter")).IsVisible);
+            Assert.False(((StackPanel)filters.FindName("MemoFilters")).IsVisible);
+            Assert.False(((StackPanel)correction.FindName("CodeFields")).IsVisible);
+            var picker = (ComboBox)card.FindName("OrderDeveloperPicker");
+            Assert.True(picker.IsEditable); Assert.Equal(developer.Id, ((EmployeeInfo)picker.SelectedItem).Id);
+            var text = (TextBox)picker.Template.FindName("PART_EditableTextBox", picker);
+            text.Text = "Разработчик вне справочника"; main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            var save = vm.Work(() => editor.SaveCommand.ExecuteAsync(null)); WaitUntilIdle(vm); save.GetAwaiter().GetResult();
+            var loaded = api.GetDocument(saved.Id).GetAwaiter().GetResult();
+            Assert.Null(loaded.DeveloperId); Assert.Equal(text.Text, loaded.Developer);
+            Assert.Null(picker.SelectedItem);
+            picker.SelectedItem = developer; main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            save = vm.Work(() => editor.SaveCommand.ExecuteAsync(null)); WaitUntilIdle(vm); save.GetAwaiter().GetResult();
+            loaded = api.GetDocument(saved.Id).GetAwaiter().GetResult();
+            Assert.Equal(developer.Id, loaded.DeveloperId); Assert.Empty(loaded.Developer);
+            editor.IsBusy = true; main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(picker.IsEnabled);
+        }
+        finally
+        {
+            editor.IsBusy = false; editor.IsDirty = false; correction.Close(); filters.Close(); card.Close();
+            tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
+        }
+    }
+
+    private static void VerifyTripOrderWindows(LocalJournal api, MainWindow main)
+    {
+        var staff = api.Employees().GetAwaiter().GetResult(); var employee = staff.First(e => e.IsActive);
+        var saved = api.Save(null, new() { IsTripOrder = true, Title = TripOrder.DefaultTitle, Trips = [new(employee.Id, City: "Тверь")] }).GetAwaiter().GetResult();
+        var vm = (MainViewModel)main.DataContext; var tabs = (TabControl)main.FindName("Tabs");
+        tabs.SelectedItem = main.FindName("TripOrdersTab"); WaitUntilIdle(vm);
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.True(vm.IsTripOrder); Assert.False(vm.IsOrder); Assert.False(vm.IsMail); Assert.Equal(saved.Id, Assert.Single(vm.Documents).Id);
+        Assert.Equal("Журнал приказов о командировках", main.Title);
+        Assert.Equal(Visibility.Visible, ((DataGridColumn)main.FindName("TripEmployeeColumn")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("DeveloperColumn")).Visibility);
+        var editor = new DocumentEditorViewModel(api, saved, staff);
+        var card = new DocumentEditorWindow(editor) { Owner = main, Width = 640, Height = 480 };
+        var filters = new SearchFiltersWindow(vm) { Owner = main };
+        var correction = new RegistrationCorrectionWindow(api, saved) { Owner = main };
+        void Pump() => main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        void SaveEditor()
+        {
+            var save = vm.Work(() => editor.SaveCommand.ExecuteAsync(null)); WaitUntilIdle(vm); save.GetAwaiter().GetResult();
+            Assert.False(editor.IsDirty);
+        }
+        ComboBox Picker() => Descendants<ComboBox>((ItemsControl)card.FindName("Trips")).Single();
+        try
+        {
+            card.Show(); filters.Show(); correction.Show(); Pump();
+            Assert.Equal("Дата приказа *", ((Label)card.FindName("RegistrationDateLabel")).Content);
+            Assert.Equal("-л", ((TextBlock)card.FindName("RegistrationSuffix")).Text);
+            Assert.False(((StackPanel)card.FindName("OrderFields")).IsVisible);
+            Assert.False(((TabItem)card.FindName("AssignmentsTab")).IsVisible);
+            Assert.False(((Button)card.FindName("PdfSuggestionsAction")).IsVisible);
+            Assert.Equal("Название приказа", HintAssist.GetHint((TextBox)card.FindName("TitleBox")));
+            Assert.True(((StackPanel)filters.FindName("TripFilters")).IsVisible);
+            Assert.False(((TextBox)filters.FindName("OrderDeveloperFilter")).IsVisible);
+            Assert.False(((StackPanel)correction.FindName("CodeFields")).IsVisible);
+            ((TabControl)card.FindName("DocumentTabs")).SelectedItem = card.FindName("TripsTab"); Pump();
+            var picker = Picker(); Assert.True(picker.IsEditable); Assert.True(picker.IsVisible);
+            Assert.Equal(employee.Id, ((EmployeeInfo)picker.SelectedItem).Id);
+            var scroll = (ScrollViewer)card.FindName("TripsScroll");
+            Assert.True(scroll.ScrollableWidth > 0); Assert.True(picker.Focusable);
+            var input = (TextBox)picker.Template.FindName("PART_EditableTextBox", picker);
+            input.Text = "Вне справочника"; Pump(); Assert.Equal(input.Text, editor.Trips[0].EmployeeText);
+            SaveEditor(); Pump();
+            Assert.Null(editor.Current!.Trips[0].EmployeeId); Assert.Equal("Вне справочника", editor.Current.Trips[0].FullName);
+            picker = Picker(); Assert.Null(picker.SelectedItem);
+            picker.SelectedItem = employee; Pump(); SaveEditor(); Pump();
+            Assert.Equal(employee.Id, editor.Current!.Trips[0].EmployeeId);
+            ((Button)card.FindName("AddTripAction")).Command.Execute(null); Pump();
+            Assert.Equal(2, editor.Trips.Count);
+            editor.RemoveTripCommand.Execute(editor.Trips[1]); SaveEditor(); Pump();
+            editor.IsBusy = true; Pump();
+            Assert.False(Picker().IsEnabled); Assert.False(((Button)card.FindName("AddTripAction")).IsEnabled);
+            Capture(card, "Editor-trip-orders");
+            Capture(main, "Main-trip-orders");
+        }
+        finally
+        {
+            editor.IsBusy = false; editor.IsDirty = false; correction.Close(); filters.Close(); card.Close();
+            tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
+        }
     }
 
     private static void VerifyMemoReopening(LocalJournal api, DocumentDetail saved, IEnumerable<EmployeeInfo> staff, Window owner)

@@ -27,6 +27,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
 
     private static DocumentWrite Draft(string kind, Guid author, long? number = null, int year = 2300) => new()
     {
+        IsOrder = kind == "order", IsTripOrder = kind == "trip",
         IsOutgoing = kind == "outgoing", NomenclatureCode = kind == "outgoing" ? "07" : "",
         IsMemo = kind is "payment" or "report", MemoType = kind is "payment" or "report" ? kind : "",
         AuthorId = kind is "payment" or "report" ? author : null,
@@ -35,7 +36,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
     };
 
     private static Task<long> Next(LocalJournal journal, string kind, int year = 2300) =>
-        journal.NextRegistrationNumber(year, outgoing: kind == "outgoing", memo: kind is "payment" or "report");
+        journal.NextRegistrationNumber(year, outgoing: kind == "outgoing", memo: kind is "payment" or "report", order: kind == "order", tripOrder: kind == "trip");
 
     [Fact] public async Task Suggestions_validate_year_section_and_open_local_state_without_writing()
     {
@@ -43,6 +44,9 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         foreach (var year in new[] { 0, 1899, 10000 })
             Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(year))).Status);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, outgoing: true, memo: true))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, order: true, memo: true))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, order: true, outgoing: true))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, tripOrder: true, order: true))).Status);
         using var unopened = new LocalJournal(data.Config);
         await Assert.ThrowsAsync<InvalidOperationException>(() => unopened.NextRegistrationNumber(2300));
         await using var db = data.Source.CreateDbContext();
@@ -51,7 +55,8 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Suggestions_only_read_and_skipped_numbers_remain_available_without_lowering_the_next_number(string kind)
     {
         var data = await NewData(); using var journal = data.Journal;
@@ -59,6 +64,8 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         await using var db = data.Source.CreateDbContext();
         Assert.Empty(await db.AnnualCounters.ToListAsync()); Assert.Empty(await db.OutgoingAnnualCounters.ToListAsync()); Assert.Empty(await db.MemoAnnualCounters.ToListAsync());
         Assert.Empty(await db.RegistrationReservations.ToListAsync()); Assert.Empty(await db.OutgoingRegistrationReservations.ToListAsync()); Assert.Empty(await db.MemoRegistrationReservations.ToListAsync());
+        Assert.Empty(await db.OrderAnnualCounters.ToListAsync()); Assert.Empty(await db.OrderRegistrationReservations.ToListAsync());
+        Assert.Empty(await db.TripOrderAnnualCounters.ToListAsync()); Assert.Empty(await db.TripOrderRegistrationReservations.ToListAsync());
         Assert.Empty(await db.Audit.ToListAsync());
         await journal.Save(null, Draft(kind, data.Author, 9));
         Assert.Equal(10, await Next(journal, kind));
@@ -73,14 +80,15 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         Assert.Equal(1, await Next(journal, kind, 2301));
         Assert.Equal(10, (await journal.Save(null, Draft(kind, data.Author, 10, 2301))).Number);
         Assert.Equal(11, await Next(journal, kind, 2301)); Assert.Equal(13, await Next(journal, kind));
-        foreach (var other in new[] { "incoming", "outgoing", "report" }.Where(k => k != kind &&
+        foreach (var other in new[] { "incoming", "outgoing", "report", "order", "trip" }.Where(k => k != kind &&
             !(kind == "payment" && k == "report")))
             Assert.Equal(1, await Next(journal, other));
         Assert.False(db.Database.HasPendingModelChanges());
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Corrections_archive_deletion_and_restart_never_release_issued_numbers_and_ordinary_save_cannot_renumber(string kind)
     {
         var data = await NewData(); using var journal = data.Journal;
@@ -99,15 +107,16 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         Assert.Equal(10, (await restarted.Save(null, Draft(kind, data.Author, 10))).Number);
         Assert.Equal(12, await Next(restarted, kind));
         Assert.Equal(4, (await restarted.History(new() { DocumentId = d.Id })).Total);
-        Assert.Equal(1, (await restarted.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, Year = 2300 })).Total);
+        Assert.Equal(1, (await restarted.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = 2300 })).Total);
         // The original seven-calendar-date correction policy remains available after manual creation.
-        var gap = Assert.Single((await restarted.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, Year = 2300 })).Items);
+        var gap = Assert.Single((await restarted.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = 2300 })).Items);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => restarted.CorrectRegistration(gap.Id,
             new(gap.RegistrationDate, gap.Year, 12, " ", gap.Version)))).Status);
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Two_stale_suggestions_commit_exactly_one_selected_number_without_substitution_or_partial_audit(string kind)
     {
         var data = await NewData(); using var first = data.Journal;
@@ -123,14 +132,15 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         }
         Assert.Single(await Task.WhenAll(Task.Run(() => Save(first, "01")), Task.Run(() => Save(second, "07"))), success => success);
         Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => second.Save(null, Draft(kind, data.Author, 10)))).Status);
-        var rows = (await first.Search(new() { IsOutgoing = kind == "outgoing", IsMemo = kind is "payment" or "report", Year = 2300 })).Items;
+        var rows = (await first.Search(new() { IsOutgoing = kind == "outgoing", IsMemo = kind is "payment" or "report", IsOrder = kind == "order", IsTripOrder = kind == "trip", Year = 2300 })).Items;
         Assert.Equal(new long[] { 9, 10 }, rows.Select(r => r.Number).Order());
         Assert.Equal(2, (await first.History(new())).Total);
         Assert.Equal(11, await Next(first, kind));
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Manual_creation_and_audited_correction_serialize_on_the_same_number(string kind)
     {
         var data = await NewData(); using var journal = data.Journal;
@@ -144,12 +154,13 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
             Task.Run(() => Try(() => journal.Save(null, Draft(kind, data.Author, 10)))),
             Task.Run(() => Try(() => journal.CorrectRegistration(d.Id, new(d.RegistrationDate, d.Year, 10, "Опечатка", d.Version)))));
         Assert.Single(results, success => success);
-        Assert.Single((await journal.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, Year = d.Year, Number = 10 })).Items);
+        Assert.Single((await journal.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = d.Year, Number = 10 })).Items);
         Assert.Equal(11, await Next(journal, kind)); Assert.Equal(2, (await journal.History(new())).Total);
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Invalid_and_SQL_duplicate_numbers_and_failed_audit_leave_counters_and_reservations_unchanged(string kind)
     {
         var data = await NewData(); using var journal = data.Journal;
@@ -161,8 +172,8 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         {
             var id = Guid.NewGuid();
             await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO documents(id,is_outgoing,is_memo,nomenclature_code,memo_type,author_id,title,payment_recipient,amount_kopecks,registration_year,registration_number,registration_date)
-                SELECT {id},is_outgoing,is_memo,nomenclature_code,memo_type,author_id,title,payment_recipient,amount_kopecks,registration_year,{n},registration_date FROM documents WHERE id={d.Id}
+                INSERT INTO documents(id,is_trip_order,is_order,is_outgoing,is_memo,nomenclature_code,memo_type,author_id,title,payment_recipient,amount_kopecks,registration_year,registration_number,registration_date)
+                SELECT {id},is_trip_order,is_order,is_outgoing,is_memo,nomenclature_code,memo_type,author_id,title,payment_recipient,amount_kopecks,registration_year,{n},registration_date FROM documents WHERE id={d.Id}
                 """));
         }
         Assert.Equal(10, await Next(journal, kind)); Assert.Equal(1, (await journal.History(new())).Total);
@@ -175,7 +186,8 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Exhausted_automatic_sequence_still_allows_a_real_gap_but_never_wraps_or_reuses_the_maximum(string kind)
     {
         var data = await NewData(); using var journal = data.Journal;
@@ -209,7 +221,8 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
     }
 
     [Theory]
-    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")]
+    [InlineData("incoming")][InlineData("outgoing")][InlineData("payment")][InlineData("report")][InlineData("order")]
+    [InlineData("trip")]
     public async Task Shared_folders_and_Excel_use_the_saved_manual_identity_not_the_suggestion(string kind)
     {
         var data = await NewData(); using var journal = data.Journal;
@@ -217,13 +230,13 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         var d = await journal.Save(null, Draft(kind, data.Author, 11));
         var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
         await journal.SetRegisteredMailRoot(incomingRoot);
-        var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo);
+        var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder, d.IsTripOrder);
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
         var loaded = await journal.GetDocument(d.Id);
-        Assert.Equal(Path.Combine(root, "2300", d.IsOutgoing ? "07-11" : "11"), loaded.SharedCopy!.Folder);
+        Assert.Equal(Path.Combine(root, "2300", d.IsTripOrder ? "11-л" : d.IsOutgoing ? "07-11" : "11"), loaded.SharedCopy!.Folder);
         Assert.True(Directory.Exists(loaded.SharedCopy.Folder)); Assert.False(loaded.SharedCopy.NeedsRetry);
         var file = Path.Combine(data.Root, "manual.xlsx");
-        await journal.Export(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, Year = d.Year, Number = 11 }, file);
+        await journal.Export(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = d.Year, Number = 11 }, file);
         using var zip = ZipFile.OpenRead(file);
         using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
         Assert.Contains($">{d.DisplayNumber}<", await reader.ReadToEndAsync());
@@ -237,7 +250,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
             db.AnnualCounters.Add(new() { Year = 2300, LastNumber = 9, ReservedThrough = 9 }); await db.SaveChangesAsync();
         }
         var originals = new List<DocumentDetail>();
-        foreach (var kind in new[] { "incoming", "outgoing", "report" })
+        foreach (var kind in new[] { "incoming", "outgoing", "report", "order", "trip" })
         {
             if (kind != "incoming") await journal.Save(null, Draft(kind, data.Author, 9));
             originals.Add(await journal.Save(null, Draft(kind, data.Author, 11)));
@@ -254,7 +267,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         await copy.OpenLocal();
         Assert.Equal(history, (await copy.History(new())).Total);
         foreach (var d in originals) Assert.Equal(d.DisplayNumber, (await copy.GetDocument(d.Id)).DisplayNumber);
-        foreach (var kind in new[] { "incoming", "outgoing", "payment" })
+        foreach (var kind in new[] { "incoming", "outgoing", "payment", "order", "trip" })
         {
             Assert.Equal(12, await Next(copy, kind));
             Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => copy.Save(null, Draft(kind, data.Author, 9)))).Status);

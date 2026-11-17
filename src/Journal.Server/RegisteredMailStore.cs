@@ -12,12 +12,12 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
 {
     internal const string OwnerFile = ".documentjournal-owner";
 
-    public async Task<string> Root(bool outgoing = false, bool memo = false)
+    public async Task<string> Root(bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false)
     {
         await using var db = source.CreateDbContext();
         // Settings must still open for correction when a previous version saved an invalid incoming root.
         var root = await db.RegisteredMailSettings.Where(s => s.Id == 1).Select(s => s.Root).SingleOrDefaultAsync() ?? "";
-        return memo ? SiblingRoot(root, Memo.Folder) : outgoing ? SiblingRoot(root, "Исходящая почта") : root;
+        return tripOrder ? SiblingRoot(root, TripOrder.Folder) : order ? SiblingRoot(root, OrganizationOrder.Folder) : memo ? SiblingRoot(root, Memo.Folder) : outgoing ? SiblingRoot(root, "Исходящая почта") : root;
     }
 
     private static string SiblingRoot(string incomingRoot, string name)
@@ -30,8 +30,8 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
     private static string IncomingRoot(string root)
     {
         root = string.IsNullOrWhiteSpace(root) ? "" : SaveDestination.SharedPath(root);
-        if (new[] { "Исходящая почта", Memo.Folder }.Contains(Path.GetFileName(root), StringComparer.OrdinalIgnoreCase))
-            throw new ApiError(400, "Корень входящих не может быть самой папкой исходящих или записок. Выберите отдельную папку входящих.");
+        if (new[] { "Исходящая почта", Memo.Folder, OrganizationOrder.Folder, TripOrder.Folder }.Contains(Path.GetFileName(root), StringComparer.OrdinalIgnoreCase))
+            throw new ApiError(400, "Корень входящих не может быть самой папкой исходящих, записок или приказов. Выберите отдельную папку входящих.");
         return root;
     }
 
@@ -56,7 +56,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
         DocumentStore.CheckVersion(document, version);
         expectedRoot = string.IsNullOrWhiteSpace(expectedRoot) ? "" : SaveDestination.SharedPath(expectedRoot);
         var incomingRoot = IncomingRoot(await db.RegisteredMailSettings.Where(s => s.Id == 1).Select(s => s.Root).SingleOrDefaultAsync() ?? "");
-        var root = document.IsMemo ? SiblingRoot(incomingRoot, Memo.Folder) : document.IsOutgoing ? SiblingRoot(incomingRoot, "Исходящая почта") : incomingRoot;
+        var root = document.IsTripOrder ? SiblingRoot(incomingRoot, TripOrder.Folder) : document.IsOrder ? SiblingRoot(incomingRoot, OrganizationOrder.Folder) : document.IsMemo ? SiblingRoot(incomingRoot, Memo.Folder) : document.IsOutgoing ? SiblingRoot(incomingRoot, "Исходящая почта") : incomingRoot;
         if (!root.Equals(expectedRoot, StringComparison.Ordinal))
             throw new ApiError(409, "Общая папка изменилась после показа пути. Проверьте новый путь и подтвердите копирование заново. Карточка сохранена локально.");
         if (root.Length == 0) throw new ApiError(400, "Карточка уже сохранена локально. Сначала выберите папку «Зарегистрированная почта» в настройках, затем подтвердите копирование в карточке.");
@@ -66,7 +66,8 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
         if (existing is null)
         {
             var folder = new RegisteredMailFolder { DocumentId = id, Root = expectedRoot, Year = document.Year, Number = document.Number,
-                NomenclatureCode = document.NomenclatureCode, IsMemo = document.IsMemo, SiblingSourceRoot = document.IsOutgoing || document.IsMemo ? incomingRoot : null };
+                NomenclatureCode = document.NomenclatureCode, IsMemo = document.IsMemo, IsOrder = document.IsOrder, IsTripOrder = document.IsTripOrder,
+                SiblingSourceRoot = document.IsOutgoing || document.IsMemo || document.IsOrder || document.IsTripOrder ? incomingRoot : null };
             db.RegisteredMailFolders.Add(folder);
             db.AddAudit(actor, "Подтверждение общей копии", new { Folder = folder.Path }, document);
             await db.SaveChangesAsync();
@@ -102,11 +103,11 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
         try
         {
             var document = await db.Documents.AsNoTracking().SingleAsync(d => d.Id == id);
-            if (document.IsMemo != folder.IsMemo || document.RegistrationYear != folder.Year || document.RegistrationNumber != folder.Number || document.NomenclatureCode != folder.NomenclatureCode)
+            if (document.IsTripOrder != folder.IsTripOrder || document.IsOrder != folder.IsOrder || document.IsMemo != folder.IsMemo || document.RegistrationYear != folder.Year || document.RegistrationNumber != folder.Number || document.NomenclatureCode != folder.NomenclatureCode)
                 throw new IOException("Номер/год или код исходящего отличаются от привязанной папки. Нужен отдельно подтверждённый план переноса/переименования: «Перенести папку…» на вкладке «Файлы». Прежняя папка и её файлы остаются на месте. Копирование остановлено.");
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromMinutes(15));
-            if ((document.IsOutgoing || document.IsMemo) && !Directory.Exists(folder.Root)) EnsureSiblingRoot(folder);
+            if ((document.IsOutgoing || document.IsMemo || document.IsOrder || document.IsTripOrder) && !Directory.Exists(folder.Root)) EnsureSiblingRoot(folder);
             using var root = Safe(Path.Combine(folder.Root, ".documentjournal-probe")); // Root must already exist; never create a missing/mistyped share.
             var resolvedRoot = Path.GetDirectoryName(root.Path)!;
             if (folder.ResolvedRoot is not null && !folder.ResolvedRoot.Equals(resolvedRoot, StringComparison.OrdinalIgnoreCase))
@@ -117,7 +118,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             var yearPath = Path.Combine(resolvedRoot, folder.Year.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Directory.CreateDirectory(yearPath);
             using var year = Safe(Path.Combine(yearPath, ".documentjournal-probe"), canonical: true);
-            var folderPath = Path.Combine(Path.GetDirectoryName(year.Path)!, Registration.Folder(folder.NomenclatureCode, folder.Number));
+            var folderPath = Path.Combine(Path.GetDirectoryName(year.Path)!, Registration.Folder(folder.NomenclatureCode, folder.Number, folder.IsTripOrder));
             await EnsureFolder(db, folder, folderPath, deadline.Token);
             using var ownerPath = Safe(Path.Combine(folderPath, OwnerFile), canonical: true);
             using var owner = ownerPath.OpenRead(exclusive: true) ?? throw ForeignFolder();
@@ -167,7 +168,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
     private void EnsureSiblingRoot(RegisteredMailFolder folder)
     {
         // Create only the agreed sibling, with the existing incoming root/ancestors pinned; never recreate a missing share.
-        var name = folder.IsMemo ? Memo.Folder : "Исходящая почта";
+        var name = folder.IsTripOrder ? TripOrder.Folder : folder.IsOrder ? OrganizationOrder.Folder : folder.IsMemo ? Memo.Folder : "Исходящая почта";
         if (folder.SiblingSourceRoot is null || !SiblingRoot(folder.SiblingSourceRoot, name).Equals(folder.Root, StringComparison.Ordinal))
             throw new IOException("Не подтверждён исходный корень соседней папки. Копирование остановлено.");
         using var incoming = Safe(Path.Combine(folder.SiblingSourceRoot, ".documentjournal-probe"));
@@ -183,6 +184,10 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
     private static byte[] Owner(RegisteredMailFolder folder)
     {
         var code = folder.OwnerCode ?? folder.NomenclatureCode;
+        if (folder.IsTripOrder)
+            return Encoding.UTF8.GetBytes(FormattableString.Invariant($"DocumentJournal/trip-order/1\n{folder.Token}\n{folder.DocumentId:D}\n{folder.OwnerYear ?? folder.Year}/{folder.OwnerNumber ?? folder.Number}-л\n"));
+        if (folder.IsOrder)
+            return Encoding.UTF8.GetBytes(FormattableString.Invariant($"DocumentJournal/order/1\n{folder.Token}\n{folder.DocumentId:D}\n{folder.OwnerYear ?? folder.Year}/{folder.OwnerNumber ?? folder.Number}\n"));
         if (folder.IsMemo)
             return Encoding.UTF8.GetBytes(FormattableString.Invariant($"DocumentJournal/memo/1\n{folder.Token}\n{folder.DocumentId:D}\n{folder.OwnerYear ?? folder.Year}/{folder.OwnerNumber ?? folder.Number}\n"));
         return Encoding.UTF8.GetBytes(code.Length == 0
@@ -240,9 +245,9 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             // Reserve a name in a short transaction; never hold SQLite's writer lock during network I/O.
             await using (var tx = await db.Database.BeginTransactionAsync(ct))
             {
-                if (!await db.Documents.AnyAsync(d => d.Id == folder.DocumentId && d.IsMemo == folder.IsMemo && d.RegistrationYear == folder.Year && d.RegistrationNumber == folder.Number && d.NomenclatureCode == folder.NomenclatureCode, ct))
+                if (!await db.Documents.AnyAsync(d => d.Id == folder.DocumentId && d.IsTripOrder == folder.IsTripOrder && d.IsOrder == folder.IsOrder && d.IsMemo == folder.IsMemo && d.RegistrationYear == folder.Year && d.RegistrationNumber == folder.Number && d.NomenclatureCode == folder.NomenclatureCode, ct))
                     throw new IOException("Регистрация изменилась во время копирования. Прежняя папка не переносится; копирование остановлено.");
-                if (!await db.RegisteredMailFolders.AnyAsync(f => f.DocumentId == folder.DocumentId && f.MoveYear == null && f.Year == folder.Year && f.Number == folder.Number && f.NomenclatureCode == folder.NomenclatureCode && f.Token == folder.Token, ct))
+                if (!await db.RegisteredMailFolders.AnyAsync(f => f.DocumentId == folder.DocumentId && f.IsTripOrder == folder.IsTripOrder && f.IsOrder == folder.IsOrder && f.IsMemo == folder.IsMemo && f.MoveYear == null && f.Year == folder.Year && f.Number == folder.Number && f.NomenclatureCode == folder.NomenclatureCode && f.Token == folder.Token, ct))
                     throw new IOException("Начат перенос общей папки. Копирование остановлено; повторите его отдельно после завершения переноса.");
                 attachment = await db.Attachments.SingleOrDefaultAsync(a => a.Id == attachmentId, ct);
                 if (attachment is null) return;
