@@ -6,10 +6,12 @@
   <CommandBinding Command="ApplicationCommands.Find" Executed="OnFocusSearch"/>
   <CommandBinding Command="ApplicationCommands.New" Executed="OnNewDocument" CanExecute="CanCreateDocument"/>
   <CommandBinding Command="ApplicationCommands.Open" Executed="OnOpenDocument" CanExecute="CanOpenDocument"/>
+  <CommandBinding Command="NavigationCommands.Refresh" Executed="OnRefresh" CanExecute="CanRefresh"/>
  </Window.CommandBindings>
- <Window.InputBindings><KeyBinding Key="F5" Command="{Binding RefreshCommand}"/></Window.InputBindings>
+ <Window.InputBindings><KeyBinding Key="F5" Command="NavigationCommands.Refresh"/></Window.InputBindings>
  <ScrollViewer x:Name="MainScroll" Margin="8" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
- <DockPanel Height="{Binding ViewportHeight, ElementName=MainScroll}" MinHeight="460">
+ <DockPanel Height="{Binding ViewportHeight, ElementName=MainScroll}">
+  <DockPanel.Style><Style TargetType="DockPanel"><Setter Property="MinHeight" Value="460"/><Style.Triggers><DataTrigger Binding="{Binding IsSelected, ElementName=HistoryTab}" Value="True"><Setter Property="MinHeight" Value="560"/></DataTrigger></Style.Triggers></Style></DockPanel.Style>
   <ProgressBar DockPanel.Dock="Top" Height="3" IsIndeterminate="{Binding IsBusy}" Margin="4,0,4,4"/>
   <Border Style="{StaticResource Surface}" Padding="8">
      <TabControl x:Name="Tabs" SelectionChanged="OnJournalTabChanged" IsEnabled="{Binding IsIdle}" AutomationProperties.Name="Разделы журнала">
@@ -19,7 +21,7 @@
       <TabControl.ItemContainerStyle>
        <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
         <Setter Property="Height" Value="Auto"/><Setter Property="MinHeight" Value="44"/><Setter Property="MinWidth" Value="44"/>
-        <Setter Property="Padding" Value="8"/>
+         <Setter Property="Padding" Value="3,8"/>
         <Setter Property="ToolTip" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
         <Setter Property="AutomationProperties.Name" Value="{Binding Header, RelativeSource={RelativeSource Self}}"/>
           <Setter Property="HeaderTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=TabItem}}" MaxWidth="{DynamicResource SectionHeaderWidth}" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center"/></DataTemplate></Setter.Value></Setter>
@@ -53,6 +55,7 @@
          <MenuItem Header="Удалить навсегда… (только из архива)" Command="{Binding DeleteCommand}" Foreground="{StaticResource DangerBrush}">
           <MenuItem.Style><Style TargetType="MenuItem" BasedOn="{StaticResource DocumentMenuAction}"><Style.Triggers><DataTrigger Binding="{Binding SelectedDocument.IsArchived}" Value="False"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers></Style></MenuItem.Style>
          </MenuItem>
+         <MenuItem Header="Создать на основе…" Click="OnCreateBasedOn" Style="{StaticResource DocumentMenuAction}" ToolTip="Новая несохранённая карточка того же раздела, без вложений, истории и общей копии"/>
          <Separator/>
          <MenuItem Header="Excel… (весь результат поиска)" Click="OnExport"/>
          <MenuItem Header="Печать… (весь результат поиска)" Click="OnPrint"/>
@@ -63,24 +66,24 @@
        </Button.ContextMenu>
       </Button>
      </WrapPanel>
-     <DataGrid x:Name="DocumentsGrid" Grid.Row="3" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" MouseDoubleClick="OnDocumentDoubleClick" AutomationProperties.Name="Журнал документов">
+      <DataGrid x:Name="DocumentsGrid" Grid.Row="3" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}" MouseDoubleClick="OnDocumentDoubleClick" CanUserSortColumns="True" Sorting="OnDocumentsSorting" AutomationProperties.Name="Журнал документов">
       <DataGrid.InputBindings><KeyBinding Key="Enter" Command="ApplicationCommands.Open"/></DataGrid.InputBindings>
       <DataGrid.Columns>
-         <DataGridTextColumn Header="№" Binding="{Binding DisplayNumber}" Width="90" MinWidth="65" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn Header="№" Binding="{Binding DisplayNumber}" SortMemberPath="number" Width="90" MinWidth="65" ElementStyle="{StaticResource TableText}"/>
         <DataGridTextColumn Header="Год" Binding="{Binding Year}" Width="65" MinWidth="65" ElementStyle="{StaticResource TableText}"/>
-        <DataGridTextColumn x:Name="RegistrationDateColumn" Header="Регистрация" Binding="{Binding RegistrationDate, StringFormat=dd.MM.yyyy}" Width="110" MinWidth="110" ElementStyle="{StaticResource TableText}"/>
-         <DataGridTextColumn x:Name="IncomingDateColumn" Header="Дата входящего" Binding="{Binding IncomingDate, StringFormat=dd.MM.yyyy}" Width="140" MinWidth="140" ElementStyle="{StaticResource TableText}"/>
-         <DataGridTextColumn x:Name="IncomingNumberColumn" Header="№ входящего" Binding="{Binding IncomingNumber}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
-          <DataGridTextColumn x:Name="SenderColumn" Header="Отправитель" Binding="{Binding Sender}" Width="1.2*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
-          <DataGridTextColumn x:Name="RecipientColumn" Header="Кому" Binding="{Binding Recipient}" Width="1.3*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
-            <DataGridTextColumn x:Name="ExecutorColumn" Header="ФИО исполнителя" Binding="{Binding Executor}" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
-            <DataGridTextColumn x:Name="DeveloperColumn" Header="Разработчик" Binding="{Binding Developer}" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="MemoTypeColumn" Header="Тип" Binding="{Binding MemoTypeName}" Width="160" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="AuthorColumn" Header="Автор" Binding="{Binding Author}" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="TransferredToColumn" Header="Кому передана" Binding="{Binding TransferredTo}" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="PaymentRecipientColumn" Header="Получатели платежа" Binding="{Binding PaymentRecipient}" Width="1.5*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="AmountColumn" Header="Сумма, руб." Binding="{Binding AmountRubles}" Width="140" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
-           <DataGridTextColumn x:Name="TitleColumn" Header="Название" Binding="{Binding Title}" Width="2*" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
+         <DataGridTextColumn x:Name="RegistrationDateColumn" Header="Регистрация" Binding="{Binding RegistrationDate, StringFormat=dd.MM.yyyy}" SortMemberPath="date" Width="110" MinWidth="110" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="IncomingDateColumn" Header="Дата входящего" Binding="{Binding IncomingDate, StringFormat=dd.MM.yyyy}" SortMemberPath="incomingDate" Width="140" MinWidth="140" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn x:Name="IncomingNumberColumn" Header="№ входящего" Binding="{Binding IncomingNumber}" SortMemberPath="incomingNumber" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="SenderColumn" Header="Отправитель" Binding="{Binding Sender}" SortMemberPath="sender" Width="1.2*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+           <DataGridTextColumn x:Name="RecipientColumn" Header="Кому" Binding="{Binding Recipient}" SortMemberPath="recipient" Width="1.3*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+             <DataGridTextColumn x:Name="ExecutorColumn" Header="ФИО исполнителя" Binding="{Binding Executor}" SortMemberPath="executor" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+             <DataGridTextColumn x:Name="DeveloperColumn" Header="Разработчик" Binding="{Binding Developer}" SortMemberPath="developer" Width="*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="MemoTypeColumn" Header="Тип" Binding="{Binding MemoTypeName}" SortMemberPath="memoType" Width="160" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="AuthorColumn" Header="Автор" Binding="{Binding Author}" SortMemberPath="author" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="TransferredToColumn" Header="Кому передана" Binding="{Binding TransferredTo}" SortMemberPath="transferredTo" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="PaymentRecipientColumn" Header="Получатели платежа" Binding="{Binding PaymentRecipient}" SortMemberPath="paymentRecipient" Width="1.5*" MinWidth="180" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="AmountColumn" Header="Сумма, руб." Binding="{Binding AmountRubles}" SortMemberPath="amount" Width="140" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
+            <DataGridTextColumn x:Name="TitleColumn" Header="Название" Binding="{Binding Title}" SortMemberPath="title" Width="2*" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="TripEmployeeColumn" Header="Командируемый" Binding="{Binding TripEmployee}" Width="*" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="TripFromColumn" Header="Поездка с" Binding="{Binding TripFrom, StringFormat=dd.MM.yyyy}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
            <DataGridTextColumn x:Name="TripToColumn" Header="Поездка по" Binding="{Binding TripTo, StringFormat=dd.MM.yyyy}" Width="120" MinWidth="120" ElementStyle="{StaticResource TableText}"/>
@@ -89,7 +92,10 @@
           <DataGridTextColumn x:Name="EmployeesColumn" Header="Сотрудники" Binding="{Binding EmployeeNames}" Width="*" MinWidth="180">
          <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding Employees}"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></DataGridTextColumn.ElementStyle>
         </DataGridTextColumn>
-       <DataGridCheckBoxColumn Header="Архив" Binding="{Binding IsArchived}" Width="70" MinWidth="70"/>
+        <DataGridTextColumn Header="Общая копия" Binding="{Binding SharedCopyStatus}" Width="175" MinWidth="175">
+         <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource TableText}"><Setter Property="ToolTip" Value="Сохранённое состояние SQLite, без проверки общей папки. Готовая папка без вложений — завершённая копия."/></Style></DataGridTextColumn.ElementStyle>
+        </DataGridTextColumn>
+        <DataGridCheckBoxColumn Header="Архив" Binding="{Binding IsArchived}" Width="70" MinWidth="70"/>
       </DataGrid.Columns>
      </DataGrid>
      <DockPanel Grid.Row="4" Margin="0,4,0,0" IsEnabled="{Binding IsIdle}">
@@ -101,8 +107,41 @@
       <TabItem x:Name="OutgoingTab" Header="Исходящие"/>
        <TabItem x:Name="MemoTab" Header="Служебные и докладные"/>
         <TabItem x:Name="OrdersTab" Header="Приказы организации"/>
-        <TabItem x:Name="TripOrdersTab" Header="Приказы о командировках"/>
-     <TabItem x:Name="StaffTab" Header="Сотрудники" Tag="BadgeAccountHorizontalOutline" HeaderTemplate="{StaticResource CompactSectionHeader}">
+         <TabItem x:Name="TripOrdersTab" Header="Приказы о командировках"/>
+      <TabItem x:Name="CustomerOrdersTab" Header="Проекты">
+       <DockPanel Margin="0,4,0,0" IsEnabled="{Binding IsIdle}">
+        <StackPanel DockPanel.Dock="Top">
+         <DockPanel>
+          <Button DockPanel.Dock="Right" Content="Найти" Tag="Magnify" Click="OnCustomerOrderSearch" Style="{StaticResource PrimaryButton}"/>
+          <TextBox x:Name="CustomerOrderSearch" MaxLength="4000" KeyDown="OnCustomerOrderSearchKey"
+                   md:HintAssist.Hint="Название, заказчик, номер или описание" AutomationProperties.Name="Поиск проектов"/>
+         </DockPanel>
+         <WrapPanel Margin="0,0,0,4">
+          <Button Content="Создать проект" Tag="Plus" Command="ApplicationCommands.New" Style="{StaticResource PrimaryButton}"/>
+          <Button Content="Открыть проект" Tag="OpenInNew" Command="ApplicationCommands.Open"/>
+          <Button Content="Обновить" Tag="Refresh" Command="NavigationCommands.Refresh"/>
+         </WrapPanel>
+        </StackPanel>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="PreviousCustomerOrderPage" Content="Назад" Tag="ChevronLeft" Click="OnPreviousCustomerOrderPage" IsEnabled="False"/>
+          <Button x:Name="NextCustomerOrderPage" Content="Вперёд" Tag="ChevronRight" Click="OnNextCustomerOrderPage" IsEnabled="False"/>
+         </StackPanel>
+         <TextBlock x:Name="CustomerOrderStatus" VerticalAlignment="Center" Margin="4" Foreground="{StaticResource MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <DataGrid x:Name="CustomerOrdersGrid" CanUserSortColumns="False" MouseDoubleClick="OnCustomerOrderDoubleClick" SelectionChanged="OnCustomerOrderSelectionChanged"
+                  AutomationProperties.Name="Проекты">
+         <DataGrid.InputBindings><KeyBinding Key="Enter" Command="ApplicationCommands.Open"/></DataGrid.InputBindings>
+         <DataGrid.Columns>
+          <DataGridTextColumn Header="Название" Binding="{Binding Title}" Width="2*" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn Header="Заказчик" Binding="{Binding Customer}" Width="*" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn Header="Номер" Binding="{Binding Number}" Width="*" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn Header="Описание" Binding="{Binding Description}" Width="2*" ElementStyle="{StaticResource TableText}"/>
+         </DataGrid.Columns>
+        </DataGrid>
+       </DockPanel>
+      </TabItem>
+      <TabItem x:Name="StaffTab" Header="Сотрудники" Tag="BadgeAccountHorizontalOutline" HeaderTemplate="{StaticResource CompactSectionHeader}">
     <DockPanel Margin="0,12,0,0">
      <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
       <WrapPanel IsEnabled="{Binding IsIdle}"><Button Content="Добавить сотрудника" Tag="AccountPlusOutline" Click="OnNewEmployee" Style="{StaticResource PrimaryButton}"/><Button Content="Изменить / отключить" Tag="AccountEditOutline" Click="OnEditEmployee"/><Button Content="Обновить справочники" Tag="Refresh" Click="OnDirectories"/></WrapPanel>
@@ -127,10 +166,30 @@
       </WrapPanel></ScrollViewer>
      </Expander>
      <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" IsEnabled="{Binding IsIdle}"><StackPanel Orientation="Horizontal" DockPanel.Dock="Right"><Button Content="Назад" Tag="ChevronLeft" Command="{Binding AuditPreviousCommand}"/><Button Content="Вперёд" Tag="ChevronRight" Command="{Binding AuditNextCommand}"/></StackPanel><TextBlock Text="{Binding AuditStatus}" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="4"/></DockPanel>
-     <Grid><Grid.RowDefinitions><RowDefinition Height="2*"/><RowDefinition Height="5"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <Grid><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="5"/><RowDefinition Height="2*"/></Grid.RowDefinitions>
         <DataGrid ItemsSource="{Binding History}" SelectedItem="{Binding SelectedAudit}" AutomationProperties.Name="История изменений"><DataGrid.Columns><DataGridTextColumn Header="Дата/время" Binding="{Binding At, StringFormat=dd.MM.yyyy HH:mm:ss zzz}" Width="200" MinWidth="200" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Раздел" Binding="{Binding Section}" Width="160" MinWidth="140" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Год" Binding="{Binding Year}" Width="65" MinWidth="65" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="№" Binding="{Binding DisplayNumber}" Width="90" MinWidth="70" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Автор" Binding="{Binding Actor}" Width="280" MinWidth="280" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Действие" Binding="{Binding Action}" Width="*" MinWidth="160" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="ID документа" Binding="{Binding DocumentId}" Width="290" MinWidth="290" ElementStyle="{StaticResource TableText}"/></DataGrid.Columns></DataGrid>
       <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch"/>
-      <TextBox Grid.Row="2" Text="{Binding SelectedAudit.Data, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" VerticalContentAlignment="Top" VerticalAlignment="Stretch" md:HintAssist.Hint="Снимки до и после (JSON)" ToolTip="Пароли и содержимое файлов не сохраняются в истории"/>
+       <TabControl x:Name="AuditDetailsTabs" Grid.Row="2" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Подробности выбранного события">
+        <TabItem Header="Было → Стало" Tag="Compare">
+         <DockPanel>
+          <Expander DockPanel.Dock="Top" Header="Сведения события" Margin="4,0">
+           <Expander.Style><Style TargetType="Expander" BasedOn="{StaticResource {x:Type Expander}}"><Setter Property="IsExpanded" Value="False"/><Style.Triggers><DataTrigger Binding="{Binding SelectedAuditDetails.Changes.Count}" Value="0"><Setter Property="IsExpanded" Value="True"/></DataTrigger></Style.Triggers></Style></Expander.Style>
+           <TextBox x:Name="AuditDescription" Text="{Binding SelectedAuditDetails.Description, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxHeight="90" VerticalContentAlignment="Top" VerticalAlignment="Stretch" md:HintAssist.Hint="Сведения события"/>
+          </Expander>
+          <DataGrid x:Name="AuditChangesGrid" ItemsSource="{Binding SelectedAuditDetails.Changes}" IsReadOnly="True" VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="Было → Стало">
+           <DataGrid.Resources><Style x:Key="AuditValue" TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalAlignment" Value="Top"/></Style></DataGrid.Resources>
+           <DataGrid.Columns>
+            <DataGridTextColumn Header="Поле" Binding="{Binding Field, Mode=OneWay}" Width="*" MinWidth="150" ElementStyle="{StaticResource AuditValue}"/>
+            <DataGridTextColumn Header="Было" Binding="{Binding Before, Mode=OneWay}" Width="2*" MinWidth="180" ElementStyle="{StaticResource AuditValue}"/>
+            <DataGridTextColumn Header="Стало" Binding="{Binding After, Mode=OneWay}" Width="2*" MinWidth="180" ElementStyle="{StaticResource AuditValue}"/>
+           </DataGrid.Columns>
+          </DataGrid>
+         </DockPanel>
+        </TabItem>
+        <TabItem x:Name="AuditJsonTab" Header="Исходный JSON" Tag="CodeJson">
+         <TextBox x:Name="AuditRawJson" Text="{Binding SelectedAudit.Data, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" VerticalContentAlignment="Top" VerticalAlignment="Stretch" md:HintAssist.Hint="Исходный JSON события" ToolTip="Пароли и содержимое файлов не сохраняются в истории"/>
+        </TabItem>
+       </TabControl>
      </Grid>
     </DockPanel>
    </TabItem>

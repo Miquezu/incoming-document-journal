@@ -11,6 +11,7 @@ public sealed class LocalJournal : IDisposable
     private readonly Db source;
     private static readonly Guid LocalActorId = new("6de8b317-2fe0-44b0-ac12-646cd1d7f555");
     private readonly DocumentStore documents;
+    private readonly CustomerOrderStore customerOrders;
     private readonly FileStore files;
     private readonly RegisteredMailStore registeredMail;
     private readonly string storageRoot;
@@ -38,6 +39,7 @@ public sealed class LocalJournal : IDisposable
         source = new Db(connection, baseDirectory);
         DatabasePath = source.DatabasePath;
         documents = new DocumentStore(source);
+        customerOrders = new CustomerOrderStore(source);
         var storageConfig = new ConfigurationBuilder().AddConfiguration(config)
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Storage:Root"] = root }).Build();
         files = new FileStore(source, storageConfig);
@@ -85,6 +87,13 @@ public sealed class LocalJournal : IDisposable
     public Task<List<EmployeeInfo>> Employees() => WithActor(_ => documents.Employees());
     public Task<Page<DocumentRow>> Search(DocumentFilter filter) => WithActor(_ => documents.Search(filter));
     public Task<DocumentDetail> GetDocument(Guid id) => WithActor(_ => documents.Get(id));
+    public Task<Page<CustomerOrderInfo>> SearchCustomerOrders(string? text = null, int page = 1) => WithActor(_ => customerOrders.Search(text, page));
+    public Task<CustomerOrderInfo> SaveCustomerOrder(Guid? id, int version, CustomerOrderWrite value) => WithActor(_ => customerOrders.Save(id, version, value));
+    public Task<List<CustomerOrderDocumentRow>> CustomerOrderDocuments(Guid orderId) => WithActor(_ => customerOrders.Documents(orderId));
+    public Task<Page<CustomerOrderDocumentRow>> CustomerOrderCandidates(Guid orderId, bool outgoing, string? text, int page = 1) =>
+        WithActor(_ => customerOrders.Candidates(orderId, outgoing, text, page));
+    public Task LinkCustomerOrderDocument(Guid orderId, Guid documentId) => WithActor(_ => customerOrders.Link(orderId, documentId));
+    public Task UnlinkCustomerOrderDocument(Guid orderId, Guid documentId) => WithActor(_ => customerOrders.Unlink(orderId, documentId));
     public Task<long> NextRegistrationNumber(int year, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false) =>
         WithActor(_ => documents.NextRegistrationNumber(year, outgoing, memo, order, tripOrder));
     public Task<DocumentDetail> Save(Guid? id, DocumentWrite value) => WithActor(actor => documents.Save(id, value, actor));

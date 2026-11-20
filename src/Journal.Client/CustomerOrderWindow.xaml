@@ -1,0 +1,64 @@
+<Window x:Class="Journal.Client.CustomerOrderWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
+        xmlns:contracts="clr-namespace:Journal.Contracts;assembly=Journal.Contracts"
+        Title="Карточка проекта" Style="{StaticResource AppWindow}" Width="940" Height="650" MinWidth="600" MinHeight="520"
+        WindowStartupLocation="CenterOwner" Loaded="OnLoaded" Closing="OnClosing">
+ <Border Style="{StaticResource Surface}" Margin="12" Padding="12">
+  <DockPanel x:Name="Workspace">
+   <StackPanel DockPanel.Dock="Top">
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+     <TextBox x:Name="OrderTitle" MaxLength="{x:Static contracts:CustomerOrderWrite.TitleLimit}" md:HintAssist.Hint="Название *"
+              AutomationProperties.Name="Название (обязательно)"/>
+     <TextBox Grid.Column="1" x:Name="Customer" MaxLength="{x:Static contracts:CustomerOrderWrite.CustomerLimit}"
+              md:HintAssist.Hint="Заказчик" AutomationProperties.Name="Заказчик"/>
+     <TextBox Grid.Column="2" x:Name="OrderNumber" MaxLength="{x:Static contracts:CustomerOrderWrite.NumberLimit}"
+               md:HintAssist.Hint="Номер" AutomationProperties.Name="Номер проекта"/>
+    </Grid>
+    <TextBox x:Name="Description" MaxLength="{x:Static contracts:CustomerOrderWrite.DescriptionLimit}" Height="90" AcceptsReturn="True"
+              TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" md:HintAssist.Hint="Описание" AutomationProperties.Name="Описание проекта"/>
+    <WrapPanel>
+      <Button Content="Сохранить проект" Tag="ContentSaveOutline" Click="OnSave" Style="{StaticResource PrimaryButton}"/>
+     <Button Content="Закрыть" Tag="Close" Click="OnClose"/>
+    </WrapPanel>
+    <Separator/>
+   </StackPanel>
+   <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Margin="4" Foreground="{StaticResource MutedBrush}"
+              TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+   <DockPanel x:Name="DocumentsPanel" Visibility="Collapsed">
+    <WrapPanel x:Name="LinkedActions" DockPanel.Dock="Top" Margin="0,0,0,4">
+     <Button Content="Привязать документ…" Tag="LinkVariant" Click="OnChoose" Style="{StaticResource PrimaryButton}"/>
+     <Button x:Name="OpenAction" Content="Открыть документ" Tag="OpenInNew" Click="OnOpen" IsEnabled="False"/>
+     <Button x:Name="UnlinkAction" Content="Отвязать…" Tag="LinkVariantOff" Click="OnUnlink" IsEnabled="False"/>
+    </WrapPanel>
+    <StackPanel x:Name="CandidateActions" DockPanel.Dock="Top" Visibility="Collapsed">
+     <DockPanel>
+      <ComboBox x:Name="CandidateSection" Width="150" SelectedIndex="0" SelectionChanged="OnCandidateSectionChanged" AutomationProperties.Name="Раздел документов">
+       <ComboBoxItem Content="Входящие"/><ComboBoxItem Content="Исходящие"/>
+      </ComboBox>
+      <Button DockPanel.Dock="Right" Content="Найти" Tag="Magnify" Click="OnSearchCandidates"/>
+      <TextBox x:Name="CandidateSearch" md:HintAssist.Hint="Номер, участник, тема или содержание"
+               AutomationProperties.Name="Поиск зарегистрированного документа" KeyDown="OnCandidateSearchKey"/>
+     </DockPanel>
+     <WrapPanel Margin="0,0,0,4">
+      <Button x:Name="LinkAction" Content="Привязать выбранный" Tag="LinkVariant" Click="OnLink" Style="{StaticResource PrimaryButton}" IsEnabled="False"/>
+       <Button Content="К документам проекта" Tag="ArrowLeft" Click="OnShowLinked"/>
+      <Button x:Name="PreviousCandidatePage" Content="Назад" Tag="ChevronLeft" Click="OnPreviousCandidates" IsEnabled="False"/>
+      <Button x:Name="NextCandidatePage" Content="Вперёд" Tag="ChevronRight" Click="OnNextCandidates" IsEnabled="False"/>
+     </WrapPanel>
+    </StackPanel>
+    <DataGrid x:Name="MailGrid" CanUserSortColumns="False" SelectionChanged="OnMailSelectionChanged"
+               MouseDoubleClick="OnMailDoubleClick" PreviewKeyDown="OnMailKey" AutomationProperties.Name="Документы проекта">
+     <DataGrid.Columns>
+      <DataGridTextColumn Header="Раздел" Binding="{Binding Section}" Width="115" ElementStyle="{StaticResource TableText}"/>
+      <DataGridTextColumn Header="№ регистрации" Binding="{Binding DisplayNumber}" Width="110" ElementStyle="{StaticResource TableText}"/>
+      <DataGridTextColumn Header="Дата" Binding="{Binding RegistrationDate, StringFormat=dd.MM.yyyy}" Width="110" ElementStyle="{StaticResource TableText}"/>
+      <DataGridTextColumn Header="Отправитель / получатель" Binding="{Binding Party}" Width="*" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
+      <DataGridTextColumn Header="Название / тема" Binding="{Binding Title}" Width="2*" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
+      <DataGridCheckBoxColumn Header="Архив" Binding="{Binding IsArchived}" Width="70"/>
+     </DataGrid.Columns>
+    </DataGrid>
+   </DockPanel>
+  </DockPanel>
+ </Border>
+</Window>

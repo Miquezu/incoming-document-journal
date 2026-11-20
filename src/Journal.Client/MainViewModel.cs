@@ -40,10 +40,11 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     public DocumentFilter? AppliedFilter { get; private set; }
     private object? appliedDraft;
     private object Draft => (Text, Year, Number, DateFrom, DateTo, IncomingFrom, IncomingTo, IncomingNumber,
-        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, SharedCopy, Sort, Descending, PageSize, IsOutgoing, NomenclatureCode, Recipient, Executor,
+        Sender, Title, Content, Employee?.Id, TransferFrom, TransferTo, Archive, SharedCopy, PageSize, IsOutgoing, NomenclatureCode, Recipient, Executor,
         IsMemo, MemoType, Author?.Id, TransferredTo, PaymentRecipient, AmountText, IsOrder, Developer,
         IsTripOrder, TripEmployee, TripFrom, TripTo, TripCity, TripOrganization);
-    public bool HasPendingFilters => appliedDraft is not null && !appliedDraft.Equals(Draft);
+    public bool HasPendingFilters => appliedDraft is not null &&
+        (!appliedDraft.Equals(Draft) || Sort != AppliedFilter?.Sort || Descending != AppliedFilter?.Descending);
     public string FilterButtonText => $"Фильтры · {AppliedConditions.Count}";
     public string AppliedSearchSummary => AppliedFilter is { } f
          ? $"{(f.IsTripOrder ? TripOrder.Folder : f.IsOrder ? OrganizationOrder.Folder : f.IsMemo ? Memo.Folder : f.IsOutgoing ? "Исходящие" : "Входящие")}: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
@@ -100,6 +101,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [ObservableProperty] private DocumentRow? selectedDocument;
     [ObservableProperty] private EmployeeInfo? selectedStaff;
     [ObservableProperty] private AuditRow? selectedAudit;
+    [ObservableProperty] private AuditDetails selectedAuditDetails = AuditDetails.Empty;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string text = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string year = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasPendingFilters))] private string number = "";
@@ -137,6 +139,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     [ObservableProperty] private string auditText = "";
     [ObservableProperty] private DateTime? auditFrom;
     [ObservableProperty] private DateTime? auditTo;
+
+    partial void OnSelectedAuditChanged(AuditRow? value) => SelectedAuditDetails = value is null ? AuditDetails.Empty : AuditDetails.Parse(value.Data);
 
     public async Task Work(Func<Task> action)
     {
@@ -188,6 +192,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
 
     private async Task SearchCore(DocumentFilter f, bool applyDraft = false)
     {
+        var draft = applyDraft ? Draft : null;
         var result = await Journal.Search(f);
         if (result.Items.Count == 0 && f.Page > 1)
         {
@@ -198,13 +203,24 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         foreach (var row in result.Items) Documents.Add(row);
         documentTotal = result.Total;
         AppliedFilter = f;
-        if (applyDraft) appliedDraft = Draft;
+        if (applyDraft) appliedDraft = draft;
+        OnPropertyChanged(nameof(AppliedFilter));
         OnPropertyChanged(nameof(HasPendingFilters)); OnPropertyChanged(nameof(FilterButtonText));
         OnPropertyChanged(nameof(AppliedSearchSummary)); OnPropertyChanged(nameof(AppliedFilterSummary));
         Status = $"Найдено: {result.Total} · Страница {f.Page} из {Math.Max(1, (long)Math.Ceiling((double)result.Total / f.PageSize))}";
     }
 
     [RelayCommand] private Task SearchAsync() => Work(() => SearchCore(BuildFilter(), applyDraft: true));
+    public Task SortBy(string sort) => Work(async () =>
+    {
+        if (AppliedFilter is not { } applied || !Sorts.ContainsKey(sort)) return;
+        var draftSort = (Sort, Descending);
+        var filter = applied.Copy();
+        filter.Sort = sort; filter.Descending = applied.Sort == sort && !applied.Descending; filter.Page = 1;
+        await SearchCore(filter);
+        // Keep other drafts, including edits made while the server query was running.
+        if ((Sort, Descending) == draftSort) { Sort = filter.Sort; Descending = filter.Descending; }
+    });
     [RelayCommand] private Task RefreshAsync() => Work(() => SearchCore(AppliedFilter ?? BuildFilter()));
     [RelayCommand] private Task PreviousAsync() => Work(async () =>
     {
@@ -243,6 +259,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     {
         if (IsOutgoing == outgoing && IsMemo == memo && IsOrder == order && IsTripOrder == tripOrder) return;
         SelectedDocument = null; Documents.Clear(); AppliedFilter = null; appliedDraft = null;
+        OnPropertyChanged(nameof(AppliedFilter));
         IsOutgoing = outgoing; IsMemo = memo; IsOrder = order; IsTripOrder = tripOrder;
         ResetDraft();
         await SearchCore(BuildFilter(), applyDraft: true);
@@ -270,6 +287,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     {
         Guid? id = string.IsNullOrWhiteSpace(AuditDocumentId) ? null : Guid.TryParse(AuditDocumentId, out var parsed) ? parsed : throw new ArgumentException("ID документа должен быть GUID. Для поиска по номеру используйте текстовый поиск истории.");
         var result = await Journal.History(new AuditFilter { DocumentId = id, Text = AuditText, From = Date(AuditFrom), To = Date(AuditTo), Page = auditPage });
+        SelectedAudit = null;
         History.Clear();
         foreach (var row in result.Items) History.Add(row);
         auditTotal = result.Total;

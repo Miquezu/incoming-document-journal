@@ -49,7 +49,7 @@ public sealed class SqliteTests(SqliteFixture f)
         var original = await f.Documents.Save(null, new DocumentWrite { RegistrationDate = date, Title = "Существующее название" }, f.Admin);
         var history = await f.Documents.History(new AuditFilter { DocumentId = original.Id });
         await using var db = f.Source.CreateDbContext();
-        Assert.Equal(new[] { "20261112061751_InitialSqlite", "20261112102842_RegisteredMailCopies", "20261112113306_RegistrationCorrections", "20261112145045_RegisteredMailMoves", "20261113091731_OutgoingDocuments", "20261113112025_MemoDocuments", "20261116085943_OrganizationOrders", "20261116104243_TripOrders" }, await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(new[] { "20261112061751_InitialSqlite", "20261112102842_RegisteredMailCopies", "20261112113306_RegistrationCorrections", "20261112145045_RegisteredMailMoves", "20261113091731_OutgoingDocuments", "20261113112025_MemoDocuments", "20261116085943_OrganizationOrders", "20261116104243_TripOrders", "20261119125247_CustomerOrders" }, await db.Database.GetAppliedMigrationsAsync());
         await f.Source.Initialize();
         await f.Source.Initialize();
         Assert.Equal("Существующее название", (await f.Documents.Get(original.Id)).Title);

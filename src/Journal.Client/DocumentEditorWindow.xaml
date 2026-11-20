@@ -16,6 +16,7 @@
   <TabControl x:Name="DocumentTabs" Background="{StaticResource SurfaceBrush}">
    <TabItem Header="Реквизиты" Tag="TextBoxOutline">
     <ScrollViewer x:Name="RequisitesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,8,4,0"><StackPanel>
+     <TextBlock x:Name="BasedOnWarning" Text="{Binding BasedOnWarning}" Foreground="#763D00" Margin="4,4,4,8" TextWrapping="Wrap" Visibility="{Binding HasBasedOnWarning, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Assertive"/>
      <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
       <WrapPanel x:Name="DocumentDates">
        <StackPanel Width="260" Margin="4">
@@ -58,7 +59,7 @@
        </StackPanel>
       <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Отправитель" MaxLength="500" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
       <TextBox x:Name="RecipientBox" Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Кому" MaxLength="500" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
-      <TextBox x:Name="ExecutorBox" Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="ФИО исполнителя" MaxLength="200" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+       <ComboBox x:Name="ExecutorBox" ItemsSource="{Binding DeveloperOptions}" DisplayMemberPath="FullName" Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="ФИО исполнителя (сотрудник или текст)" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
        <TextBox x:Name="TitleBox" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="{Binding TitleLabel}" MaxLength="500" Visibility="{Binding ShowTitle, Converter={StaticResource VisibleWhenTrue}}"/>
       <WrapPanel Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}">
       <StackPanel Width="184" Margin="4">
@@ -127,7 +128,7 @@
       </WrapPanel>
       <ScrollViewer x:Name="FileDetailsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="4,0,4,8">
        <TextBlock Text="{Binding AttachmentHelp}" Style="{StaticResource HelpText}"/>
-        <Expander x:Name="SharedCopyDetails" Header="{Binding CopyStatus}" IsExpanded="{Binding CopyNeedsAttention, Mode=OneWay}" AutomationProperties.Name="{Binding CopyStatus}" AutomationProperties.LiveSetting="Polite">
+         <Expander x:Name="SharedCopyDetails" Header="{Binding CopyStatus}" IsExpanded="{Binding CopyNeedsAttention, Mode=OneWay}" Visibility="{Binding ShowSharedCopy, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="{Binding CopyStatus}" AutomationProperties.LiveSetting="Polite">
          <Expander.HeaderTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" FontWeight="SemiBold">
           <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding DataContext.CopyNeedsAttention, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True"><Setter Property="Foreground" Value="{StaticResource DangerBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
          </TextBlock></DataTemplate></Expander.HeaderTemplate>

@@ -54,6 +54,11 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var order = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsOrder = true, DeveloperId = employee.Id, Title = "Приказ" });
         var tripOrder = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsTripOrder = true, Title = TripOrder.DefaultTitle,
             Trips = [new(employee.Id, From: new(2230, 2, 1), City: "Тверь"), new(FullName: "Внешний командируемый", To: new(2230, 3, 1), Organization: "ООО Пример")] });
+        var customerOrder = await journal.SaveCustomerOrder(null, 0, new("Контракт", "ООО Ёлка", "К-7", "Синтетический заказ"));
+        var secondCustomerOrder = await journal.SaveCustomerOrder(null, 0, new("Второй контракт", "", "К-8", ""));
+        await journal.LinkCustomerOrderDocument(customerOrder.Id, incoming.Id);
+        await journal.LinkCustomerOrderDocument(customerOrder.Id, outgoing.Id);
+        await journal.LinkCustomerOrderDocument(secondCustomerOrder.Id, incoming.Id);
         var shared = Path.Combine(data.Root, "shared-canary"); Directory.CreateDirectory(shared);
         var sharedFile = Path.Combine(shared, "не-изменять.txt"); await File.WriteAllTextAsync(sharedFile, "Внешняя копия");
         await journal.SetRegisteredMailRoot(shared);
@@ -94,6 +99,10 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Equal("Внешняя копия", await File.ReadAllTextAsync(sharedFile));
         foreach (var (path, bytes) in originalBlobs) Assert.Equal(bytes, File.ReadAllBytes(path));
         var restoredSource = new Db("Data Source=" + Path.Combine(output, "journal.db"));
+        var restoredOrders = new CustomerOrderStore(restoredSource);
+        Assert.Equal(customerOrder, Assert.Single((await restoredOrders.Search("ёлка", 1)).Items));
+        Assert.Equal(new[] { incoming.Id, outgoing.Id }.Order(), (await restoredOrders.Documents(customerOrder.Id)).Select(d => d.Id).Order());
+        Assert.Equal(incoming.Id, Assert.Single(await restoredOrders.Documents(secondCustomerOrder.Id)).Id);
         await using (var db = restoredSource.CreateDbContext())
         {
             Assert.Equal(5, await db.Documents.CountAsync()); Assert.False(await db.Documents.AnyAsync(d => d.Id == newer.Id));
@@ -128,6 +137,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
     [InlineData("missing-trigger")][InlineData("altered-trigger")][InlineData("extra-trigger")][InlineData("missing-index")]
     [InlineData("altered-table")][InlineData("recursive-history-view")][InlineData("recursive-audit-view")][InlineData("recursive-deletions-view")]
     [InlineData("virtual-history")][InlineData("oversized-schema")][InlineData("unreserved-data")][InlineData("missing-counter-data")][InlineData("invalid-kind-data")]
+    [InlineData("previous-schema")][InlineData("wrong-customer-order-section")][InlineData("missing-customer-order-trigger")][InlineData("orphan-customer-order-link")]
     public async Task Damaged_incomplete_and_unsafe_archives_are_refused_without_changing_source_or_live_data(string kind)
     {
         var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal();
@@ -139,6 +149,12 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             command.Transaction = oldSnapshot; command.CommandText = "SELECT COUNT(*) FROM documents;"; Assert.Equal(0L, command.ExecuteScalar());
         }
         var document = await WithAttachment(journal, data.Root);
+        if (kind is "wrong-customer-order-section" or "orphan-customer-order-link")
+        {
+            var order = await journal.SaveCustomerOrder(null, 0, new("Тестовый заказ", "", "", ""));
+            await journal.LinkCustomerOrderDocument(order.Id, document.Id);
+            await journal.Save(null, new() { IsOrder = true, Title = "Не входящий/исходящий" });
+        }
         var original = Path.Combine(data.Root, "original.journalbackup"); await journal.CreateBackup(original);
         var entries = ReadZip(original);
         var manifest = JsonSerializer.Deserialize<BackupManifest>(entries["manifest.json"])!;
@@ -174,11 +190,15 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             case "unreserved-data":
             case "missing-counter-data":
             case "invalid-kind-data":
+            case "previous-schema":
+            case "wrong-customer-order-section":
+            case "missing-customer-order-trigger":
+            case "orphan-customer-order-link":
                 var dbPath = Path.Combine(data.Root, "unknown.db"); await File.WriteAllBytesAsync(dbPath, entries["journal.db"]);
                 using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
                 {
                     db.Open(); using var command = db.CreateCommand();
-                    if (kind is "unreserved-data" or "missing-counter-data" or "invalid-kind-data")
+                    if (kind is "unreserved-data" or "missing-counter-data" or "invalid-kind-data" or "wrong-customer-order-section")
                         Assert.Equal(SQLitePCL.raw.SQLITE_OK, SQLitePCL.raw.sqlite3_db_config(db.Handle!, SQLitePCL.raw.SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, out _));
                     command.CommandText = kind switch
                     {
@@ -199,6 +219,14 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                         "unreserved-data" => "DELETE FROM registration_reservations;",
                         "missing-counter-data" => "DELETE FROM annual_counters;",
                         "invalid-kind-data" => "UPDATE documents SET nomenclature_code='07';",
+                        "previous-schema" => """
+                            DROP TABLE customer_order_documents;
+                            DROP TABLE customer_orders;
+                            DELETE FROM __EFMigrationsHistory WHERE MigrationId='20261119125247_CustomerOrders';
+                            """,
+                        "wrong-customer-order-section" => "UPDATE customer_order_documents SET document_id=(SELECT id FROM documents WHERE is_order=1);",
+                        "missing-customer-order-trigger" => "DROP TRIGGER validate_customer_order_document_insert;",
+                        "orphan-customer-order-link" => $"PRAGMA foreign_keys=OFF; UPDATE customer_order_documents SET order_id='{Guid.NewGuid().ToString("D").ToUpperInvariant()}';",
                         _ => "UPDATE __EFMigrationsHistory SET MigrationId='99999999999999_Unknown' WHERE MigrationId=(SELECT MAX(MigrationId) FROM __EFMigrationsHistory);"
                     };
                     command.ExecuteNonQuery();
@@ -239,6 +267,9 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var failure = await Record.ExceptionAsync(() => journal.RestoreBackup(damaged, destination).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.NotNull(failure); Assert.IsNotType<TimeoutException>(failure);
         if (kind.StartsWith("recursive-", StringComparison.Ordinal)) Assert.Contains("Схема SQLite", failure.Message);
+        if (kind == "wrong-customer-order-section") Assert.Contains("неподдерживаемого раздела", failure.Message);
+        if (kind is "previous-schema" or "missing-customer-order-trigger") Assert.Contains("Схема SQLite", failure.Message);
+        if (kind == "orphan-customer-order-link") Assert.Contains("нарушенные ссылки", failure.Message);
         Assert.False(File.Exists(Path.Combine(destination, "RESTORE-VERIFIED.txt")));
         Assert.False(File.Exists(Path.Combine(data.Root, "escape")));
         Assert.Equal(archiveBefore, File.ReadAllBytes(damaged)); Assert.Equal(dbBefore, ReadShared(data.Source.DatabasePath));
@@ -444,6 +475,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         yield return ["registered_mail_folders", "move_directory_id", "'not-an-identity'"];
         yield return ["attachments", "copy_hash", "'not-a-sha256'"];
         yield return ["attachments", "copy_hash", "'" + new string('a', 64) + "'"];
+        yield return ["customer_orders", "title", "char(9,160,12288)"];
+        yield return ["customer_orders", "customer", "'Заказчик '"];
         yield return ["__EFMigrationsHistory", "ProductVersion", "X'0001'"];
         yield return ["sqlite_sequence", "seq", "'not-an-integer'"];
         yield return ["sqlite_sequence", "seq", "NULL"];
@@ -461,7 +494,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         await SeedValueTables(data);
         var original = Path.Combine(data.Root, "typed-original.journalbackup"); await journal.CreateBackup(original);
         var entries = ReadZip(original);
-        MutateValues(entries, Path.Combine(data.Root, "mutated.db"), $"UPDATE \"{table}\" SET \"{column}\"={value};");
+        MutateValues(entries, Path.Combine(data.Root, "mutated.db"), $"UPDATE \"{table}\" SET \"{column}\"={value};",
+            ignoreChecks: table == "customer_orders" && column == "title");
         var damaged = Path.Combine(data.Root, "typed-damaged.journalbackup"); WriteZip(damaged, entries, null);
         var archiveBefore = HashFile(damaged); var originalBefore = HashFile(original);
         var dbBefore = ReadShared(data.Source.DatabasePath); var walBefore = ReadShared(data.Source.DatabasePath + "-wal");
@@ -672,6 +706,10 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Single(await db.OrderAnnualCounters.ToListAsync()); Assert.Single(await db.OrderRegistrationReservations.ToListAsync());
         Assert.Single(await db.TripOrderAnnualCounters.ToListAsync()); Assert.Single(await db.TripOrderRegistrationReservations.ToListAsync());
         Assert.Equal(DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture), (await db.DocumentTrips.SingleAsync()).From);
+        var order = await db.CustomerOrders.SingleAsync();
+        var link = await db.CustomerOrderDocuments.SingleAsync();
+        Assert.Equal(order.Id, link.OrderId);
+        Assert.Equal(documents.Single(d => !d.IsOutgoing && !d.IsMemo && !d.IsOrder && !d.IsTripOrder).Id, link.DocumentId);
     }
 
     [Theory][InlineData("registration_date", "'2026-99-99'")][InlineData("created_at", "-1")][InlineData("updated_at", "3155378976000000000")]
@@ -724,6 +762,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             RegistrationDate = new(2026, 1, 1), IncomingDate = new(2024, 2, 29), Title = "Типизированное входящее",
             Employees = [new(employee.Id, null)]
         });
+        var customerOrder = await data.Journal.SaveCustomerOrder(null, 0, new("Типизированный заказ", "", "", ""));
+        await data.Journal.LinkCustomerOrderDocument(customerOrder.Id, incoming.Id);
         await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), IsOutgoing = true, NomenclatureCode = "07", Title = "Исходящее" });
         await data.Journal.Save(null, new()
         {
@@ -742,7 +782,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         await db.SaveChangesAsync();
     }
 
-    private static void MutateValues(Dictionary<string, byte[]> entries, string path, string sql)
+    private static void MutateValues(Dictionary<string, byte[]> entries, string path, string sql, bool ignoreChecks = false)
     {
         File.WriteAllBytes(path, entries["journal.db"]);
         using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
@@ -751,7 +791,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             Assert.Equal(SQLitePCL.raw.SQLITE_OK, SQLitePCL.raw.sqlite3_db_config(connection.Handle!, SQLitePCL.raw.SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, out _));
             // Seed the queue only in the extracted snapshot, never race LocalJournal's live cleanup worker.
             using var command = connection.CreateCommand();
-            command.CommandText = "INSERT INTO file_deletions(storage_key) VALUES ('11111111111111111111111111111111/22222222222222222222222222222222');" + sql;
+            command.CommandText = (ignoreChecks ? "PRAGMA ignore_check_constraints=ON;" : "") +
+                "INSERT INTO file_deletions(storage_key) VALUES ('11111111111111111111111111111111/22222222222222222222222222222222');" + sql;
             command.ExecuteNonQuery();
             command.CommandText = "PRAGMA integrity_check;"; Assert.Equal("ok", command.ExecuteScalar());
             command.CommandText = "SELECT 1 FROM pragma_foreign_key_check LIMIT 1;"; Assert.Null(command.ExecuteScalar());

@@ -163,6 +163,9 @@ public sealed record DocumentRow(Guid Id, long Number, int Year, DateOnly Regist
     public string Recipient { get; init; } = "";
     public string Executor { get; init; } = "";
     public string DisplayNumber => Registration.Display(NomenclatureCode, Number, IsTripOrder);
+    public string SharedCopyState { get; init; } = "unconfirmed";
+    public string SharedCopyStatus => SharedCopyState switch
+        { "completed" => "Завершена", "attention" => "Требует внимания", _ => "Не подтверждена" };
 }
 public sealed record Page<T>(List<T> Items, long Total, int PageNumber, int PageSize);
 
@@ -206,6 +209,7 @@ public sealed class DocumentFilter
     public bool Descending { get; set; } = true;
     public int Page { get; set; } = 1;
     public int PageSize { get; set; } = 50;
+    public DocumentFilter Copy() => (DocumentFilter)MemberwiseClone();
 }
 
 public sealed class AuditFilter

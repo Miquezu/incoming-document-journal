@@ -78,7 +78,14 @@ internal sealed class BackupDatabaseGuard : IDisposable
                 var mappings = column.PropertyMappings.ToArray();
                 if (table.Schema is not null || mappings.Length != 1)
                     throw new InvalidDataException($"Неподдерживаемое сопоставление SQLite: {table.Name}.{column.Name}.");
-                return new ValueColumn(column.Name, column.IsNullable, ValueValidator(mappings[0].Property, column.StoreType));
+                var accept = ValueValidator(mappings[0].Property, column.StoreType);
+                var maximum = table.Name == "customer_orders" ? column.Name switch
+                {
+                    "title" => CustomerOrderWrite.TitleLimit, "customer" => CustomerOrderWrite.CustomerLimit,
+                    "number" => CustomerOrderWrite.NumberLimit, "description" => CustomerOrderWrite.DescriptionLimit, _ => 0
+                } : 0;
+                return new ValueColumn(column.Name, column.IsNullable, maximum == 0 ? accept :
+                    value => accept(value) && value is string text && CustomerOrderStore.ValidText(text, maximum, column.Name == "title"));
             }).ToArray();
             RequireValues(table.Name, columns);
         }
@@ -266,6 +273,11 @@ internal sealed class BackupDatabaseGuard : IDisposable
             LIMIT 1;
             """;
         if (command.ExecuteScalar() is not null) throw new InvalidDataException("Нарушены диапазоны/nullable-пары регистрации или строковые коды разделов.");
+        command.CommandText = """
+            SELECT 1 FROM customer_order_documents l JOIN documents d ON d.id=l.document_id
+                WHERE d.is_memo<>0 OR d.is_order<>0 OR d.is_trip_order<>0 LIMIT 1;
+            """;
+        if (command.ExecuteScalar() is not null) throw new InvalidDataException("К проекту привязан документ из неподдерживаемого раздела.");
         CheckBudget();
     }
 

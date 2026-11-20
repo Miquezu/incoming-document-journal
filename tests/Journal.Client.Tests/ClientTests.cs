@@ -106,8 +106,8 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Equal("О согласовании документа", titleCell.Text);
                 Assert.Equal(titleCell.Text, titleCell.ToolTip);
                 var mainTabs = (TabControl)main.FindName("Tabs");
-                Assert.Equal(7, mainTabs.Items.Count);
-                Assert.Equal(new[] { "Входящие", "Исходящие", "Служебные и докладные", "Приказы организации", "Приказы о командировках", "Сотрудники", "История изменений" }, mainTabs.Items.OfType<TabItem>().Select(t => t.Header));
+                Assert.Equal(8, mainTabs.Items.Count);
+                Assert.Equal(new[] { "Входящие", "Исходящие", "Служебные и докладные", "Приказы организации", "Приказы о командировках", "Проекты", "Сотрудники", "История изменений" }, mainTabs.Items.OfType<TabItem>().Select(t => t.Header));
                 Assert.All(mainTabs.Items.OfType<TabItem>(), tab => Assert.Equal(Visibility.Visible, tab.Visibility));
                 Assert.DoesNotContain(Descendants<Button>(main), b => Equals(b.Content, "Выйти") || Equals(b.Content, "Сменить пароль"));
                 for (var i = 0; i < mainTabs.Items.Count; i++)
@@ -117,14 +117,20 @@ public class ClientTests(ITestOutputHelper output)
                     main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                     Capture(main, $"Main-tab-{i}");
                 }
+                AuditDetailsTests.VerifyWindow(main);
+                output.WriteLine("Audit history: read-only changes, literal text, raw JSON, fallback messages and compact layout verified.");
                 mainTabs.SelectedIndex = 0;
                 WaitUntilIdle(mainVm);
                 main.Dispatcher.Invoke(() => VerifyJournalWorkspace(main));
+                VerifyServerSorting(main);
+                main.Dispatcher.Invoke(() => VerifyCreateBasedOn(api, main));
+                output.WriteLine("Create based on: independent editable drafts and accessible skipped-assignments warnings rendered in all five sections and both memo types.");
                 VerifyTableStates(main);
                 VerifyCompactDialogs(windows[1..4]);
                 Assert.Equal(DateTime.Today, Assert.Single(editor.Employees).TransferDate);
                 Assert.Equal(DateTime.Today, editor.RegistrationDate);
                 Assert.False(editor.CanManageFiles); Assert.True(editor.CanSave);
+                Assert.Equal(Visibility.Collapsed, ((TextBlock)windows[5].FindName("BasedOnWarning")).Visibility);
                 windows[5].Show();
                 windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 var tabs = ((DockPanel)windows[5].Content).Children.OfType<TabControl>().Single();
@@ -251,6 +257,8 @@ public class ClientTests(ITestOutputHelper output)
                 main.Dispatcher.Invoke(() => VerifyOrderWindows(api, main));
                 main.Dispatcher.Invoke(() => VerifyTripOrderWindows(api, main));
                 main.Dispatcher.Invoke(() => VerifySectionNavigation(main));
+                VerifyCustomerOrders(api, main, savedDocument.Id);
+                output.WriteLine("Customer orders: applied search and F5 routing, create/open commands and linking the original mail row verified.");
                 mainTabs.SelectedItem = main.FindName("StaffTab");
                 mainVm.IsBusy = true;
                 main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -467,7 +475,8 @@ public class ClientTests(ITestOutputHelper output)
         Assert.Same(vm.SearchCommand, Assert.Single(search.InputBindings.OfType<KeyBinding>()).Command);
         Assert.Same(ApplicationCommands.Open, Assert.Single(grid.InputBindings.OfType<KeyBinding>()).Command);
         Assert.Contains(main.CommandBindings.OfType<CommandBinding>(), b => b.Command == ApplicationCommands.Find);
-        Assert.Contains(main.InputBindings.OfType<KeyBinding>(), b => b.Key == Key.F5 && b.Command == vm.RefreshCommand);
+        var refresh = Assert.IsType<RoutedUICommand>(Assert.Single(main.InputBindings.OfType<KeyBinding>(), b => b.Key == Key.F5).Command);
+        Assert.Same(NavigationCommands.Refresh, refresh);
         foreach (var (width, height, minimumShare) in new[] { (1360d, 780d, .70), (760d, 520d, .55) })
         {
             main.Width = width; main.Height = height;
@@ -489,16 +498,17 @@ public class ClientTests(ITestOutputHelper output)
         var menu = more.ContextMenu;
         Assert.True(menu.IsOpen); Assert.Same(vm, menu.DataContext);
         var items = menu.Items.OfType<MenuItem>().ToArray();
-        Assert.Equal(8, items.Length);
+        Assert.Equal(9, items.Length);
+        Assert.Equal("Создать на основе…", items[4].Header);
         Assert.Equal("Резервная копия…", items[^1].Header);
         Assert.All(items, item => Assert.True(item.IsVisible && item.Focusable));
         Assert.Same(vm.ArchiveCommand, items[1].Command); Assert.Same(vm.RestoreCommand, items[2].Command); Assert.Same(vm.DeleteCommand, items[3].Command);
         vm.SelectedDocument = null;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.All(items.Take(4), item => Assert.False(item.IsEnabled));
+        Assert.All(items.Take(5), item => Assert.False(item.IsEnabled));
         vm.SelectedDocument = vm.Documents[0];
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.True(items[0].IsEnabled); Assert.False(items[3].IsEnabled);
+        Assert.True(items[0].IsEnabled); Assert.True(items[4].IsEnabled); Assert.False(items[3].IsEnabled);
         Assert.Contains("только из архива", items[3].Header.ToString());
         var archived = vm.Documents[0] with { Id = Guid.NewGuid(), IsArchived = true };
         vm.Documents.Add(archived); vm.SelectedDocument = archived;
@@ -565,8 +575,10 @@ public class ClientTests(ITestOutputHelper output)
         Assert.Contains("Отправитель: Администрация", vm.AppliedFilterSummary);
         Assert.Contains("Общая копия: Не подтверждена", vm.AppliedFilterSummary);
         vm.Sender = "Не применять";
-        var refresh = vm.RefreshCommand.ExecuteAsync(null); WaitUntilIdle(vm); refresh.GetAwaiter().GetResult();
-        Assert.Equal("Администрация", vm.AppliedFilter.Sender); Assert.True(vm.HasPendingFilters); Assert.Single(vm.Documents);
+        var rowBeforeRefresh = Assert.Single(vm.Documents);
+        PressKey(main, search, Key.F5); WaitUntilIdle(vm);
+        Assert.Equal("Администрация", vm.AppliedFilter.Sender); Assert.True(vm.HasPendingFilters);
+        Assert.NotSame(rowBeforeRefresh, Assert.Single(vm.Documents));
         var reset = new SearchFiltersWindow(vm) { Owner = main };
         reset.Show();
         ((Button)reset.FindName("ResetFilters")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -609,7 +621,7 @@ public class ClientTests(ITestOutputHelper output)
         var tabs = (TabControl)main.FindName("Tabs");
         Assert.False(TabAssist.GetIsOverflowing(tabs));
         var peers = UIElementAutomationPeer.CreatePeerForElement(tabs)!.GetChildren().OfType<TabItemAutomationPeer>().ToArray();
-        Assert.Equal(7, peers.Length);
+        Assert.Equal(8, peers.Length);
         var top = ((TabItem)tabs.Items[0]).TranslatePoint(new Point(), tabs).Y;
         foreach (TabItem tab in tabs.Items)
         {
@@ -620,13 +632,109 @@ public class ClientTests(ITestOutputHelper output)
             var bounds = tab.TransformToAncestor(tabs).TransformBounds(new Rect(tab.RenderSize));
             Assert.InRange(Math.Abs(bounds.Top - top), 0, 1);
             Assert.InRange(bounds.Left, -1, tabs.ActualWidth);
-            Assert.InRange(bounds.Right, 0, tabs.ActualWidth + 1);
+            Assert.True(bounds.Right >= 0 && bounds.Right <= tabs.ActualWidth + 1,
+                $"{tab.Name} ends at {bounds.Right:F1} of {tabs.ActualWidth:F1} DIP; " +
+                string.Join(", ", tabs.Items.OfType<TabItem>().Select(t => $"{t.Name}={t.ActualWidth:F1}")));
             if (tab.Name is "StaffTab" or "HistoryTab")
             {
                 Assert.InRange(tab.ActualWidth, 44, 48);
                 Assert.Single(Descendants<PackIcon>(tab));
             }
             else Assert.Equal(main.FontSize, Assert.Single(Descendants<TextBlock>(tab)).FontSize);
+        }
+    }
+
+    private static void VerifyServerSorting(MainWindow main)
+    {
+        var vm = (MainViewModel)main.DataContext;
+        var grid = (DataGrid)main.FindName("DocumentsGrid");
+        var tabs = (TabControl)main.FindName("Tabs");
+        foreach (var section in new[] { "JournalTab", "OutgoingTab", "MemoTab", "OrdersTab", "TripOrdersTab" })
+        {
+            tabs.SelectedItem = main.FindName(section); WaitUntilIdle(vm);
+            main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(grid.CanUserSortColumns);
+            Assert.Equal(vm.Sorts.Keys.Order(), grid.Columns.Where(c => c.CanUserSort).Select(c => c.SortMemberPath).Order());
+            var copy = Assert.Single(grid.Columns.OfType<DataGridTextColumn>(), c => Equals(c.Header, "Общая копия"));
+            Assert.Equal(Visibility.Visible, copy.Visibility); Assert.False(copy.CanUserSort);
+            Assert.Equal(nameof(DocumentRow.SharedCopyStatus), ((Binding)copy.Binding).Path.Path);
+            var number = grid.Columns.Single(c => c.SortMemberPath == "number");
+            var title = grid.Columns.Single(c => c.SortMemberPath == "title");
+            Assert.Equal(System.ComponentModel.ListSortDirection.Descending, number.SortDirection);
+            var presenter = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeadersPresenter>(grid).Single();
+            var peer = UIElementAutomationPeer.CreatePeerForElement(presenter)!.GetChildren()
+                .OfType<DataGridColumnHeaderItemAutomationPeer>().Single(p => p.GetName() == "№");
+            var invoke = Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(peer.GetPattern(PatternInterface.Invoke));
+            invoke.Invoke(); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle); WaitUntilIdle(vm);
+            Assert.Equal("number", vm.AppliedFilter!.Sort); Assert.False(vm.AppliedFilter.Descending);
+            Assert.Equal(System.ComponentModel.ListSortDirection.Ascending, number.SortDirection);
+            Assert.Empty(grid.Items.SortDescriptions); Assert.False(vm.HasPendingFilters);
+            var dialog = new SearchFiltersWindow(vm) { Owner = main };
+            try
+            {
+                dialog.Show(); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var sort = Descendants<ComboBox>(dialog).Single(c => Equals(HintAssist.GetHint(c), "Сортировать по"));
+                var direction = Descendants<CheckBox>(dialog).Single(c => Equals(c.Content, "По убыванию"));
+                Assert.Equal("number", sort.SelectedValue); Assert.False(direction.IsChecked);
+                sort.SelectedValue = "title"; direction.IsChecked = true;
+                var search = vm.SearchCommand.ExecuteAsync(null); WaitUntilIdle(vm); search.GetAwaiter().GetResult();
+                Assert.Equal(System.ComponentModel.ListSortDirection.Descending, title.SortDirection);
+                Assert.Null(number.SortDirection); Assert.Empty(grid.Items.SortDescriptions);
+                Assert.False(vm.HasPendingFilters);
+                vm.Sort = "number"; // Unapplied filter-window changes must not change the active glyph.
+                Assert.Equal(System.ComponentModel.ListSortDirection.Descending, title.SortDirection);
+                Assert.Null(number.SortDirection); Assert.True(vm.HasPendingFilters);
+            }
+            finally { dialog.Close(); }
+            vm.IsBusy = true;
+            Assert.All(grid.Columns, c => Assert.False(c.CanUserSort));
+            vm.IsBusy = false;
+            var reset = vm.ResetCommand.ExecuteAsync(null); WaitUntilIdle(vm); reset.GetAwaiter().GetResult();
+            Assert.Equal(System.ComponentModel.ListSortDirection.Descending, number.SortDirection); Assert.Null(title.SortDirection);
+        }
+        tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
+    }
+
+    private static void VerifyCreateBasedOn(LocalJournal api, MainWindow main)
+    {
+        var employee = new EmployeeInfo(Guid.NewGuid(), "Отключённый сотрудник для создания на основе", false);
+        var vm = (MainViewModel)main.DataContext;
+        foreach (var kind in new[] { "incoming", "outgoing", "payment", "report", "order", "trip" })
+        {
+            var memo = kind is "payment" or "report";
+            var source = new DocumentDetail
+            {
+                Id = Guid.NewGuid(), Number = 77, Version = 4, IsArchived = true,
+                RegistrationDate = new(DateTime.Today.Year - 1, 1, 2), Title = kind == "payment" ? "" : "Основа новой карточки",
+                IsOutgoing = kind == "outgoing", NomenclatureCode = kind == "outgoing" ? "07" : "",
+                IsMemo = memo, MemoType = memo ? kind : "", AuthorId = memo ? employee.Id : null,
+                TransferredToId = memo ? employee.Id : null, PaymentRecipient = kind == "payment" ? "ООО Тест" : "",
+                AmountKopecks = kind == "payment" ? 123 : null, IsOrder = kind == "order", DeveloperId = kind == "order" ? employee.Id : null,
+                Employees = kind is "incoming" or "outgoing" ? [new(employee.Id, new(2020, 3, 4))] : [],
+                IsTripOrder = kind == "trip", Trips = kind == "trip" ? [new(employee.Id, City: "Тверь"), new(FullName: "Внешний сотрудник")] : []
+            };
+            var editor = new DocumentEditorViewModel(api, source, [employee], createBasedOn: true);
+            var suggestion = vm.Work(() => editor.RegistrationSuggestionTask); WaitUntilIdle(vm); suggestion.GetAwaiter().GetResult();
+            var window = new DocumentEditorWindow(editor) { Owner = main };
+            try
+            {
+                window.Show(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Null(editor.Current); Assert.True(editor.IsNew); Assert.True(editor.CanEdit);
+                Assert.Equal((source.IsOutgoing, source.IsMemo, source.IsOrder, source.IsTripOrder),
+                    (editor.IsOutgoing, editor.IsMemo, editor.IsOrder, editor.IsTripOrder));
+                Assert.Equal(DateTime.Today, editor.RegistrationDate); Assert.Empty(editor.Attachments);
+                var warning = (TextBlock)window.FindName("BasedOnWarning");
+                Assert.True(warning.IsVisible); Assert.Contains(employee.FullName, warning.Text);
+                Assert.Equal(warning.Text, new TextBlockAutomationPeer(warning).GetName());
+                Assert.Equal(AutomationLiveSetting.Assertive, AutomationProperties.GetLiveSetting(warning));
+                if (source.IsMemo) Assert.Null(editor.Author);
+                if (source.IsTripOrder)
+                {
+                    Assert.Equal(2, editor.Trips.Count); Assert.Empty(editor.Trips[0].EmployeeText);
+                    Assert.Equal("Тверь", editor.Trips[0].City); Assert.Equal("Внешний сотрудник", editor.Trips[1].EmployeeText);
+                }
+            }
+            finally { editor.IsDirty = false; window.Close(); }
         }
     }
 
@@ -731,11 +839,18 @@ public class ClientTests(ITestOutputHelper output)
             AssertSectionHeaders(main);
             var grid = (DataGrid)main.FindName("DocumentsGrid");
             var visibleColumns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
-            Assert.Equal(vm.IsTripOrder ? 10 : vm.IsOrder ? 6 : vm.IsMemo ? 10 : vm.IsOutgoing ? 8 : 9, visibleColumns.Length);
+            Assert.Equal(vm.IsTripOrder ? 11 : vm.IsOrder ? 7 : vm.IsMemo ? 11 : vm.IsOutgoing ? 9 : 10, visibleColumns.Length);
             Assert.All(visibleColumns, column => Assert.True(column.ActualWidth >= column.MinWidth));
             Assert.All(visibleColumns.OfType<DataGridTextColumn>().Where(c => c.Binding is Binding { Path.Path: "Title" or "Developer" or "Sender" or "Recipient" or "Executor" or "EmployeeNames" or "Author" or "TransferredTo" or "PaymentRecipient" }),
                 column => Assert.True(column.Width.IsStar));
-            Assert.True(visibleColumns.Sum(c => c.ActualWidth) <= (vm.IsTripOrder ? 1450 : vm.IsMemo ? 1340 : grid.ActualWidth));
+            var copy = Assert.Single(visibleColumns, c => Equals(c.Header, "Общая копия"));
+            var gridScroll = Descendants<ScrollViewer>(grid).First();
+            if (visibleColumns.Sum(c => c.ActualWidth) > grid.ActualWidth)
+                Assert.True(gridScroll.ScrollableWidth > 0, $"{name}: horizontal scrolling is required.");
+            grid.ScrollIntoView(vm.Documents[0], copy);
+            main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            AssertInViewport((FrameworkElement)copy.GetCellContent(vm.Documents[0]), gridScroll);
+            gridScroll.ScrollToLeftEnd();
             Capture(main, $"Main-readable-{name}");
             var filters = new SearchFiltersWindow(vm) { Owner = main };
             filters.Show(); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -779,7 +894,7 @@ public class ClientTests(ITestOutputHelper output)
         }
         vm.Text = "";
         Assert.True(((TabItem)main.FindName("JournalTab")).Focus());
-        foreach (var name in new[] { "OutgoingTab", "MemoTab", "OrdersTab", "TripOrdersTab", "StaffTab", "HistoryTab" })
+        foreach (var name in new[] { "OutgoingTab", "MemoTab", "OrdersTab", "TripOrdersTab", "CustomerOrdersTab", "StaffTab", "HistoryTab" })
         {
             InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(main), 0, Key.Right)
                 { RoutedEvent = Keyboard.KeyDownEvent });
@@ -789,6 +904,91 @@ public class ClientTests(ITestOutputHelper output)
         }
         tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
         output.WriteLine("Section navigation: all twenty journal transitions, UI Automation selection/names, auxiliary tabs, Ctrl+F focus/draft preservation and document history verified; backup menu retained.");
+    }
+
+    private static void VerifyCustomerOrders(LocalJournal api, MainWindow main, Guid documentId)
+    {
+        var vm = (MainViewModel)main.DataContext;
+        var tabs = (TabControl)main.FindName("Tabs");
+        var documentFilter = vm.AppliedFilter;
+        var orderTab = (TabItem)main.FindName("CustomerOrdersTab");
+        var search = (TextBox)main.FindName("CustomerOrderSearch");
+        var grid = (DataGrid)main.FindName("CustomerOrdersGrid");
+        Assert.Equal("Поиск проектов", AutomationProperties.GetName(search));
+        Assert.Equal("Проекты", AutomationProperties.GetName(grid));
+        tabs.SelectedItem = orderTab; WaitUntilIdle(vm);
+        Assert.Empty(grid.Items);
+        Assert.False(ApplicationCommands.Open.CanExecute(null, grid));
+        var next = main.Dispatcher.InvokeAsync(() =>
+        {
+            var card = Application.Current.Windows.OfType<CustomerOrderWindow>().Single(w => w.IsVisible);
+            var title = (TextBox)card.FindName("OrderTitle");
+            var workspace = (DockPanel)card.FindName("Workspace");
+            var mail = (DataGrid)card.FindName("MailGrid");
+            try
+            {
+                Assert.Equal("Карточка проекта", card.Title);
+                Assert.Null(card.Order);
+                Assert.False(((DockPanel)card.FindName("DocumentsPanel")).IsVisible);
+                title.Text = "Синтетический проект";
+                Click(card, "Сохранить проект"); WaitFor(() => workspace.IsEnabled);
+                Assert.NotNull(card.Order);
+                Assert.True(mail.IsVisible); Assert.Empty(mail.Items);
+                Click(card, "Привязать документ…"); WaitFor(() => workspace.IsEnabled);
+                var candidate = Assert.IsType<CustomerOrderDocumentRow>(Assert.Single(mail.Items));
+                Assert.Equal(documentId, candidate.Id);
+                mail.SelectedItem = candidate;
+                var failed = card.ShowCandidates(true, new string('x', 501), 1);
+                WaitFor(() => failed.IsCompleted);
+                Assert.Equal(400, Assert.IsType<ApiError>(failed.Exception?.InnerException).Status);
+                Assert.Empty(mail.Items);
+                Assert.False(((Button)card.FindName("LinkAction")).IsEnabled);
+                Assert.Empty(api.CustomerOrderDocuments(card.Order.Id).GetAwaiter().GetResult());
+                Click(card, "Найти"); WaitFor(() => workspace.IsEnabled);
+                var stalePage = card.ShowCandidates(false, "", 2);
+                WaitFor(() => stalePage.IsCompleted);
+                stalePage.GetAwaiter().GetResult();
+                Assert.Contains("Страница 1 из 1", ((TextBlock)card.FindName("Status")).Text);
+                Assert.False(((Button)card.FindName("PreviousCandidatePage")).IsEnabled);
+                Assert.False(((Button)card.FindName("NextCandidatePage")).IsEnabled);
+                Assert.Equal(candidate, Assert.Single(mail.Items));
+                mail.SelectedItem = candidate;
+                Click(card, "Привязать выбранный"); WaitFor(() => workspace.IsEnabled);
+                Assert.Equal(candidate, Assert.Single(mail.Items));
+                Assert.True(((Button)card.FindName("OpenAction")).IsEnabled);
+                Assert.Equal(candidate, Assert.Single(api.CustomerOrderDocuments(card.Order.Id).GetAwaiter().GetResult()));
+            }
+            finally { if (card.Order is null) title.Clear(); card.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        ApplicationCommands.New.Execute(null, main);
+        next.Task.GetAwaiter().GetResult(); WaitUntilIdle(vm);
+        var first = Assert.IsType<CustomerOrderInfo>(Assert.Single(grid.Items));
+        Assert.Equal(first, grid.SelectedItem);
+        Assert.True(ApplicationCommands.Open.CanExecute(null, grid));
+        search.Text = "Синтетический";
+        ApplicationCommands.Find.Execute(null, main);
+        Assert.Same(orderTab, tabs.SelectedItem); Assert.Equal(search.Text, search.SelectedText);
+        PressKey(main, search, Key.Enter); WaitUntilIdle(vm);
+        Assert.Equal(first, Assert.Single(grid.Items));
+        search.Text = "Неприменённый поиск";
+        var second = api.SaveCustomerOrder(null, 0, new("Синтетический второй", "", "", "")).GetAwaiter().GetResult();
+        api.SaveCustomerOrder(null, 0, new("Вне выборки", "", "", "")).GetAwaiter().GetResult();
+        PressKey(main, search, Key.F5); WaitUntilIdle(vm);
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), grid.Items.OfType<CustomerOrderInfo>().Select(o => o.Id).Order());
+        Assert.Equal(first, grid.SelectedItem); Assert.Equal("Неприменённый поиск", search.Text);
+        Assert.Same(documentFilter, vm.AppliedFilter);
+        tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
+
+        static void Click(Window window, string caption) => Descendants<Button>(window).Single(b => Equals(b.Content, caption))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private static void PressKey(Window window, FrameworkElement target, Key key)
+    {
+        window.Activate();
+        Assert.True(target.Focus());
+        InputManager.Current.ProcessInput(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window), 0, key)
+            { RoutedEvent = Keyboard.KeyDownEvent });
     }
 
     private static void VerifyOutgoingWindows(LocalJournal api, MainWindow main)
@@ -813,7 +1013,7 @@ public class ClientTests(ITestOutputHelper output)
             Assert.NotNull(window.Content);
         }
         Assert.True(((TextBox)card.FindName("RecipientBox")).IsVisible);
-        Assert.True(((TextBox)card.FindName("ExecutorBox")).IsVisible);
+        Assert.True(((ComboBox)card.FindName("ExecutorBox")).IsVisible);
         Assert.Equal("06", ((ComboBox)card.FindName("NomenclatureCodePicker")).SelectedItem);
         Assert.False(((ComboBox)card.FindName("NomenclatureCodePicker")).IsEnabled);
         Assert.Equal(Registration.Codes, ((ComboBox)correction.FindName("Code")).ItemsSource);
@@ -1451,19 +1651,21 @@ public class ClientTests(ITestOutputHelper output)
         finally { timer.Stop(); }
     }
 
-    private static void WaitUntilIdle(MainViewModel vm)
+    private static void WaitUntilIdle(MainViewModel vm) => WaitFor(() => !vm.IsBusy);
+
+    private static void WaitFor(Func<bool> ready)
     {
         var frame = new DispatcherFrame();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
         var deadline = DateTime.UtcNow.AddSeconds(10);
         timer.Tick += (_, _) =>
         {
-            if (!vm.IsBusy || DateTime.UtcNow > deadline) frame.Continue = false;
+            if (ready() || DateTime.UtcNow > deadline) frame.Continue = false;
         };
         timer.Start();
         try { Dispatcher.PushFrame(frame); }
         finally { timer.Stop(); }
-        Assert.False(vm.IsBusy);
+        Assert.True(ready(), "The UI did not finish the operation.");
     }
 
     private static void Capture(Window window, string name)

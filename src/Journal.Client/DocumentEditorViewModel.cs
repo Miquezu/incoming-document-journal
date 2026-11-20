@@ -45,10 +45,15 @@ public partial class DocumentEditorViewModel : ObservableObject
     public IReadOnlyList<string> NomenclatureCodes => Registration.Codes;
     public bool IsNew => Current is null;
     public bool HasRegistration => Current is not null;
+    public string BasedOnWarning { get; } = "";
+    public bool HasBasedOnWarning => BasedOnWarning.Length > 0;
     public string RegistrationNumberLabel => RegistrationDate.HasValue ? $"Регистрационный № · {RegistrationDate.Value.Year} *" : "Регистрационный № *";
     public string RegistrationIdentity => Current is null ? $"Новая карточка · {RegistrationDate?.Year} · № {(IsOutgoing ? NomenclatureCode + "/" : "")}{RegistrationNumberText}{RegistrationSuffix} · не сохранена"
         : $"№ {Current.DisplayNumber} · {Current.Year} · версия {Current.Version}";
+    public bool ViewOnly { get; }
+    public bool ShowSharedCopy => !ViewOnly;
     public string State => IsBusy ? "Выполняется операция — редактирование заблокировано" : Current?.IsArchived == true ? "Архив — только чтение"
+        : ViewOnly ? "Просмотр из проекта — только чтение"
         : Current is null ? "Карточка не сохранена" + (RegistrationNumberError is null ? "" : ": " + RegistrationNumberError)
         : IsDirty ? "Есть несохранённые изменения" : "Сохранено локально";
     public string RegistrationNumberHelp => RegistrationNumberError ??
@@ -56,15 +61,15 @@ public partial class DocumentEditorViewModel : ObservableObject
         : (registrationNumberEdited ? $"Ручной номер не заменён. Проверьте его для {RegistrationDate?.Year} года. " : "") +
           (findingNumber ? "Получаем предложение…" : suggestionError ??
             (suggestedNumber.HasValue ? $"Предложен № {Registration.Display(NomenclatureCode, suggestedNumber.Value, IsTripOrder)} за {RegistrationDate?.Year} год. Это не бронь; занятость проверяется при сохранении." : "Укажите дату регистрации.")));
-    public bool CanEdit => !IsBusy && Current?.IsArchived != true;
+    public bool CanEdit => !ViewOnly && !IsBusy && Current?.IsArchived != true;
     public bool CanEditRegistrationDate => CanEdit && Current is null;
     public bool CanCorrectRegistration => CanEdit && !IsDirty && Current is not null && Current.SharedCopy?.MovePending != true && Rules.CanCorrectRegistration(Current.CreatedAt, DateTimeOffset.UtcNow);
     public bool IsReadOnly => !CanEdit;
     public bool CanSave => CanEdit && (IsDirty || Current is null);
     public bool CanManageFiles => CanEdit && Current is not null && !IsDirty;
     public bool CanAddFiles => CanEdit && (Current is null || !IsDirty);
-    public bool CanCopy => !IsBusy && Current is not null && !IsDirty && Current.SharedCopy?.RegistrationMismatch != true && Current.SharedCopy?.MovePending != true && (!Current.IsArchived || Current.SharedCopy is not null);
-    public bool CanMoveFolder => !IsBusy && !IsDirty && Current?.SharedCopy is { MoveTargetFolder: not null } copy && (copy.RegistrationMismatch || copy.MovePending);
+    public bool CanCopy => !ViewOnly && !IsBusy && Current is not null && !IsDirty && Current.SharedCopy?.RegistrationMismatch != true && Current.SharedCopy?.MovePending != true && (!Current.IsArchived || Current.SharedCopy is not null);
+    public bool CanMoveFolder => !ViewOnly && !IsBusy && !IsDirty && Current?.SharedCopy is { MoveTargetFolder: not null } copy && (copy.RegistrationMismatch || copy.MovePending);
     public string MoveAction => Current?.SharedCopy?.MovePending == true ? "Повторить перенос папки…" : "Перенести папку…";
     public string CopyAction => Current?.SharedCopy is null ? "Подтвердить регистрацию и копировать…" : "Повторить копирование";
     public bool CopyNeedsAttention => Current?.SharedCopy is { } copy && (copy.NeedsRetry || copy.RegistrationMismatch || copy.MovePending);
@@ -72,7 +77,8 @@ public partial class DocumentEditorViewModel : ObservableObject
         : copy.MovePending ? "Общая папка · перенос требует повтора, копирование остановлено"
         : copy.RegistrationMismatch ? "Общая папка · регистрация исправлена, копирование остановлено"
         : $"Общая папка · {(copy.NeedsRetry ? "копия не завершена" : "копирование завершено")} · {copy.Copied}/{copy.Total}";
-    public string AttachmentHelp => Current is null
+    public string AttachmentHelp => ViewOnly ? "Здесь показаны вложения оригинала. Для изменения документа откройте его в журнале."
+        : Current is null
         ? "Файлы сохранятся вместе с карточкой. До сохранения не перемещайте и не удаляйте исходники."
         : IsDirty ? "Сначала сохраните изменения карточки, затем добавляйте или удаляйте файлы."
         : "Исходники остаются на месте. Удаление локального вложения не удаляет общую копию.";
@@ -124,10 +130,12 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty] private string amountText = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment))] private AttachmentInfo? selectedAttachment;
 
-    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false)
+    public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false, bool createBasedOn = false, bool viewOnly = false)
     {
+        if (createBasedOn && document is null) throw new ArgumentNullException(nameof(document));
         Journal = journal;
-        Current = document;
+        ViewOnly = viewOnly;
+        Current = createBasedOn ? null : document;
         IsTripOrder = document?.IsTripOrder ?? tripOrder;
         IsOrder = document?.IsOrder ?? order;
         IsMemo = document?.IsMemo ?? memo;
@@ -135,32 +143,49 @@ public partial class DocumentEditorViewModel : ObservableObject
         NomenclatureCode = document?.NomenclatureCode ?? (IsOutgoing ? "01" : "");
         if (document is not null)
         {
-            SetRegistrationNumber(document.Number.ToString(CultureInfo.InvariantCulture));
-            RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
+            if (!createBasedOn)
+            {
+                SetRegistrationNumber(document.Number.ToString(CultureInfo.InvariantCulture));
+                RegistrationDate = document.RegistrationDate.ToDateTime(TimeOnly.MinValue);
+                foreach (var file in document.Attachments) Attachments.Add(file);
+            }
             IncomingDate = document.IncomingDate?.ToDateTime(TimeOnly.MinValue);
             IncomingNumber = document.IncomingNumber; Sender = document.Sender; Title = document.Title;
             Content = document.Content;
             Recipient = document.Recipient; Executor = document.Executor;
             MemoType = document.MemoType;
             PaymentRecipient = document.PaymentRecipient; AmountText = Memo.Amount(document.AmountKopecks);
-            foreach (var file in document.Attachments) Attachments.Add(file);
         }
         var employees = staff.ToArray();
+        var skipped = new List<string>();
+        bool SkipEmployee(Guid? id, string role)
+        {
+            if (!createBasedOn || !id.HasValue || employees.Any(e => e.Id == id && e.IsActive)) return false;
+            skipped.Add($"{role}: {employees.FirstOrDefault(e => e.Id == id)?.FullName ?? id.ToString()}");
+            return true;
+        }
+        var skipAuthor = SkipEmployee(document?.AuthorId, "Автор");
+        var skipTransfer = SkipEmployee(document?.TransferredToId, "Кому передана");
+        var skipDeveloper = SkipEmployee(document?.DeveloperId, "Разработчик");
+        if (createBasedOn)
+            foreach (var assignment in document!.Employees) SkipEmployee(assignment.EmployeeId, "Передача");
         tripStaff = employees;
         if (document is null && IsTripOrder) Title = TripOrder.DefaultTitle;
-        foreach (var trip in document?.Trips ?? []) AddTripChoice(trip);
+        foreach (var trip in document?.Trips ?? [])
+            AddTripChoice(SkipEmployee(trip.EmployeeId, $"Командируемый, строка {Trips.Count + 1}")
+                ? trip with { EmployeeId = null, FullName = "" } : trip);
         foreach (var employee in employees)
         {
-            if (employee.IsActive || document?.AuthorId == employee.Id) AuthorOptions.Add(employee);
-            if (employee.IsActive || document?.TransferredToId == employee.Id) TransferOptions.Add(employee);
-            if (employee.IsActive || document?.DeveloperId == employee.Id) DeveloperOptions.Add(employee);
+            if (employee.IsActive || Current?.AuthorId == employee.Id) AuthorOptions.Add(employee);
+            if (employee.IsActive || Current?.TransferredToId == employee.Id) TransferOptions.Add(employee);
+            if (employee.IsActive || Current?.DeveloperId == employee.Id) DeveloperOptions.Add(employee);
         }
-        Author = AuthorOptions.FirstOrDefault(e => e.Id == document?.AuthorId);
-        TransferredToEmployee = TransferOptions.FirstOrDefault(e => e.Id == document?.TransferredToId);
-        TransferredToText = TransferredToEmployee?.FullName ?? document?.TransferredTo ?? "";
-        DeveloperEmployee = DeveloperOptions.FirstOrDefault(e => e.Id == document?.DeveloperId);
-        DeveloperText = DeveloperEmployee?.FullName ?? document?.Developer ?? "";
-        foreach (var employee in employees.Where(e => e.IsActive || document?.Employees.Any(a => a.EmployeeId == e.Id) == true))
+        Author = skipAuthor ? null : AuthorOptions.FirstOrDefault(e => e.Id == document?.AuthorId);
+        TransferredToEmployee = skipTransfer ? null : TransferOptions.FirstOrDefault(e => e.Id == document?.TransferredToId);
+        TransferredToText = skipTransfer ? "" : TransferredToEmployee?.FullName ?? document?.TransferredTo ?? "";
+        DeveloperEmployee = skipDeveloper ? null : DeveloperOptions.FirstOrDefault(e => e.Id == document?.DeveloperId);
+        DeveloperText = skipDeveloper ? "" : DeveloperEmployee?.FullName ?? document?.Developer ?? "";
+        foreach (var employee in employees.Where(e => e.IsActive || Current?.Employees.Any(a => a.EmployeeId == e.Id) == true))
         {
             var assignment = document?.Employees.SingleOrDefault(a => a.EmployeeId == employee.Id);
             var choice = new AssignmentChoice { Employee = employee, IsSelected = assignment is not null,
@@ -168,6 +193,10 @@ public partial class DocumentEditorViewModel : ObservableObject
             choice.PropertyChanged += (_, _) => IsDirty = true;
             Employees.Add(choice);
         }
+        if (skipped.Count > 0)
+            BasedOnWarning = "Не скопированы назначения отключённых или недоступных сотрудников:\n" + string.Join("\n", skipped) +
+                (IsTripOrder ? "\nВ этих строках очищен только сотрудник; даты, город и организация сохранены." : "") +
+                "\nОбязательные поля заполните вручную.";
         PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(RegistrationDate) or nameof(IncomingDate) or nameof(IncomingNumber) or nameof(Sender) or nameof(Title) or nameof(Content)
@@ -175,6 +204,7 @@ public partial class DocumentEditorViewModel : ObservableObject
                 or nameof(TransferredToEmployee) or nameof(TransferredToText) or nameof(PaymentRecipient) or nameof(AmountText)
                 or nameof(DeveloperEmployee) or nameof(DeveloperText)) IsDirty = true;
         };
+        IsDirty = createBasedOn;
         if (Current is null) RegistrationSuggestionTask = RefreshRegistrationSuggestion();
     }
 

@@ -32,6 +32,8 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
     public DbSet<FileDeletion> FileDeletions => Set<FileDeletion>();
     public DbSet<RegisteredMailSetting> RegisteredMailSettings => Set<RegisteredMailSetting>();
     public DbSet<RegisteredMailFolder> RegisteredMailFolders => Set<RegisteredMailFolder>();
+    internal DbSet<CustomerOrder> CustomerOrders => Set<CustomerOrder>();
+    internal DbSet<CustomerOrderDocument> CustomerOrderDocuments => Set<CustomerOrderDocument>();
     private static readonly JsonSerializerOptions AuditJson = new() { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
 
     protected override void ConfigureConventions(ModelConfigurationBuilder builder) =>
@@ -273,6 +275,32 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.Property(x => x.IsOrder).HasDefaultValue(false);
             e.Property(x => x.IsTripOrder).HasDefaultValue(false);
         });
+        model.Entity<CustomerOrder>(e =>
+        {
+            // SQLite trim() defaults to ASCII space; match the whitespace set of .NET Trim() for titles.
+            e.ToTable("customer_orders", t => t.HasCheckConstraint("customer_order_fields", $"""
+                length(title) BETWEEN 1 AND {CustomerOrderWrite.TitleLimit}
+                AND title = trim(title, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))
+                AND length(customer) <= {CustomerOrderWrite.CustomerLimit}
+                AND length(number) <= {CustomerOrderWrite.NumberLimit}
+                AND length(description) <= {CustomerOrderWrite.DescriptionLimit}
+                AND instr(title, char(0)) = 0 AND instr(customer, char(0)) = 0
+                AND instr(number, char(0)) = 0 AND instr(description, char(0)) = 0
+                AND version > 0
+                """));
+            e.Property(x => x.Version).IsConcurrencyToken();
+        });
+        model.Entity<CustomerOrderDocument>(e =>
+        {
+            e.ToTable("customer_order_documents", t =>
+            {
+                t.HasTrigger("validate_customer_order_document_insert");
+                t.HasTrigger("validate_customer_order_document_update");
+            });
+            e.HasKey(x => new { x.OrderId, x.DocumentId });
+            e.HasOne<CustomerOrder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Document).WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
+        });
     }
 
     public void AddAudit(AuditActor actor, string action, object data, DocumentDetail? document = null) => Audit.Add(new AuditEntry
@@ -370,6 +398,25 @@ public sealed class Document
     public List<DocumentTrip> Trips { get; set; } = [];
     public List<Attachment> Attachments { get; set; } = [];
     public RegisteredMailFolder? CopyFolder { get; set; }
+}
+
+internal sealed class CustomerOrder
+{
+    [Column("id")] public Guid Id { get; set; } = Guid.NewGuid();
+    [Column("version")] public int Version { get; set; } = 1;
+    [Column("title")] public string Title { get; set; } = "";
+    [Column("customer")] public string Customer { get; set; } = "";
+    [Column("number")] public string Number { get; set; } = "";
+    [Column("description")] public string Description { get; set; } = "";
+
+    public CustomerOrderInfo Info() => new(Id, Version, Title, Customer, Number, Description);
+}
+
+internal sealed class CustomerOrderDocument
+{
+    [Column("order_id")] public Guid OrderId { get; set; }
+    [Column("document_id")] public Guid DocumentId { get; set; }
+    public Document Document { get; set; } = null!;
 }
 
 public sealed class DocumentUser

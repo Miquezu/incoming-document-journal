@@ -195,6 +195,68 @@ namespace Journal.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Journal.Data.CustomerOrder", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Customer")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("customer");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("description");
+
+                    b.Property<string>("Number")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("number");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("title");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("customer_orders", null, t =>
+                        {
+                            t.HasCheckConstraint("customer_order_fields", "length(title) BETWEEN 1 AND 500\nAND title = trim(title, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))\nAND length(customer) <= 500\nAND length(number) <= 100\nAND length(description) <= 4000\nAND instr(title, char(0)) = 0 AND instr(customer, char(0)) = 0\nAND instr(number, char(0)) = 0 AND instr(description, char(0)) = 0\nAND version > 0");
+                        });
+                });
+
+            modelBuilder.Entity("Journal.Data.CustomerOrderDocument", b =>
+                {
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("order_id");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("document_id");
+
+                    b.HasKey("OrderId", "DocumentId");
+
+                    b.HasIndex("DocumentId");
+
+                    b.ToTable("customer_order_documents", null, t =>
+                        {
+                            t.HasTrigger("validate_customer_order_document_insert");
+
+                            t.HasTrigger("validate_customer_order_document_update");
+                        });
+                });
+
             modelBuilder.Entity("Journal.Data.Document", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1005,6 +1067,23 @@ namespace Journal.Data.Migrations
                     b.HasOne("Journal.Data.Document", "Document")
                         .WithMany("Attachments")
                         .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Journal.Data.CustomerOrderDocument", b =>
+                {
+                    b.HasOne("Journal.Data.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Journal.Data.CustomerOrder", null)
+                        .WithMany()
+                        .HasForeignKey("OrderId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 

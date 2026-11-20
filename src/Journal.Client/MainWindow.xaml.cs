@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Printing;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,13 +15,19 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel vm;
     private bool sectionsReady;
+    private string appliedCustomerOrderSearch = "";
+    private int customerOrderPage = 1;
     public MainWindow(LocalJournal journal)
     {
         vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm; sectionsReady = true;
         Resources["SectionHeaderWidth"] = 120d;
-        SizeChanged += (_, _) => Resources["SectionHeaderWidth"] = ActualWidth < 700 ? 80d : 120d;
+        SizeChanged += (_, _) => Resources["SectionHeaderWidth"] = ActualWidth < 700 ? 76d : 120d;
         UpdateSectionColumns();
-        vm.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo) or nameof(vm.IsOrder) or nameof(vm.IsTripOrder)) UpdateSectionColumns(); };
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo) or nameof(vm.IsOrder) or nameof(vm.IsTripOrder)) UpdateSectionColumns();
+            if (e.PropertyName is nameof(vm.AppliedFilter) or nameof(vm.IsBusy)) UpdateSorting();
+        };
         Loaded += async (_, _) => await vm.Initialize();
         Closing += (_, e) => { if (vm.IsBusy) e.Cancel = true; };
     }
@@ -35,11 +42,32 @@ public partial class MainWindow : Window
         EmployeesColumn.Visibility = vm.IsMail ? Visibility.Visible : Visibility.Collapsed;
         RegistrationDateColumn.Header = vm.IsTripOrder ? "Дата приказа" : "Регистрация";
         TitleColumn.Header = vm.TitleLabel;
+        UpdateSorting();
+    }
+
+    private void UpdateSorting()
+    {
+        var sorts = vm.Sorts;
+        foreach (var column in DocumentsGrid.Columns)
+        {
+            var supported = column.Visibility == Visibility.Visible && sorts.ContainsKey(column.SortMemberPath);
+            column.CanUserSort = supported && vm.IsIdle;
+            column.SortDirection = supported && vm.AppliedFilter is { } f && f.Sort == column.SortMemberPath
+                ? f.Descending ? ListSortDirection.Descending : ListSortDirection.Ascending : null;
+        }
+    }
+
+    private async void OnDocumentsSorting(object sender, DataGridSortingEventArgs e)
+    {
+        e.Handled = true; // Never sort only the loaded page through the collection view.
+        if (e.Column.CanUserSort) await vm.SortBy(e.Column.SortMemberPath);
     }
 
     private async void OnJournalTabChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab || (tab != JournalTab && tab != OutgoingTab && tab != MemoTab && tab != OrdersTab && tab != TripOrdersTab)) return;
+        if (!sectionsReady || e.Source != Tabs || Tabs.SelectedItem is not TabItem tab) return;
+        if (tab == CustomerOrdersTab) { await RefreshCustomerOrders(); return; }
+        if (tab != JournalTab && tab != OutgoingTab && tab != MemoTab && tab != OrdersTab && tab != TripOrdersTab) return;
         // Reuse the existing journal workspace/actions; only the selected section and columns differ.
         JournalTab.Content = null; OutgoingTab.Content = null; MemoTab.Content = null; OrdersTab.Content = null; TripOrdersTab.Content = null; tab.Content = JournalWorkspace;
         if (tab == TripOrdersTab) await vm.TripOrdersCommand.ExecuteAsync(null);
@@ -49,26 +77,50 @@ public partial class MainWindow : Window
         else await vm.IncomingCommand.ExecuteAsync(null);
     }
 
-    private async Task OpenDocument(Guid? id)
+    private async Task OpenDocument(Guid? id, bool createBasedOn = false)
     {
         if (vm.IsBusy) return;
         await vm.Work(async () =>
         {
             var document = id.HasValue ? await vm.Journal.GetDocument(id.Value) : null;
             var staff = await vm.Journal.Employees();
-            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder);
+            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder, createBasedOn);
             await editor.RegistrationSuggestionTask;
             new DocumentEditorWindow(editor) { Owner = this }.ShowDialog();
         });
         await vm.RefreshCommand.ExecuteAsync(null);
     }
-    private async void OnNewDocument(object sender, RoutedEventArgs e) => await OpenDocument(null);
-    private async void OnOpenDocument(object sender, RoutedEventArgs e) { if (vm.SelectedDocument is { } row) await OpenDocument(row.Id); }
+    private async void OnNewDocument(object sender, RoutedEventArgs e)
+    {
+        if (CustomerOrdersTab.IsSelected) await OpenCustomerOrder(null);
+        else await OpenDocument(null);
+    }
+    private async void OnCreateBasedOn(object sender, RoutedEventArgs e) { if (vm.SelectedDocument is { } row) await OpenDocument(row.Id, createBasedOn: true); }
+    private async void OnOpenDocument(object sender, RoutedEventArgs e)
+    {
+        if (CustomerOrdersTab.IsSelected)
+        {
+            if (CustomerOrdersGrid.SelectedItem is CustomerOrderInfo order) await OpenCustomerOrder(order);
+        }
+        else if (vm.SelectedDocument is { } row) await OpenDocument(row.Id);
+    }
     private void CanCreateDocument(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.IsIdle;
-    private void CanOpenDocument(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.IsIdle && vm.SelectedDocument is not null;
+    private void CanOpenDocument(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.IsIdle &&
+        (CustomerOrdersTab?.IsSelected == true ? CustomerOrdersGrid.SelectedItem is CustomerOrderInfo : vm.SelectedDocument is not null);
+    private void CanRefresh(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = vm.IsIdle;
+    private async void OnRefresh(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (CustomerOrdersTab.IsSelected) await RefreshCustomerOrders();
+        else await vm.RefreshCommand.ExecuteAsync(null);
+    }
     private void OnFocusSearch(object sender, ExecutedRoutedEventArgs e)
     {
         if (vm.IsBusy) return;
+        if (CustomerOrdersTab.IsSelected)
+        {
+            CustomerOrderSearch.Focus(); CustomerOrderSearch.SelectAll();
+            return;
+        }
         Tabs.SelectedItem = vm.IsTripOrder ? TripOrdersTab : vm.IsOrder ? OrdersTab : vm.IsMemo ? MemoTab : vm.IsOutgoing ? OutgoingTab : JournalTab;
         Tabs.UpdateLayout(); SearchBox.Focus(); SearchBox.SelectAll();
     }
@@ -84,6 +136,42 @@ public partial class MainWindow : Window
     {
         for (var current = item; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
         return null;
+    }
+
+    private async void OnCustomerOrderSearch(object sender, RoutedEventArgs e) => await SearchCustomerOrders();
+    private async void OnCustomerOrderSearchKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SearchCustomerOrders();
+    }
+    private Task SearchCustomerOrders() => RefreshCustomerOrders(1, CustomerOrderSearch.Text);
+    private async void OnPreviousCustomerOrderPage(object sender, RoutedEventArgs e) => await RefreshCustomerOrders(customerOrderPage - 1);
+    private async void OnNextCustomerOrderPage(object sender, RoutedEventArgs e) => await RefreshCustomerOrders(customerOrderPage + 1);
+    private void OnCustomerOrderSelectionChanged(object sender, SelectionChangedEventArgs e) => CommandManager.InvalidateRequerySuggested();
+    private async void OnCustomerOrderDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source && FindParent<DataGridRow>(source) is { Item: CustomerOrderInfo order })
+            await OpenCustomerOrder(order);
+    }
+    private Task OpenCustomerOrder(CustomerOrderInfo? order) => vm.Work(async () =>
+    {
+        var card = new CustomerOrderWindow(vm.Journal, order) { Owner = this };
+        card.ShowDialog();
+        await LoadCustomerOrders(customerOrderPage, appliedCustomerOrderSearch, card.Order?.Id);
+    });
+    private Task RefreshCustomerOrders(int? page = null, string? text = null) => vm.Work(() =>
+        LoadCustomerOrders(page ?? customerOrderPage, text ?? appliedCustomerOrderSearch, (CustomerOrdersGrid.SelectedItem as CustomerOrderInfo)?.Id));
+    private async Task LoadCustomerOrders(int page, string text, Guid? selected)
+    {
+        var (result, pages) = await CustomerOrderPaging.Load(page, n => vm.Journal.SearchCustomerOrders(text, n));
+        customerOrderPage = result.PageNumber; appliedCustomerOrderSearch = text;
+        CustomerOrdersGrid.ItemsSource = result.Items;
+        CustomerOrdersGrid.SelectedItem = result.Items.FirstOrDefault(o => o.Id == selected);
+        CommandManager.InvalidateRequerySuggested();
+        PreviousCustomerOrderPage.IsEnabled = customerOrderPage > 1;
+        NextCustomerOrderPage.IsEnabled = customerOrderPage < pages;
+        CustomerOrderStatus.Text = $"Найдено: {result.Total} · Страница {customerOrderPage} из {pages}";
     }
 
     private async void OnDocumentHistory(object sender, RoutedEventArgs e)

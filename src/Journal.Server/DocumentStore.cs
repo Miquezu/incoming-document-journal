@@ -59,6 +59,7 @@ public sealed class DocumentStore(Db source)
             documents.Add(document);
         }
         var ids = documents.Select(d => d.Id).ToArray();
+        var copyStates = await ReadSharedCopyStates(db, ids);
         var employees = new Dictionary<Guid, StringBuilder>();
         var employeeNames = new Dictionary<Guid, StringBuilder>();
         await foreach (var assignment in db.DocumentEmployees.AsNoTracking().Where(a => ids.Contains(a.DocumentId))
@@ -77,7 +78,7 @@ public sealed class DocumentStore(Db source)
         }
         var rows = documents.Select(d => new DocumentRow(d.Id, d.RegistrationNumber, d.RegistrationYear, d.RegistrationDate,
             d.IncomingDate, d.IncomingNumber, d.Sender, d.Title, d.Content, employees.GetValueOrDefault(d.Id)?.ToString() ?? "", d.IsArchived, d.Version)
-            { IsOrder = d.IsOrder, Developer = d.DeveloperEmployee?.FullName ?? d.Developer,
+            { SharedCopyState = copyStates[d.Id], IsOrder = d.IsOrder, Developer = d.DeveloperEmployee?.FullName ?? d.Developer,
                 EmployeeNames = employeeNames.GetValueOrDefault(d.Id)?.ToString() ?? "", IsOutgoing = d.IsOutgoing,
                 NomenclatureCode = d.NomenclatureCode, Recipient = d.Recipient, Executor = d.Executor,
                 IsMemo = d.IsMemo, MemoType = d.MemoType, Author = d.Author?.FullName ?? "",
@@ -111,9 +112,24 @@ public sealed class DocumentStore(Db source)
             if (all && chars > 10_000_000) throw new ApiError(422, "Слишком большой журнал для экспорта/печати. Уточните фильтр (лимит 10 млн символов).");
             rows.Add(row);
         }
+        var copyStates = await ReadSharedCopyStates(db, rows.Select(r => r.Id).Distinct().ToArray());
+        for (var i = 0; i < rows.Count; i++) rows[i] = rows[i] with { SharedCopyState = copyStates[rows[i].Id] };
         await tx.CommitAsync();
         return new Page<DocumentRow>(rows, count, all ? 1 : filter.Page, all ? rows.Count : filter.PageSize);
     }
+
+    private static Task<Dictionary<Guid, string>> ReadSharedCopyStates(JournalDbContext db, Guid[] ids) =>
+        db.Documents.AsNoTracking().Where(d => ids.Contains(d.Id)).Select(d => new
+        {
+            d.Id,
+            // Identical to DocumentQuery's shared-copy filter and Read/NeedsRetry; saved metadata only.
+            State = d.CopyFolder == null ? "unconfirmed" :
+                d.CopyFolder.IsTripOrder != d.IsTripOrder || d.CopyFolder.IsOrder != d.IsOrder || d.CopyFolder.IsMemo != d.IsMemo ||
+                d.CopyFolder.Year != d.RegistrationYear || d.CopyFolder.Number != d.RegistrationNumber ||
+                d.CopyFolder.NomenclatureCode != d.NomenclatureCode || d.CopyFolder.MoveYear.HasValue ||
+                !d.CopyFolder.FolderReady || d.CopyFolder.LastError != null ||
+                d.Attachments.Any(a => a.CopiedAt == null || a.CopyError != null) ? "attention" : "completed"
+        }).ToDictionaryAsync(d => d.Id, d => d.State);
 
     internal static async Task<DocumentDetail> Read(JournalDbContext db, Guid id)
     {

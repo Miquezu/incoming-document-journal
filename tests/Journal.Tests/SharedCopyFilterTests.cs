@@ -20,14 +20,16 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
     }
 
     [Theory]
-    [InlineData(false, null, false)] [InlineData(true, null, false)] [InlineData(false, "payment", false)] [InlineData(false, "report", false)] [InlineData(false, null, true)]
-    public async Task Saved_states_match_the_card_before_paging_and_export_in_every_section(bool outgoing, string? memoType, bool order)
+    [InlineData(false, null, false, false)] [InlineData(true, null, false, false)] [InlineData(false, "payment", false, false)]
+    [InlineData(false, "report", false, false)] [InlineData(false, null, true, false)] [InlineData(false, null, false, true)]
+    public async Task Saved_states_match_the_card_before_paging_and_export_in_every_section(bool outgoing, string? memoType, bool order, bool tripOrder)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var employee = new Employee { FullName = "Синтетический автор" };
         var cases = new List<string> { "unconfirmed-empty", "unconfirmed-files", "ready-empty", "ready-files",
             "folder-not-ready", "last-error", "empty-last-error", "pending-file", "planned-file", "copied-file-error",
-            "empty-file-error", "partial", "year-mismatch", "number-mismatch", "move-pending", "move-pending-error", "old-move-error" };
+            "empty-file-error", "partial", "year-mismatch", "number-mismatch", "move-pending", "move-pending-error", "old-move-error",
+            "trip-section-mismatch", "order-section-mismatch", "memo-section-mismatch" };
         if (outgoing) cases.Add("code-mismatch");
         var expected = new List<(Document Document, string State)>();
         await using (var db = data.Source.CreateDbContext())
@@ -35,11 +37,13 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
             db.Employees.Add(employee);
             foreach (var name in cases)
             {
-                var d = new Document { IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, MemoType = memoType ?? "",
+                var d = new Document { IsTripOrder = tripOrder, IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, MemoType = memoType ?? "",
                     AuthorId = memoType is null ? null : employee.Id, NomenclatureCode = outgoing ? "07" : "",
                     PaymentRecipient = memoType == "payment" ? name : "", AmountKopecks = memoType == "payment" ? 1 : null,
                     Title = memoType == "payment" ? "" : name, RegistrationYear = 2490, RegistrationNumber = expected.Count + 1,
-                    RegistrationDate = new(2490, 1, 1), IsArchived = expected.Count % 2 == 1 };
+                     RegistrationDate = new(2490, 1, 1), IsArchived = expected.Count % 2 == 1 };
+                if (tripOrder && name == "partial")
+                    d.Trips = [new() { DocumentId = d.Id, Position = 0, FullName = "Первый" }, new() { DocumentId = d.Id, Position = 1, FullName = "Второй" }];
                 var state = name.StartsWith("unconfirmed", StringComparison.Ordinal) ? "unconfirmed"
                     : name is "ready-empty" or "ready-files" or "old-move-error" ? "completed" : "attention";
                 var count = name is "unconfirmed-empty" or "ready-empty" or "folder-not-ready" or "last-error" or "empty-last-error" ? 0 : name == "partial" ? 2 : 1;
@@ -52,7 +56,10 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
                     d.Attachments.Add(a);
                 }
                 if (state != "unconfirmed")
-                    d.CopyFolder = new RegisteredMailFolder { DocumentId = d.Id, IsMemo = d.IsMemo, IsOrder = order,
+                    d.CopyFolder = new RegisteredMailFolder { DocumentId = d.Id,
+                        IsTripOrder = name == "trip-section-mismatch" ? !tripOrder : tripOrder,
+                        IsOrder = name == "order-section-mismatch" ? !order : order,
+                        IsMemo = name == "memo-section-mismatch" ? !d.IsMemo : d.IsMemo,
                         Root = Path.Combine(data.Root, "never-created"), Year = name == "year-mismatch" ? 2489 : d.RegistrationYear,
                         Number = name == "number-mismatch" ? 100 : d.RegistrationNumber,
                         NomenclatureCode = name == "code-mismatch" ? "01" : d.NomenclatureCode,
@@ -84,13 +91,16 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
         {
             var ids = cards.Where(d => (archive == "all" || d.IsArchived == (archive == "archived")) &&
                 (state == "all" || state == (d.SharedCopy is null ? "unconfirmed" : d.SharedCopy.NeedsRetry ? "attention" : "completed")))
-                .OrderBy(d => d.Number).Select(d => d.Id).ToArray();
-            var filter = new DocumentFilter { IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, Archive = archive,
+                .OrderBy(d => d.Number).SelectMany(d => Enumerable.Repeat(d.Id, tripOrder ? Math.Max(1, d.Trips.Count) : 1)).ToArray();
+            var filter = new DocumentFilter { IsTripOrder = tripOrder, IsOrder = order, IsOutgoing = outgoing, IsMemo = memoType is not null, Archive = archive,
                 SharedCopy = state, Descending = false, Page = 2, PageSize = 2 };
             var page = await journal.Search(filter);
             Assert.Equal(ids.Length, page.Total); Assert.Equal(ids.Skip(2).Take(2), page.Items.Select(d => d.Id));
+            CheckStatuses(page.Items);
             Assert.Equal(2, page.PageNumber); Assert.Equal(2, page.PageSize);
-            Assert.Equal(ids, (await journal.Rows(filter)).Select(d => d.Id)); // Same all-results path used by printing.
+            var allRows = await journal.Rows(filter);
+            Assert.Equal(ids, allRows.Select(d => d.Id)); // Same all-results path used by printing.
+            CheckStatuses(allRows);
             if (archive == "all")
             {
                 var path = Path.Combine(data.Root, state + ".xlsx"); await journal.Export(filter, path);
@@ -105,6 +115,16 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
         await using var verify = data.Source.CreateDbContext();
         Assert.False(verify.Database.HasPendingModelChanges()); Assert.False(await verify.Audit.AnyAsync());
         Assert.False(Directory.Exists(Path.Combine(data.Root, "never-created")));
+
+        void CheckStatuses(IEnumerable<DocumentRow> rows)
+        {
+            foreach (var row in rows)
+            {
+                var state = expected.Single(e => e.Document.Id == row.Id).State;
+                Assert.Equal(state, row.SharedCopyState);
+                Assert.Equal(state == "completed" ? "Завершена" : state == "attention" ? "Требует внимания" : "Не подтверждена", row.SharedCopyStatus);
+            }
+        }
     }
 
     [Theory]
