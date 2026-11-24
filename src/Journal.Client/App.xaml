@@ -19,6 +19,7 @@
      <SolidColorBrush x:Key="TableFocusBrush" Color="#243E87"/>
      <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
     <Style x:Key="AppWindow" TargetType="Window">
+     <Setter Property="Icon" Value="pack://application:,,,/Journal.Client;component/Journal.ico"/>
      <Setter Property="FontFamily" Value="Segoe UI"/>
      <Setter Property="FontSize" Value="14"/>
      <Setter Property="Foreground" Value="#1D2A3B"/>
