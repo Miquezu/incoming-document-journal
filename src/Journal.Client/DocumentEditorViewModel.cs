@@ -84,6 +84,12 @@ public partial class DocumentEditorViewModel : ObservableObject
         : "Исходники остаются на месте. Удаление локального вложения не удаляет общую копию.";
     public bool CanReadAttachment => !IsBusy && Current is not null && SelectedAttachment is { } file && !pendingFiles.ContainsKey(file.Id);
     public bool CanDeleteAttachment => CanEdit && SelectedAttachment is { } file && (pendingFiles.ContainsKey(file.Id) || CanManageFiles);
+    public string SelectedAttachmentDetails => SelectedAttachment is { } file
+        ? $"{file.FileName} · {file.CopyStatus}\nДобавлен: {file.AddedAt:dd.MM.yyyy HH:mm zzz}" +
+          (Current?.SharedCopy is { } copy ? $"\nОбщая папка (привязка): {copy.Folder}" : "") +
+          (file.CopyName is { Length: > 0 } name ? $"\nИмя общей копии: {name}" : "") +
+          (file.CopyError is { Length: > 0 } error ? $"\nОшибка копирования: {error}" : "")
+        : "";
     public string CopySummary => Current?.SharedCopy is { } copy
         ? $"Общая папка (привязка): {copy.Folder}\n" + (copy.MovePending
             ? $"Перенос не подтверждён: проверьте/повторите отдельным действием. Папка может уже быть по новому пути: {copy.MoveTargetFolder}. Копирование остановлено. Последняя попытка переноса: {copy.MoveAttemptAt:dd.MM.yyyy HH:mm zzz}. {copy.MoveError}\n"
@@ -128,7 +134,8 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty] private string transferredToText = "";
     [ObservableProperty] private string paymentRecipient = "";
     [ObservableProperty] private string amountText = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment))] private AttachmentInfo? selectedAttachment;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanReadAttachment)), NotifyPropertyChangedFor(nameof(CanDeleteAttachment)),
+        NotifyPropertyChangedFor(nameof(SelectedAttachmentDetails))] private AttachmentInfo? selectedAttachment;
 
     public DocumentEditorViewModel(LocalJournal journal, DocumentDetail? document, IEnumerable<EmployeeInfo> staff, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false, bool createBasedOn = false, bool viewOnly = false)
     {
@@ -455,8 +462,11 @@ public partial class DocumentEditorViewModel : ObservableObject
     {
         if (Current is null || document.Id != Current.Id || document.Version != Current.Version)
             throw new InvalidOperationException("Карточка изменилась во время копирования. Локальные данные и готовые копии сохранены; закройте и откройте карточку заново.");
+        var selectedId = SelectedAttachment?.Id;
         Current.SharedCopy = document.SharedCopy; Current.Attachments = document.Attachments;
         Attachments.Clear(); foreach (var file in document.Attachments) Attachments.Add(file);
+        SelectedAttachment = document.Attachments.FirstOrDefault(file => file.Id == selectedId);
+        OnPropertyChanged(nameof(SelectedAttachmentDetails));
         OnPropertyChanged(nameof(CopySummary)); OnPropertyChanged(nameof(CopyAction)); OnPropertyChanged(nameof(CanCopy));
         OnPropertyChanged(nameof(CanMoveFolder)); OnPropertyChanged(nameof(MoveAction)); OnPropertyChanged(nameof(CanCorrectRegistration));
         OnPropertyChanged(nameof(CopyNeedsAttention)); OnPropertyChanged(nameof(CopyStatus));

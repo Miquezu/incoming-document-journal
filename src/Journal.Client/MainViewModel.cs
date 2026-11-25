@@ -45,9 +45,17 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         IsTripOrder, TripEmployee, TripFrom, TripTo, TripCity, TripOrganization);
     public bool HasPendingFilters => appliedDraft is not null &&
         (!appliedDraft.Equals(Draft) || Sort != AppliedFilter?.Sort || Descending != AppliedFilter?.Descending);
-    public string FilterButtonText => $"Фильтры · {AppliedConditions.Count}";
-    public string AppliedSearchSummary => AppliedFilter is { } f
-         ? $"{(f.IsTripOrder ? TripOrder.Folder : f.IsOrder ? OrganizationOrder.Folder : f.IsMemo ? Memo.Folder : f.IsOutgoing ? "Исходящие" : "Входящие")}: {Archives[f.Archive]} · условий: {AppliedConditions.Count} · без авторизации" : "Поиск ещё не выполнен";
+    public string FilterButtonText
+    {
+        get
+        {
+            var count = AppliedConditions.Count;
+            return count == 0 ? "Фильтры" : $"Фильтры · {count}";
+        }
+    }
+    public string AppliedSearchSummary => string.Join(" · ", AppliedConditions);
+    public string EmptySearchMessage => AppliedFilter is null || documentTotal != 0 ? "" : AppliedConditions.Count == 0
+        ? "В текущих документах пока нет записей." : "По этим условиям ничего не найдено.";
     public string AppliedFilterSummary => AppliedFilter is { } f
         ? string.Join("\n", new[] { $"Состояние: {Archives[f.Archive]}" }.Concat(AppliedConditions)
             .Append($"Порядок: {Sorts[f.Sort]} {(f.Descending ? "↓" : "↑")} · {f.PageSize} строк на странице")) : "Поиск ещё не выполнен";
@@ -206,7 +214,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         if (applyDraft) appliedDraft = draft;
         OnPropertyChanged(nameof(AppliedFilter));
         OnPropertyChanged(nameof(HasPendingFilters)); OnPropertyChanged(nameof(FilterButtonText));
-        OnPropertyChanged(nameof(AppliedSearchSummary)); OnPropertyChanged(nameof(AppliedFilterSummary));
+        OnPropertyChanged(nameof(AppliedSearchSummary)); OnPropertyChanged(nameof(AppliedFilterSummary)); OnPropertyChanged(nameof(EmptySearchMessage));
         Status = $"Найдено: {result.Total} · Страница {f.Page} из {Math.Max(1, (long)Math.Ceiling((double)result.Total / f.PageSize))}";
     }
 

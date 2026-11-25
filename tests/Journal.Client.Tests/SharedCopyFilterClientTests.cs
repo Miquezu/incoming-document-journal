@@ -32,7 +32,7 @@ public class SharedCopyFilterClientTests
         Assert.Equal(4, vm.Documents.Count);
         var original = vm.AppliedFilter;
         vm.SharedCopy = "unconfirmed"; vm.PageSize = 1;
-        Assert.True(vm.HasPendingFilters); Assert.Equal("Фильтры · 0", vm.FilterButtonText);
+        Assert.True(vm.HasPendingFilters); Assert.Equal("Фильтры", vm.FilterButtonText);
         await vm.RefreshCommand.ExecuteAsync(null);
         Assert.Same(original, vm.AppliedFilter); Assert.Equal(4, vm.Documents.Count); Assert.True(vm.HasPendingFilters);
         await vm.SearchCommand.ExecuteAsync(null);
@@ -70,7 +70,7 @@ public class SharedCopyFilterClientTests
         }
         await vm.ResetCommand.ExecuteAsync(null);
         Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
-        Assert.Equal("Фильтры · 0", vm.FilterButtonText); Assert.DoesNotContain("Общая копия:", vm.AppliedFilterSummary);
+        Assert.Equal("Фильтры", vm.FilterButtonText); Assert.DoesNotContain("Общая копия:", vm.AppliedFilterSummary);
         Assert.Equal(50, vm.PageSize); Assert.Equal(4, vm.Documents.Count);
         for (var i = 0; i < 4; i++)
         {
@@ -79,7 +79,7 @@ public class SharedCopyFilterClientTests
             await next.ExecuteAsync(null);
             Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter!.SharedCopy);
             Assert.Equal(1, vm.AppliedFilter.Page); Assert.False(vm.HasPendingFilters);
-            Assert.Equal("Фильтры · 0", vm.FilterButtonText);
+            Assert.Equal("Фильтры", vm.FilterButtonText);
         }
         original = vm.AppliedFilter; vm.SharedCopy = "unconfirmed";
         var same = vm.IsOrder ? vm.OrdersCommand : vm.IsMemo ? vm.MemosCommand : vm.IsOutgoing ? vm.OutgoingCommand : vm.IncomingCommand;

@@ -45,6 +45,7 @@ public class ClientTests(ITestOutputHelper output)
                 using var data = new ClientDatabase();
                 var api = data.Journal;
                 VerifyHintAutomationBindings(api);
+                VerifyProjectAttachmentActions(api);
                 var savedDocument = api.Save(null, new DocumentWrite { IncomingNumber = "ИСХ-104", Sender = "Администрация города", Title = "О согласовании документа" }).GetAwaiter().GetResult();
                 var employee = new EmployeeInfo(Guid.NewGuid(), "Сотрудник", true);
                 var editor = new DocumentEditorViewModel(api, null, [employee]);
@@ -205,8 +206,9 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.True(files.ViewportHeight >= 142, $"Files viewport: {files.ViewportHeight}");
                 Assert.Single(attachments.Items);
                 var attachmentScroll = Descendants<ScrollViewer>(attachments).First();
-                Assert.True(attachmentScroll.ScrollableWidth > 0);
-                foreach (var column in new[] { attachments.Columns[0], attachments.Columns[^1] })
+                Assert.Equal(new[] { "Имя файла", "Размер, байт", "Общая копия" }, attachments.Columns.Select(c => c.Header));
+                Assert.Equal(0, attachmentScroll.ScrollableWidth, 1);
+                foreach (var column in attachments.Columns)
                 {
                     attachments.ScrollIntoView(editor.Attachments[0], column);
                     windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -216,7 +218,7 @@ public class ClientTests(ITestOutputHelper output)
                     AssertInViewport(cell, attachmentScroll); AssertInViewport(cell, files);
                     Assert.True(cell.Focus());
                 }
-                output.WriteLine($"Editor compact {windows[5].ActualWidth:F0} x {windows[5].ActualHeight:F0}: attachments {attachments.ActualWidth:F0} x {attachments.ActualHeight:F0}, files viewport {files.ViewportHeight:F0}; rows reachable by inner/outer scrolling.");
+                output.WriteLine($"Editor compact {windows[5].ActualWidth:F0} x {windows[5].ActualHeight:F0}: all attachment columns visible without horizontal scrolling.");
                 Capture(windows[5], "Editor-files-compact-scrolled");
                 VerifySharedCopyDisclosure(api, savedDocument, main);
                 tabs.SelectedIndex = 0;
@@ -468,10 +470,15 @@ public class ClientTests(ITestOutputHelper output)
         var vm = (MainViewModel)main.DataContext;
         var grid = (DataGrid)main.FindName("DocumentsGrid");
         var workspace = (Grid)main.FindName("JournalWorkspace");
-        var actions = (WrapPanel)main.FindName("DocumentActions");
+        var actions = (Grid)main.FindName("DocumentActions");
         var search = (TextBox)main.FindName("SearchBox");
         var filtersButton = (Button)main.FindName("FiltersAction");
-        Assert.Equal(4, actions.Children.Count);
+        var buttons = Descendants<Button>(actions).Where(b => b.TemplatedParent is null).ToArray();
+        Assert.Equal(new[] { "Найти", "Фильтры", "Создать", "Ещё" }, buttons.Select(b => b.Content));
+        Assert.Equal("Создать", Assert.Single(buttons, b => b.Style == main.FindResource("PrimaryButton")).Content);
+        Assert.Equal(new[] { "№", "Регистрация", "Название", "Отправитель", "Общая копия" },
+            grid.Columns.Where(c => c.Visibility == Visibility.Visible).Take(5).Select(c => c.Header));
+        Assert.True(grid.Columns[0].IsFrozen);
         Assert.Same(vm.SearchCommand, Assert.Single(search.InputBindings.OfType<KeyBinding>()).Command);
         Assert.Same(ApplicationCommands.Open, Assert.Single(grid.InputBindings.OfType<KeyBinding>()).Command);
         Assert.Contains(main.CommandBindings.OfType<CommandBinding>(), b => b.Command == ApplicationCommands.Find);
@@ -486,8 +493,18 @@ public class ClientTests(ITestOutputHelper output)
             Assert.InRange(grid.ActualHeight / ((FrameworkElement)main.Content).ActualHeight, width == 760 ? .45 : .60, 1);
             Assert.True(grid.ActualHeight >= 142);
             Assert.Equal(48, search.ActualHeight, 1);
-            Assert.Equal(44, actions.ActualHeight, 1);
-            Assert.All(actions.Children.OfType<Button>(), b => Assert.True(b.IsVisible && b.Focusable));
+            Assert.All(buttons, b =>
+            {
+                Assert.True(b.IsVisible && b.Focusable);
+                Assert.Equal(search.ActualHeight / 2 + search.TranslatePoint(new(), actions).Y,
+                    b.ActualHeight / 2 + b.TranslatePoint(new(), actions).Y, 0);
+            });
+            var gridScroll = Descendants<ScrollViewer>(grid).First();
+            gridScroll.ScrollToLeftEnd();
+            grid.ScrollIntoView(vm.Documents[0]);
+            main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            foreach (var column in grid.Columns.Where(c => c.Visibility == Visibility.Visible).Take(5))
+                AssertInViewport((FrameworkElement)column.GetCellContent(vm.Documents[0]), gridScroll);
             output.WriteLine($"Journal {width} x {height}: table {grid.ActualHeight:F0}/{workspace.ActualHeight:F0} DIP ({grid.ActualHeight / workspace.ActualHeight:P0} of workspace).");
             Capture(main, width == 760 ? "Main-compact" : "Main-table-first");
         }
@@ -498,22 +515,24 @@ public class ClientTests(ITestOutputHelper output)
         var menu = more.ContextMenu;
         Assert.True(menu.IsOpen); Assert.Same(vm, menu.DataContext);
         var items = menu.Items.OfType<MenuItem>().ToArray();
-        Assert.Equal(9, items.Length);
-        Assert.Equal("Создать на основе…", items[4].Header);
+        Assert.Equal(11, items.Length);
+        Assert.Equal("Создать на основе…", items[5].Header);
         Assert.Equal("Резервная копия…", items[^1].Header);
         Assert.All(items, item => Assert.True(item.IsVisible && item.Focusable));
-        Assert.Same(vm.ArchiveCommand, items[1].Command); Assert.Same(vm.RestoreCommand, items[2].Command); Assert.Same(vm.DeleteCommand, items[3].Command);
+        Assert.Same(ApplicationCommands.Open, items[1].Command); Assert.Same(more, items[1].CommandTarget);
+        Assert.Same(vm.ArchiveCommand, items[2].Command); Assert.Same(vm.RestoreCommand, items[3].Command); Assert.Same(vm.DeleteCommand, items[4].Command);
+        Assert.Same(vm.RefreshCommand, items[6].Command);
         vm.SelectedDocument = null;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.All(items.Take(5), item => Assert.False(item.IsEnabled));
+        Assert.All(items.Take(6), item => Assert.False(item.IsEnabled));
         vm.SelectedDocument = vm.Documents[0];
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.True(items[0].IsEnabled); Assert.True(items[4].IsEnabled); Assert.False(items[3].IsEnabled);
-        Assert.Contains("только из архива", items[3].Header.ToString());
+        Assert.True(items[0].IsEnabled); Assert.True(items[1].IsEnabled); Assert.True(items[5].IsEnabled); Assert.False(items[4].IsEnabled);
+        Assert.Contains("только из архива", items[4].Header.ToString());
         var archived = vm.Documents[0] with { Id = Guid.NewGuid(), IsArchived = true };
         vm.Documents.Add(archived); vm.SelectedDocument = archived;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.True(items[3].IsEnabled);
+        Assert.True(items[4].IsEnabled);
         vm.Documents.Remove(archived); menu.IsOpen = false;
 
         var originalFilter = vm.AppliedFilter;
@@ -586,8 +605,20 @@ public class ClientTests(ITestOutputHelper output)
         Assert.False(reset.IsVisible); Assert.False(vm.HasPendingFilters);
         Assert.Equal("active", vm.AppliedFilter.Archive); Assert.Equal("", vm.Sender);
         Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);
-        Assert.Contains("0", filtersButton.Content.ToString());
+        Assert.Equal("Фильтры", filtersButton.Content);
         Assert.Equal(Visibility.Collapsed, ((TextBlock)main.FindName("PendingFiltersStatus")).Visibility);
+
+        vm.Text = "Несуществующий документ";
+        vm.SearchCommand.Execute(null); WaitUntilIdle(vm);
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        var empty = (TextBlock)main.FindName("EmptySearchStatus");
+        var resetApplied = (Button)main.FindName("ResetAppliedFilters");
+        Assert.True(empty.IsVisible && resetApplied.IsVisible);
+        Assert.Equal("По этим условиям ничего не найдено.", empty.Text);
+        resetApplied.Command.Execute(null); WaitUntilIdle(vm);
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.False(empty.IsVisible); Assert.False(resetApplied.IsVisible);
+        Assert.Single(vm.Documents);
 
         var previousMinimum = new Size(main.MinWidth, main.MinHeight);
         main.MinWidth = 640; main.MinHeight = 343; main.Width = 640; main.Height = 343; main.FontSize = 18;
@@ -598,6 +629,7 @@ public class ClientTests(ITestOutputHelper output)
             main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             AssertSectionHeaders(main);
             Assert.True(search.ActualWidth >= 160, $"Search width in {name}: {search.ActualWidth}");
+            Assert.Equal(1, Grid.GetRow((StackPanel)main.FindName("JournalRecordActions")));
             Assert.True(grid.ActualHeight >= 142);
             Capture(main, $"Main-640-large-font-{name}");
         }
@@ -640,7 +672,21 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.InRange(tab.ActualWidth, 44, 48);
                 Assert.Single(Descendants<PackIcon>(tab));
             }
-            else Assert.Equal(main.FontSize, Assert.Single(Descendants<TextBlock>(tab)).FontSize);
+            else
+            {
+                var label = Assert.Single(Descendants<TextBlock>(tab));
+                Assert.Equal(main.FontSize, label.FontSize);
+                var compact = tabs.ActualWidth < 800;
+                var expected = compact ? tab.Name switch
+                {
+                    "MemoTab" => "Записки", "OrdersTab" => "Приказы", "TripOrdersTab" => "Поездки",
+                    "JournalTab" when tabs.ActualWidth < 640 => "Вход.",
+                    "OutgoingTab" when tabs.ActualWidth < 640 => "Исход.",
+                    _ => (string)tab.Header
+                } : (string)tab.Header;
+                Assert.Equal(expected, label.Text);
+                if (compact) Assert.True(label.ActualHeight < main.FontSize * 1.5, $"{label.Text} wraps in a narrow window.");
+            }
         }
     }
 
@@ -906,6 +952,34 @@ public class ClientTests(ITestOutputHelper output)
         output.WriteLine("Section navigation: all twenty journal transitions, UI Automation selection/names, auxiliary tabs, Ctrl+F focus/draft preservation and document history verified; backup menu retained.");
     }
 
+    private void VerifyProjectAttachmentActions(LocalJournal api)
+    {
+        var card = new CustomerOrderWindow(api, null);
+        try
+        {
+            var materials = (DataGrid)card.FindName("MaterialGrid");
+            foreach (var (state, canCopy, canDelete) in new[]
+            {
+                (ProjectAttachmentState.Local, true, true), (ProjectAttachmentState.Prepared, true, false),
+                (ProjectAttachmentState.Published, true, true), (ProjectAttachmentState.DeletePending, false, true),
+                (ProjectAttachmentState.Detached, false, false)
+            })
+            {
+                var file = new CustomerOrderAttachmentInfo(Guid.NewGuid(), "проверка.bin", 0, null, state, null, "copy.bin", Guid.NewGuid());
+                var row = new CustomerOrderWindow.MaterialRow(null, file);
+                materials.ItemsSource = new[] { row };
+                materials.SelectedItem = row;
+                Assert.Equal(Visibility.Visible, ((Button)card.FindName("DownloadAttachment")).Visibility);
+                Assert.Equal(Visibility.Visible, ((Button)card.FindName("DateAttachment")).Visibility);
+                Assert.Equal(canCopy, ((Button)card.FindName("CopyAttachment")).IsEnabled);
+                Assert.Equal(canDelete, ((Button)card.FindName("DeleteAttachment")).IsEnabled);
+                Assert.Contains(file.CopyStatus, row.Details);
+            }
+            output.WriteLine("Project attachment actions and status verified in all five states.");
+        }
+        finally { card.Close(); }
+    }
+
     private static void VerifyCustomerOrders(LocalJournal api, MainWindow main, Guid documentId)
     {
         var vm = (MainViewModel)main.DataContext;
@@ -914,27 +988,108 @@ public class ClientTests(ITestOutputHelper output)
         var orderTab = (TabItem)main.FindName("CustomerOrdersTab");
         var search = (TextBox)main.FindName("CustomerOrderSearch");
         var grid = (DataGrid)main.FindName("CustomerOrdersGrid");
+        var actions = (StackPanel)main.FindName("ProjectRecordActions");
+        var more = (Button)main.FindName("MoreProjectActions");
         Assert.Equal("Поиск проектов", AutomationProperties.GetName(search));
         Assert.Equal("Проекты", AutomationProperties.GetName(grid));
         tabs.SelectedItem = orderTab; WaitUntilIdle(vm);
+        var originalWidth = main.Width;
+        foreach (var (width, row) in new[] { (760d, 0), (650d, 1) })
+        {
+            var minWidth = main.MinWidth;
+            main.MinWidth = width; main.Width = width;
+            main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(row, Grid.GetRow(actions));
+            Assert.True(search.ActualWidth >= 160);
+            Assert.True(more.IsVisible && more.Focusable);
+            Capture(main, row == 0 ? "Projects-toolbar" : "Projects-toolbar-compact");
+            main.MinWidth = minWidth;
+        }
+        main.Width = originalWidth;
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.Empty(grid.Items);
         Assert.False(ApplicationCommands.Open.CanExecute(null, grid));
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        var menu = more.ContextMenu;
+        Assert.True(menu.IsOpen);
+        var menuItems = menu.Items.OfType<MenuItem>().ToArray();
+        Assert.Equal(new[] { "Открыть проект", "Обновить" }, menuItems.Select(item => item.Header));
+        Assert.Same(more, menuItems[0].CommandTarget);
+        Assert.False(menuItems[0].IsEnabled);
+        Assert.True(menuItems[1].IsEnabled);
+        menu.IsOpen = false;
         var next = main.Dispatcher.InvokeAsync(() =>
         {
             var card = Application.Current.Windows.OfType<CustomerOrderWindow>().Single(w => w.IsVisible);
             var title = (TextBox)card.FindName("OrderTitle");
-            var workspace = (DockPanel)card.FindName("Workspace");
+            var fields = (StackPanel)card.FindName("ProjectFields");
             var mail = (DataGrid)card.FindName("MailGrid");
             try
             {
                 Assert.Equal("Карточка проекта", card.Title);
                 Assert.Null(card.Order);
-                Assert.False(((DockPanel)card.FindName("DocumentsPanel")).IsVisible);
+                Assert.False(((DockPanel)card.FindName("MaterialsPanel")).IsVisible);
                 title.Text = "Синтетический проект";
-                Click(card, "Сохранить проект"); WaitFor(() => workspace.IsEnabled);
-                Assert.NotNull(card.Order);
-                Assert.True(mail.IsVisible); Assert.Empty(mail.Items);
-                Click(card, "Привязать документ…"); WaitFor(() => workspace.IsEnabled);
+                var materials = (DataGrid)card.FindName("MaterialGrid");
+                var materialStatus = (TextBlock)card.FindName("MaterialStatus");
+                var materialKind = (ComboBox)card.FindName("MaterialKind");
+                var reload = (Button)card.FindName("ReloadAttachments");
+                var add = (Button)card.FindName("AddAttachment");
+                using (var db = new Db("Data Source=" + api.DatabasePath).CreateDbContext())
+                {
+                    db.Database.ExecuteSqlRaw("ALTER TABLE customer_order_attachments RENAME TO unavailable_project_attachments;");
+                    try
+                    {
+                        Click(card, "Сохранить проект"); WaitFor(() => fields.IsEnabled);
+                        Assert.NotNull(card.Order);
+                        Assert.True(materials.IsVisible); Assert.Empty(materials.Items);
+                        Assert.False(mail.IsVisible);
+                        Assert.Contains("Не удалось загрузить файлы проекта.", materialStatus.Text);
+                        Assert.True(reload.IsVisible && reload.IsEnabled);
+                        Assert.False(add.IsEnabled);
+                    }
+                    finally { db.Database.ExecuteSqlRaw("ALTER TABLE unavailable_project_attachments RENAME TO customer_order_attachments;"); }
+                }
+                var saved = card.Order;
+                reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); WaitFor(() => fields.IsEnabled);
+                Assert.Equal(saved, card.Order);
+                Assert.Equal(saved, Assert.Single(api.SearchCustomerOrders().GetAwaiter().GetResult().Items));
+                Assert.False(reload.IsVisible);
+                Assert.True(add.IsEnabled);
+                Assert.Equal("Материалы проекта", AutomationProperties.GetName(materials));
+                Assert.Empty(materials.Items);
+                Assert.False(((Button)card.FindName("CopyAttachment")).IsVisible);
+                Assert.False(((Button)card.FindName("DeleteAttachment")).IsVisible);
+                var materialSearch = (TextBox)card.FindName("MaterialSearch");
+                Assert.Equal("Поиск по материалам", AutomationProperties.GetName(materialSearch));
+                const string fileName = "СМЁТА 100%_.txt";
+                var input = Path.Combine(Path.GetDirectoryName(api.DatabasePath)!, fileName);
+                using (var file = new FileStream(input, FileMode.CreateNew)) file.WriteByte(42);
+                var added = api.UploadProjectAttachment(card.Order.Id, input).GetAwaiter().GetResult();
+                reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); WaitFor(() => fields.IsEnabled);
+                var fileRow = Assert.IsType<CustomerOrderWindow.MaterialRow>(Assert.Single(materials.Items));
+                Assert.Equal(added, fileRow.File);
+                Assert.Null(fileRow.Date);
+                materials.SelectedItem = fileRow;
+                materialSearch.Text = "100__";
+                Assert.Equal(fileRow, materials.SelectedItem);
+                Click(card, "Найти");
+                Assert.Empty(materials.Items);
+                Assert.Null(materials.SelectedItem);
+                Assert.False(((Button)card.FindName("DownloadAttachment")).IsVisible);
+                Assert.Contains("Материалы не найдены.", materialStatus.Text);
+                reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); WaitFor(() => fields.IsEnabled);
+                Assert.Empty(materials.Items);
+                materialSearch.Text = "  мёта 100%_  ";
+                PressKey(card, materialSearch, Key.Enter);
+                Assert.Equal(fileRow, Assert.Single(materials.Items));
+                materialKind.SelectedIndex = 1;
+                Assert.Empty(materials.Items);
+                materialKind.SelectedIndex = 2;
+                Assert.Equal(fileRow, Assert.Single(materials.Items));
+                Click(card, "Привязать документ…"); WaitFor(() => fields.IsEnabled);
+                Assert.True(mail.IsVisible); Assert.False(materials.IsVisible);
                 var candidate = Assert.IsType<CustomerOrderDocumentRow>(Assert.Single(mail.Items));
                 Assert.Equal(documentId, candidate.Id);
                 mail.SelectedItem = candidate;
@@ -944,7 +1099,7 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Empty(mail.Items);
                 Assert.False(((Button)card.FindName("LinkAction")).IsEnabled);
                 Assert.Empty(api.CustomerOrderDocuments(card.Order.Id).GetAwaiter().GetResult());
-                Click(card, "Найти"); WaitFor(() => workspace.IsEnabled);
+                Click(card, "Найти"); WaitFor(() => fields.IsEnabled);
                 var stalePage = card.ShowCandidates(false, "", 2);
                 WaitFor(() => stalePage.IsCompleted);
                 stalePage.GetAwaiter().GetResult();
@@ -953,10 +1108,83 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.False(((Button)card.FindName("NextCandidatePage")).IsEnabled);
                 Assert.Equal(candidate, Assert.Single(mail.Items));
                 mail.SelectedItem = candidate;
-                Click(card, "Привязать выбранный"); WaitFor(() => workspace.IsEnabled);
-                Assert.Equal(candidate, Assert.Single(mail.Items));
-                Assert.True(((Button)card.FindName("OpenAction")).IsEnabled);
+                Click(card, "Привязать выбранный"); WaitFor(() => fields.IsEnabled);
+                Assert.True(materials.IsVisible); Assert.False(mail.IsVisible);
+                Assert.Equal("  мёта 100%_  ", materialSearch.Text);
+                Assert.Equal(fileRow, Assert.Single(materials.Items));
+                Click(card, "Сбросить");
+                Assert.Empty(materialSearch.Text);
+                Assert.Equal(0, materialKind.SelectedIndex);
+                var docRow = Assert.Single(materials.Items.OfType<CustomerOrderWindow.MaterialRow>(), row => row.Document is not null);
+                Assert.Equal(candidate, docRow.Document);
+                Assert.Equal(candidate.RegistrationDate, docRow.Date);
+                materials.SelectedItem = docRow;
+                Assert.True(((Button)card.FindName("OpenAction")).IsVisible);
+                Assert.False(((Button)card.FindName("DateAttachment")).IsVisible);
                 Assert.Equal(candidate, Assert.Single(api.CustomerOrderDocuments(card.Order.Id).GetAwaiter().GetResult()));
+                materialSearch.Text = candidate.Party.ToUpperInvariant();
+                Click(card, "Найти");
+                Assert.Equal(docRow, Assert.Single(materials.Items));
+                Click(card, "Сбросить");
+
+                var chosenDate = candidate.RegistrationDate.AddDays(1);
+                materials.SelectedItem = fileRow;
+                EditDate(null, dialog =>
+                {
+                    Descendants<Calendar>(dialog).Single().SelectedDate = chosenDate.ToDateTime(TimeOnly.MinValue);
+                    Click(dialog, "Сохранить");
+                });
+                var dated = Assert.IsType<CustomerOrderWindow.MaterialRow>(materials.SelectedItem).File!;
+                Assert.Equal(chosenDate, dated.FileDate);
+                var headers = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeadersPresenter>(materials).Single();
+                var dateHeader = UIElementAutomationPeer.CreatePeerForElement(headers)!.GetChildren()
+                    .OfType<DataGridColumnHeaderItemAutomationPeer>().Single(p => p.GetName() == "Дата");
+                var sort = Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(dateHeader.GetPattern(PatternInterface.Invoke));
+                var dateColumn = materials.Columns.Single(c => Equals(c.Header, "Дата"));
+                sort.Invoke();
+                WaitFor(() => dateColumn.SortDirection == System.ComponentModel.ListSortDirection.Ascending);
+                Assert.Equal(docRow, materials.Items[0]);
+                Assert.Equal(chosenDate, Assert.IsType<CustomerOrderWindow.MaterialRow>(materials.Items[1]).Date);
+                sort.Invoke();
+                WaitFor(() => dateColumn.SortDirection == System.ComponentModel.ListSortDirection.Descending);
+                Assert.Equal(chosenDate, Assert.IsType<CustomerOrderWindow.MaterialRow>(materials.Items[0]).Date);
+
+                EditDate(chosenDate, dialog =>
+                {
+                    Click(dialog, "Очистить");
+                    Assert.Null(dialog.FileDate);
+                    var cancel = Descendants<Button>(dialog).Single(button => button.IsCancel);
+                    var cancelAction = Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(
+                        new ButtonAutomationPeer(cancel).GetPattern(PatternInterface.Invoke));
+                    cancelAction.Invoke();
+                    WaitFor(() => !dialog.IsVisible);
+                });
+                Assert.Equal(dated, Assert.Single(api.ProjectAttachments(card.Order.Id).GetAwaiter().GetResult()));
+                EditDate(chosenDate, dialog =>
+                {
+                    Click(dialog, "Очистить");
+                    Click(dialog, "Сохранить");
+                });
+                var cleared = Assert.IsType<CustomerOrderWindow.MaterialRow>(materials.SelectedItem).File!;
+                Assert.Null(cleared.FileDate);
+                Assert.NotEqual(dated.Revision, cleared.Revision);
+                Assert.Equal(System.ComponentModel.ListSortDirection.Descending, dateColumn.SortDirection);
+
+                Click(card, "Привязать документ…"); WaitFor(() => fields.IsEnabled);
+                api.UnlinkCustomerOrderDocument(card.Order.Id, candidate.Id).GetAwaiter().GetResult();
+                Click(card, "К материалам проекта"); WaitFor(() => fields.IsEnabled);
+                Assert.Equal(cleared, Assert.IsType<CustomerOrderWindow.MaterialRow>(Assert.Single(materials.Items)).File);
+
+                void EditDate(DateOnly? expected, Action<ProjectAttachmentDateWindow> edit)
+                {
+                    var action = card.Dispatcher.InvokeAsync(() =>
+                    {
+                        var dialog = Application.Current.Windows.OfType<ProjectAttachmentDateWindow>().Single(w => w.IsVisible);
+                        try { Assert.Equal(expected, dialog.FileDate); edit(dialog); }
+                        finally { if (dialog.IsVisible) dialog.Close(); }
+                    }, DispatcherPriority.ApplicationIdle);
+                    Click(card, "Дата файла…"); action.Task.GetAwaiter().GetResult(); WaitFor(() => fields.IsEnabled);
+                }
             }
             finally { if (card.Order is null) title.Clear(); card.Close(); }
         }, DispatcherPriority.ApplicationIdle);
@@ -973,13 +1201,22 @@ public class ClientTests(ITestOutputHelper output)
         search.Text = "Неприменённый поиск";
         var second = api.SaveCustomerOrder(null, 0, new("Синтетический второй", "", "", "")).GetAwaiter().GetResult();
         api.SaveCustomerOrder(null, 0, new("Вне выборки", "", "", "")).GetAwaiter().GetResult();
-        PressKey(main, search, Key.F5); WaitUntilIdle(vm);
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        Assert.True(menuItems[0].IsEnabled);
+        ((System.Windows.Automation.Provider.IInvokeProvider)new MenuItemAutomationPeer(menuItems[1]).GetPattern(PatternInterface.Invoke)!).Invoke();
+        WaitFor(() => grid.Items.Count == 2); WaitUntilIdle(vm);
         Assert.Equal(new[] { first.Id, second.Id }.Order(), grid.Items.OfType<CustomerOrderInfo>().Select(o => o.Id).Order());
         Assert.Equal(first, grid.SelectedItem); Assert.Equal("Неприменённый поиск", search.Text);
+        PressKey(main, search, Key.F5); WaitUntilIdle(vm);
+        Assert.Equal(2, grid.Items.Count);
+        search.Text = "мёта 100%_";
+        PressKey(main, search, Key.Enter); WaitUntilIdle(vm);
+        Assert.Equal(first, Assert.Single(grid.Items));
         Assert.Same(documentFilter, vm.AppliedFilter);
         tabs.SelectedItem = main.FindName("JournalTab"); WaitUntilIdle(vm);
 
-        static void Click(Window window, string caption) => Descendants<Button>(window).Single(b => Equals(b.Content, caption))
+        static void Click(Window window, string caption) => Descendants<Button>(window).Single(b => b.IsVisible && Equals(b.Content, caption))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
@@ -1329,6 +1566,31 @@ public class ClientTests(ITestOutputHelper output)
             Assert.False(copyAction.IsEnabled); Assert.True(move.IsEnabled);
             Assert.Equal(details.Header, new ExpanderAutomationPeer(details).GetName());
 
+            var attachmentDetails = (TextBox)window.FindName("SelectedAttachmentDetails");
+            Assert.False(attachmentDetails.IsVisible);
+            var localFile = new AttachmentInfo(Guid.NewGuid(), "Пример.pdf", 4096, DateTimeOffset.UtcNow)
+                { CopyStatus = "Ошибка — повторите копирование", CopyError = new string('Ж', 1000) };
+            editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied, Attachments = [localFile] });
+            ((DataGrid)window.FindName("AttachmentsGrid")).SelectedItem = localFile;
+            attachmentDetails.BringIntoView(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(attachmentDetails.IsReadOnly);
+            Assert.Contains(localFile.FileName, attachmentDetails.Text);
+            Assert.Contains(localFile.CopyError, attachmentDetails.Text);
+            Assert.Contains(copied.Folder, attachmentDetails.Text);
+            AssertInViewport(attachmentDetails, (ScrollViewer)window.FindName("FilesScroll"));
+            Assert.True(attachmentDetails.Focus());
+            Assert.Contains(Descendants<ScrollViewer>(attachmentDetails), viewer => viewer.ScrollableHeight > 0);
+            Capture(window, "Editor-attachment-selected-error");
+            var copiedFile = localFile with { CopyStatus = "Скопировано", CopyName = "Пример (2).pdf", CopyError = null };
+            editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied, Attachments = [copiedFile] });
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Same(copiedFile, editor.SelectedAttachment);
+            Assert.Contains(copiedFile.CopyName, attachmentDetails.Text);
+            Assert.DoesNotContain("Ошибка копирования", attachmentDetails.Text);
+            editor.SelectedAttachment = null;
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(attachmentDetails.IsVisible);
+
             void AssertLocalStatus(string expected)
             {
                 window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -1477,12 +1739,15 @@ public class ClientTests(ITestOutputHelper output)
     public async Task Main_filter_badges_track_applied_conditions_without_applying_drafts_on_refresh()
     {
         using var data = new ClientDatabase();
-        await data.Journal.Save(null, new());
         await data.Journal.SaveEmployee(null, new("Синтетический сотрудник", true));
         var vm = new MainViewModel(data.Journal);
         await vm.Initialize();
+        Assert.Equal("В текущих документах пока нет записей.", vm.EmptySearchMessage);
+        await data.Journal.Save(null, new());
+        await vm.RefreshCommand.ExecuteAsync(null);
+        Assert.Empty(vm.EmptySearchMessage);
         var original = vm.AppliedFilter;
-        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 0", vm.FilterButtonText);
+        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры", vm.FilterButtonText); Assert.Empty(vm.AppliedSearchSummary);
         var notifications = 0;
         vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.HasPendingFilters)) notifications++; };
         vm.Text = "Поиск"; vm.Year = "2026"; vm.Number = "1";
@@ -1493,17 +1758,19 @@ public class ClientTests(ITestOutputHelper output)
         vm.TransferFrom = new(2026, 3, 1); vm.TransferTo = new(2026, 3, 31);
         vm.Archive = "all"; vm.SharedCopy = "unconfirmed"; vm.Sort = "title"; vm.Descending = false; vm.PageSize = 25;
         Assert.Equal(19, notifications); Assert.True(vm.HasPendingFilters);
-        Assert.Same(original, vm.AppliedFilter); Assert.Equal("Фильтры · 0", vm.FilterButtonText);
+        Assert.Same(original, vm.AppliedFilter); Assert.Equal("Фильтры", vm.FilterButtonText);
         await vm.RefreshCommand.ExecuteAsync(null);
         Assert.True(vm.HasPendingFilters); Assert.Single(vm.Documents); Assert.Same(original, vm.AppliedFilter);
         await vm.SearchCommand.ExecuteAsync(null);
         Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 13", vm.FilterButtonText);
+        Assert.Equal("По этим условиям ничего не найдено.", vm.EmptySearchMessage);
         Assert.Equal("title", vm.AppliedFilter!.Sort); Assert.Equal(25, vm.AppliedFilter.PageSize);
         foreach (var text in new[] { "Поиск: Поиск", "Год: 2026", "№ регистрации: 1", "01.01.2026", "28.02.2026", "31.03.2026",
             "ИСХ-1", "Отправитель", "Тема", "Содержание", "Синтетический сотрудник", "Состояние: Все", "Общая копия: Не подтверждена", "↑", "25 строк" })
             Assert.Contains(text, vm.AppliedFilterSummary);
         await vm.ResetCommand.ExecuteAsync(null);
-        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры · 0", vm.FilterButtonText); Assert.Single(vm.Documents);
+        Assert.False(vm.HasPendingFilters); Assert.Equal("Фильтры", vm.FilterButtonText); Assert.Single(vm.Documents);
+        Assert.Empty(vm.EmptySearchMessage);
         Assert.All(new[] { vm.Text, vm.Year, vm.Number, vm.IncomingNumber, vm.Sender, vm.Title, vm.Content }, Assert.Empty);
         Assert.All(new[] { vm.DateFrom, vm.DateTo, vm.IncomingFrom, vm.IncomingTo, vm.TransferFrom, vm.TransferTo }, date => Assert.Null(date));
         Assert.Equal(Guid.Empty, vm.Employee!.Id); Assert.Equal("active", vm.Archive);

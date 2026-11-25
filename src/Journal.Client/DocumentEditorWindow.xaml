@@ -114,8 +114,12 @@
     </TabItem>
     <TabItem x:Name="FilesTab" Header="Файлы" Tag="Paperclip">
     <ScrollViewer x:Name="FilesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,12,4,0">
-      <Grid Height="{Binding ViewportHeight, ElementName=FilesScroll}" MinHeight="420">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="*" MinHeight="142"/></Grid.RowDefinitions>
+       <Grid Height="{Binding ViewportHeight, ElementName=FilesScroll}">
+       <Grid.Style><Style TargetType="Grid">
+        <Setter Property="MinHeight" Value="500"/>
+        <Style.Triggers><DataTrigger Binding="{Binding SelectedAttachment}" Value="{x:Null}"><Setter Property="MinHeight" Value="420"/></DataTrigger></Style.Triggers>
+       </Style></Grid.Style>
+       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="*" MinHeight="142"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <WrapPanel x:Name="FileActions" AutomationProperties.Name="Действия с файлами">
        <Button Content="Добавить файлы…" Tag="PaperclipPlus" Click="OnAddFiles" IsEnabled="{Binding CanAddFiles}" Style="{StaticResource PrimaryButton}"/>
       <Button Content="Открыть" Tag="OpenInNew" Click="OnOpenFile" IsEnabled="{Binding CanReadAttachment}"/>
@@ -143,9 +147,17 @@
        </Expander>
       </StackPanel></ScrollViewer>
       <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" MinHeight="142" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}" AutomationProperties.Name="Вложения документа"><DataGrid.Columns>
-        <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="240" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Байт" Binding="{Binding Size, StringFormat=N0}" Width="130" MinWidth="130" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Добавлен" Binding="{Binding AddedAt, StringFormat=dd.MM.yyyy HH:mm zzz}" Width="200" MinWidth="200" ElementStyle="{StaticResource TableText}"/>
-        <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="220" MinWidth="160" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Имя общей копии" Binding="{Binding CopyName}" Width="220" MinWidth="160" ElementStyle="{StaticResource TableText}"/><DataGridTextColumn Header="Ошибка копирования" Binding="{Binding CopyError}" Width="300" MinWidth="160" ElementStyle="{StaticResource TableText}"/>
-     </DataGrid.Columns></DataGrid>
+         <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
+         <DataGridTextColumn Header="Размер, байт" Binding="{Binding Size, StringFormat=N0}" Width="132" ElementStyle="{StaticResource TableText}"/>
+         <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="238" ElementStyle="{StaticResource TableText}"/>
+      </DataGrid.Columns></DataGrid>
+      <TextBox x:Name="SelectedAttachmentDetails" Grid.Row="3" Text="{Binding SelectedAttachmentDetails, Mode=OneWay}" IsReadOnly="True"
+               AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxHeight="104"
+               md:HintAssist.Hint="Сведения о выбранном файле">
+       <TextBox.Style><Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+        <Style.Triggers><DataTrigger Binding="{Binding SelectedAttachment}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+       </Style></TextBox.Style>
+      </TextBox>
      </Grid>
     </ScrollViewer>
    </TabItem>

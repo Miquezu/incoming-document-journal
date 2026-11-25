@@ -20,8 +20,6 @@ public partial class MainWindow : Window
     public MainWindow(LocalJournal journal)
     {
         vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm; sectionsReady = true;
-        Resources["SectionHeaderWidth"] = 120d;
-        SizeChanged += (_, _) => Resources["SectionHeaderWidth"] = ActualWidth < 700 ? 76d : 120d;
         UpdateSectionColumns();
         vm.PropertyChanged += (_, e) =>
         {
@@ -30,6 +28,31 @@ public partial class MainWindow : Window
         };
         Loaded += async (_, _) => await vm.Initialize();
         Closing += (_, e) => { if (vm.IsBusy) e.Cancel = true; };
+    }
+
+    private void OnSectionTabsSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || TripOrdersTab is null) return;
+        var shortHeader = (DataTemplate)Tabs.FindResource("ShortSectionHeader");
+        foreach (var tab in new[] { JournalTab, OutgoingTab, MemoTab, OrdersTab, TripOrdersTab })
+        {
+            var compactWidth = tab == JournalTab || tab == OutgoingTab ? 640 : 800;
+            if (e.NewSize.Width < compactWidth) tab.HeaderTemplate = shortHeader;
+            else tab.ClearValue(HeaderedContentControl.HeaderTemplateProperty);
+        }
+    }
+
+    private void OnToolbarSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged) return;
+        var (search, actions) = sender == DocumentActions
+            ? (JournalSearchActions, JournalRecordActions) : (ProjectSearchActions, ProjectRecordActions);
+        if (search is null || actions is null) return;
+        var compact = e.NewSize.Width < 640;
+        Grid.SetColumnSpan(search, compact ? 2 : 1);
+        Grid.SetRow(actions, compact ? 1 : 0);
+        Grid.SetColumn(actions, compact ? 0 : 1);
+        Grid.SetColumnSpan(actions, compact ? 2 : 1);
     }
 
     private void UpdateSectionColumns()
@@ -146,6 +169,7 @@ public partial class MainWindow : Window
         await SearchCustomerOrders();
     }
     private Task SearchCustomerOrders() => RefreshCustomerOrders(1, CustomerOrderSearch.Text);
+    private async void OnRefreshCustomerOrders(object sender, RoutedEventArgs e) => await RefreshCustomerOrders();
     private async void OnPreviousCustomerOrderPage(object sender, RoutedEventArgs e) => await RefreshCustomerOrders(customerOrderPage - 1);
     private async void OnNextCustomerOrderPage(object sender, RoutedEventArgs e) => await RefreshCustomerOrders(customerOrderPage + 1);
     private void OnCustomerOrderSelectionChanged(object sender, SelectionChangedEventArgs e) => CommandManager.InvalidateRequerySuggested();
