@@ -108,14 +108,14 @@ public partial class DocumentEditorWindow : Window
                 warning = await vm.Journal.ConfirmSharedCopy(vm.Current.Id, vm.Current.Version, root);
             }
             else warning = await vm.Journal.RetrySharedCopy(vm.Current.Id);
-            if (warning is not null) CopyWarning(warning);
             vm.ApplyCopyStatus(await vm.Journal.GetDocument(vm.Current.Id));
+            if (warning is not null) CopyWarning(warning);
         });
     }
     private void CopyWarning(string error) => MessageBox.Show(this, "Карточка и успешно добавленные вложения сохранены локально. Общая копия не завершена. Не добавляйте те же файлы повторно. " +
         (vm.Current?.SharedCopy?.RegistrationMismatch == true
             ? "После исправления регистрационного года/номера или кода исходящего копирование остановлено. Используйте отдельное действие «Перенести папку…»/«Повторить перенос папки…» с подтверждением обоих путей. Не переименовывайте папку вручную."
-            : "Используйте «Повторить копирование» на вкладке «Файлы».") + "\n\n" + error,
+            : vm.Current?.SharedCopy is not null ? "Используйте «Повторить копирование» на вкладке «Файлы»." : "") + "\n\n" + error,
         "Внимание: общая копия не завершена", MessageBoxButton.OK, MessageBoxImage.Warning);
 
     private async void OnMoveSharedFolder(object sender, RoutedEventArgs e)

@@ -40,14 +40,23 @@ public sealed class AuditRegressionTests(SqliteFixture f)
 
     private async Task<(LocalJournal Journal, Db Source, IConfiguration Config, string Root, string Incoming, DocumentDetail Document, SharedFolderMove Request)> OfflinePlan(string kind, bool sameYear = false)
     {
-        var data = NewData(); var incoming = Path.Combine(data.Root, "Ресурс", "Входящие");
+        var data = NewData(); var incoming = Path.Combine(data.Root, "Ресурс", "Зарегистрированная почта");
         var journal = new LocalJournal(data.Config);
-        await journal.OpenLocal(); await journal.SetRegisteredMailRoot(incoming);
+        await journal.OpenLocal(); await journal.SetRegisteredMailRoot(Path.GetDirectoryName(incoming)!);
         var d = await Save(journal, kind);
         var file = Path.Combine(data.Root, "synthetic.bin"); File.WriteAllBytes(file, [1, 2, 255]);
         await journal.Upload(d.Id, d.Version, file); d = await journal.GetDocument(d.Id);
         var copyRoot = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder);
-        Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, copyRoot));
+        await using (var db = data.Source.CreateDbContext())
+        {
+            // Represent an old intent left without a verified canonical root.
+            db.RegisteredMailFolders.Add(new()
+            {
+                DocumentId = d.Id, Root = copyRoot, SiblingSourceRoot = Path.GetDirectoryName(incoming),
+                Year = d.Year, Number = d.Number, NomenclatureCode = d.NomenclatureCode, IsMemo = d.IsMemo, IsOrder = d.IsOrder
+            });
+            await db.SaveChangesAsync();
+        }
         var year = sameYear ? 2480 : 2481;
         d = await journal.CorrectRegistration(d.Id, new(new(year, 2, 3), year, 25, "Исправление до первого копирования", d.Version, true)
             { NomenclatureCode = d.IsOutgoing ? "07" : null });
@@ -211,8 +220,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     public async Task Previously_created_missing_folder_is_not_replaced_even_after_FolderReady_was_reset(string kind, bool missingYear)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
-        var incoming = Path.Combine(data.Root, "Входящие"); Directory.CreateDirectory(incoming);
-        await journal.SetRegisteredMailRoot(incoming);
+        await journal.SetRegisteredMailRoot(data.Root);
         var d = await Save(journal, kind); var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder);
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root)); d = await journal.GetDocument(d.Id);
         var old = d.SharedCopy!.Folder; var marker = Path.Combine(old, RegisteredMailStore.OwnerFile);
@@ -278,14 +286,15 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     [Theory][InlineData("Исходящая почта")][InlineData("Служебные и докладные записки")]
     [InlineData("ИСХОДЯЩАЯ ПОЧТА\\")][InlineData("СЛУЖЕБНЫЕ И ДОКЛАДНЫЕ ЗАПИСКИ\\")]
     [InlineData("Приказы организации")][InlineData("ПРИКАЗЫ ОРГАНИЗАЦИИ\\")]
-    public async Task Reserved_incoming_roots_are_rejected_without_changing_settings_or_audit(string name)
+    [InlineData("Зарегистрированная почта")][InlineData("Приказы о командировках")]
+    public async Task Category_folders_are_rejected_as_parents_without_changing_settings_or_audit(string name)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var valid = Path.Combine(data.Root, "Входящие"); await journal.SetRegisteredMailRoot(valid);
         var history = (await journal.History(new())).Total;
         var error = await Assert.ThrowsAsync<ApiError>(() => journal.SetRegisteredMailRoot(Path.Combine(data.Root, name)));
-        Assert.Equal(400, error.Status); Assert.Contains("Корень входящих", error.Message);
-        Assert.Equal(valid, await journal.RegisteredMailRoot()); Assert.Equal(history, (await journal.History(new())).Total);
+        Assert.Equal(400, error.Status); Assert.Contains("родительскую папку", error.Message);
+        Assert.Equal(valid, await journal.RegisteredMailParent()); Assert.Equal(history, (await journal.History(new())).Total);
     }
 
     [Theory]
@@ -293,18 +302,19 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     [InlineData("incoming", "Служебные и докладные записки")][InlineData("outgoing", "Служебные и докладные записки")][InlineData("memo", "Служебные и докладные записки")]
     [InlineData("incoming", "Приказы организации")][InlineData("outgoing", "Приказы организации")][InlineData("memo", "Приказы организации")]
     [InlineData("order", "Исходящая почта")][InlineData("order", "Служебные и докладные записки")][InlineData("order", "Приказы организации")]
+    [InlineData("incoming", "Входящие")]
     public async Task Previously_saved_reserved_setting_cannot_create_a_binding_in_any_journal(string kind, string name)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var invalid = Path.Combine(data.Root, name); Directory.CreateDirectory(invalid);
         await using var db = data.Source.CreateDbContext();
         db.RegisteredMailSettings.Add(new() { Root = invalid + "\\" }); await db.SaveChangesAsync();
-        Assert.Equal(invalid + "\\", await journal.RegisteredMailRoot()); // Settings can still open to fix a legacy value.
+        Assert.Empty(await journal.RegisteredMailParent()); // Settings can still open to replace a legacy value.
         var d = await Save(journal, kind);
         var expected = kind == "order" ? Path.Combine(data.Root, OrganizationOrder.Folder) : kind == "memo" ? Path.Combine(data.Root, Memo.Folder)
             : kind == "outgoing" ? Path.Combine(data.Root, "Исходящая почта") : invalid;
         var error = await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, expected));
-        Assert.Equal(400, error.Status); Assert.Contains("Корень входящих", error.Message);
+        Assert.Equal(409, error.Status);
         Assert.Empty(await db.RegisteredMailFolders.ToListAsync());
         Assert.DoesNotContain((await journal.History(new() { DocumentId = d.Id })).Items, a => a.Action == "Подтверждение общей копии");
         Assert.Empty(Directory.GetFileSystemEntries(invalid));

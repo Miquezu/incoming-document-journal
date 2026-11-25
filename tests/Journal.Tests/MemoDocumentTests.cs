@@ -195,29 +195,31 @@ public sealed class MemoDocumentTests(SqliteFixture f)
             Correct(report, 11) with { NomenclatureCode = "01" }))).Status);
     }
 
-    [Fact] public async Task Offline_copies_retry_after_restart_into_sibling_and_keep_local_sources_and_immutable_marker_on_move()
+    [Fact] public async Task Confirmation_after_restart_copies_to_sibling_and_keeps_local_sources_and_immutable_marker_on_move()
     {
-        var data = NewData(); var incomingRoot = Path.Combine(data.Root, "Ресурс", "Зарегистрированная почта");
-        var root = Path.Combine(data.Root, "Ресурс", Memo.Folder);
+        var data = NewData(); var parent = Path.Combine(data.Root, "Ресурс");
+        var root = Path.Combine(parent, Memo.Folder);
         var source = Path.Combine(data.Root, "Записка.bin"); await File.WriteAllBytesAsync(source, [1, 2, 255]); Guid id;
         using (var journal = new LocalJournal(data.Config))
         {
-            await journal.OpenLocal(); var author = await Employee(journal); await journal.SetRegisteredMailRoot(incomingRoot);
+            await journal.OpenLocal(); var author = await Employee(journal); await journal.SetRegisteredMailRoot(parent);
             var d = await journal.Save(null, Draft(author)); id = d.Id;
             await journal.Upload(id, d.Version, source); d = await journal.GetDocument(id);
             Assert.Equal(root, await journal.RegisteredMailRoot(memo: true));
             Assert.NotNull(await journal.ConfirmSharedCopy(id, d.Version, root)); Assert.False(Directory.Exists(root));
-            Assert.NotNull((await journal.GetDocument(id)).SharedCopy!.LastError);
+            Assert.Null((await journal.GetDocument(id)).SharedCopy);
             var download = Path.Combine(data.Root, "Локальная.bin"); await journal.Download(id, d.Attachments[0].Id, download);
             Assert.Equal(new byte[] { 1, 2, 255 }, File.ReadAllBytes(download));
         }
         using var restarted = new LocalJournal(data.Config); await restarted.OpenLocal(); Assert.False(Directory.Exists(root));
-        Directory.CreateDirectory(incomingRoot); Assert.Null(await restarted.RetrySharedCopy(id));
-        var loaded = await restarted.GetDocument(id); var folder = Path.Combine(root, "2026", "1");
+        Assert.False(Directory.Exists(parent)); Directory.CreateDirectory(parent);
+        var loaded = await restarted.GetDocument(id);
+        Assert.Null(await restarted.ConfirmSharedCopy(id, loaded.Version, root));
+        loaded = await restarted.GetDocument(id); var folder = Path.Combine(root, "2026", "1");
         Assert.Equal(folder, loaded.SharedCopy!.Folder); Assert.False(loaded.SharedCopy.NeedsRetry);
         var marker = File.ReadAllBytes(Path.Combine(folder, RegisteredMailStore.OwnerFile));
         Assert.Contains("DocumentJournal/memo/1", System.Text.Encoding.UTF8.GetString(marker));
-        Assert.Empty(Directory.GetFileSystemEntries(incomingRoot));
+        Assert.False(Directory.Exists(Path.Combine(parent, "Зарегистрированная почта")));
         Assert.Null(await restarted.Upload(id, loaded.Version, source)); loaded = await restarted.GetDocument(id);
         Assert.Equal(2, loaded.SharedCopy!.Copied); Assert.Equal(new byte[] { 1, 2, 255 }, File.ReadAllBytes(Path.Combine(folder, "Записка (1).bin")));
         var files = Directory.GetFiles(folder).Order().ToArray(); Assert.Null(await restarted.RetrySharedCopy(id)); Assert.Equal(files, Directory.GetFiles(folder).Order());
@@ -234,7 +236,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal(); var author = await Employee(journal);
         var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
-        await journal.SetRegisteredMailRoot(incomingRoot); var root = await journal.RegisteredMailRoot(memo: true);
+        await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(memo: true);
         var d = await journal.Save(null, Draft(author, "report"));
         Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, incomingRoot))).Status);
         Assert.Null((await journal.GetDocument(d.Id)).SharedCopy);

@@ -228,8 +228,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         var data = await NewData(); using var journal = data.Journal;
         Assert.Equal(1, await Next(journal, kind));
         var d = await journal.Save(null, Draft(kind, data.Author, 11));
-        var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
-        await journal.SetRegisteredMailRoot(incomingRoot);
+        await journal.SetRegisteredMailRoot(data.Root);
         var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder, d.IsTripOrder);
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
         var loaded = await journal.GetDocument(d.Id);

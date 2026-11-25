@@ -19,13 +19,20 @@ internal sealed class SaveDestination : IDisposable
     private readonly bool allowNetwork;
     private readonly bool directoryTarget;
     private readonly bool readOnly;
+    private readonly bool privateStorage;
+    private readonly string? restoreStage;
+    internal bool FileExisted { get; }
+    internal const string RestoreStagePrefix = ".documentjournal-restore-";
     public string Path { get; }
 
-    public SaveDestination(string destination, string database, string storageRoot, bool allowNetwork = false, bool canonical = false, bool directoryTarget = false, bool readOnly = false)
+    public SaveDestination(string destination, string database, string storageRoot, bool allowNetwork = false, bool canonical = false,
+        bool directoryTarget = false, bool readOnly = false, bool privateStorage = false, string? restoreStage = null)
     {
         this.allowNetwork = allowNetwork;
         this.directoryTarget = directoryTarget;
         this.readOnly = readOnly;
+        this.privateStorage = privateStorage;
+        this.restoreStage = restoreStage;
         try
         {
             destination = canonical ? destination : allowNetwork ? SharedPath(destination) : LocalFile(destination);
@@ -35,7 +42,11 @@ internal sealed class SaveDestination : IDisposable
             storage = PinDirectory(Db.LocalPath(storageRoot, Environment.CurrentDirectory)).TrimEnd('\\');
             var candidate = System.IO.Path.Combine(PinDirectory(System.IO.Path.GetDirectoryName(destination)!), System.IO.Path.GetFileName(destination));
             parent = directories[^1];
-            Path = directoryTarget ? candidate : ExistingFile(candidate, rejectHardLinks: true) ?? candidate;
+            var existing = directoryTarget ? null : ExistingFile(candidate, rejectHardLinks: true);
+            if (privateStorage && existing is not null && !existing.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                throw UnsafeDestination();
+            FileExisted = existing is not null;
+            Path = existing ?? candidate;
             Validate();
         }
         catch { Dispose(); throw; }
@@ -49,26 +60,45 @@ internal sealed class SaveDestination : IDisposable
         return full;
     }
 
-    internal static string SharedPath(string path)
+    internal static string SharedPath(string path, bool allowRoot = false)
     {
         // Only the explicit registered-mail copy accepts UNC/mapped drives; downloads remain local-only.
+        path = path.Replace('/', '\\');
         if (string.IsNullOrWhiteSpace(path) || !System.IO.Path.IsPathFullyQualified(path) || path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
             throw new ApiError(400, "Укажите полный обычный путь к общей папке (UNC или диск), без служебных префиксов.");
-        var full = System.IO.Path.GetFullPath(path).TrimEnd('\\', '/');
-        var root = System.IO.Path.GetPathRoot(full)!;
-        if (full.Length <= root.TrimEnd('\\', '/').Length) throw new ApiError(400, "Выберите отдельную папку «Зарегистрированная почта», не корень диска/ресурса.");
-        foreach (var part in path[root.Length..].Trim('\\', '/').Split('\\', '/'))
+        var root = System.IO.Path.GetPathRoot(path)!;
+        if (root.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            var names = root[2..].TrimEnd('\\').Split('\\');
+            if (names.Length != 2) throw new ApiError(400, "Укажите сервер и имя общего ресурса (UNC).");
+            FileStore.ValidatePathComponent(names[0]);
+            FileStore.ValidatePathComponent(names[1]); // Neither a UNC host nor a share is a DOS filename.
+        }
+        var relative = path[root.Length..].Trim('\\');
+        if (relative.Length == 0)
+        {
+            if (!allowRoot) throw new ApiError(400, "Укажите путь ниже корня диска или общего ресурса.");
+            return root.StartsWith(@"\\", StringComparison.Ordinal) ? root.TrimEnd('\\') : root;
+        }
+        foreach (var part in relative.Split('\\'))
             FileStore.ValidateName(part);
-        return full;
+        return System.IO.Path.GetFullPath(path).TrimEnd('\\');
     }
 
-    internal FileStream? OpenRead(bool exclusive = false) => Read(Path, allowNetwork, exclusive);
+    internal FileStream? OpenRead(bool exclusive = false, bool shareWrite = false) => Read(Path, allowNetwork, exclusive, shareWrite: shareWrite);
 
     internal FileStream? OpenChildRead(string name) => Read(System.IO.Path.Combine(Path, FileStore.ValidateName(name)), allowNetwork, exclusive: true);
 
-    private static FileStream? Read(string path, bool allowNetwork, bool exclusive)
+    internal FileStream? OpenProjectCopy(bool delete = false, bool exclusive = true)
     {
-        var handle = CreateFile(path, GenericRead, exclusive ? FileShare.None : FileShare.Read, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+        CheckMoveFileSystem();
+        return Read(Path, allowNetwork, exclusive, delete: delete);
+    }
+
+    private static FileStream? Read(string path, bool allowNetwork, bool exclusive, bool delete = false, bool shareWrite = false)
+    {
+        var share = exclusive ? FileShare.None : shareWrite ? FileShare.ReadWrite : FileShare.Read;
+        var handle = CreateFile(path, GenericRead | (delete ? DeleteAccess : 0), share, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastWin32Error(); handle.Dispose();
@@ -124,6 +154,20 @@ internal sealed class SaveDestination : IDisposable
 
     internal void CheckMoveFileSystem() => RequireMoveFileSystem(parent);
 
+    internal string ProjectDirectoryIdentity() => $"{System.IO.Path.GetDirectoryName(Path)}|{DirectoryIdentity(parent)}";
+
+    internal void EnsureProjectStorageDirectory()
+    {
+        if (!privateStorage || !directoryTarget) throw new InvalidOperationException("Not a private storage directory.");
+        if (!CreateDirectory(Path, IntPtr.Zero))
+        {
+            var error = Marshal.GetLastWin32Error();
+            if (error != 183) throw new IOException("Не удалось создать внутреннюю папку проекта.", new Win32Exception(error));
+        }
+        var actual = PinDirectory(Path);
+        if (!actual.Equals(Path, StringComparison.OrdinalIgnoreCase)) throw UnsafeDestination();
+    }
+
     internal static void RequireMoveFileSystem(string fileSystem, uint deviceCharacteristics)
     {
         // A remote server may report NTFS while exposing unstable IDs; the FS name alone is not sufficient.
@@ -151,7 +195,9 @@ internal sealed class SaveDestination : IDisposable
         while (ancestors.TryPop(out var directory))
         {
             // Deny moving the directory itself; child-file operations still need write sharing.
-            var handle = Open(directory, FileShare.ReadWrite);
+            // The restore lease already denies renaming this exact directory and holds DELETE for publication.
+            var share = FileShare.ReadWrite | (directory.Equals(restoreStage, StringComparison.OrdinalIgnoreCase) ? FileShare.Delete : 0);
+            var handle = Open(directory, share);
             directories.Add(handle);
             var info = Information(handle);
             if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || (info.Attributes & FileAttributes.Directory) == 0)
@@ -165,6 +211,16 @@ internal sealed class SaveDestination : IDisposable
     {
         // Recheck the leaf before the handle-relative rename; replacement never follows the leaf's reparse target.
         var candidate = directoryTarget ? Path : ExistingFile(Path, rejectHardLinks: true) ?? Path;
+        if (privateStorage)
+        {
+            var projects = storage + "\\projects";
+            if (!(directoryTarget && candidate.Equals(projects, StringComparison.OrdinalIgnoreCase)) &&
+                !candidate.StartsWith(projects + "\\", StringComparison.OrdinalIgnoreCase) ||
+                databases.Any(db => candidate.Equals(db, StringComparison.OrdinalIgnoreCase) ||
+                    candidate.StartsWith(db + "-", StringComparison.OrdinalIgnoreCase) ||
+                    directoryTarget && db.StartsWith(candidate + "\\", StringComparison.OrdinalIgnoreCase))) throw UnsafeDestination();
+            return;
+        }
         if (readOnly) return;
         if (candidate.Equals(storage, StringComparison.OrdinalIgnoreCase) || candidate.StartsWith(storage + "\\", StringComparison.OrdinalIgnoreCase) ||
             databases.Any(db => candidate.Equals(db, StringComparison.OrdinalIgnoreCase) || candidate.StartsWith(db + "-", StringComparison.OrdinalIgnoreCase)) ||
@@ -183,10 +239,62 @@ internal sealed class SaveDestination : IDisposable
             throw new IOException("Новая папка оказалась непустой. Её содержимое не изменялось.");
     }
 
-    public FileStream CreateTemporary(bool readWrite = false)
+    internal SafeFileHandle CreateRestoreStage()
+    {
+        RequireMoveFileSystem(parent);
+        return CreateDirectoryHandle(forMove: true);
+    }
+
+    internal void CreatePinnedRestoreDirectory() => directories.Add(CreateDirectoryHandle(forMove: false));
+
+    private SafeFileHandle CreateDirectoryHandle(bool forMove)
+    {
+        if (!directoryTarget || readOnly) throw new InvalidOperationException("Not a writable directory destination.");
+        var name = System.IO.Path.GetFileName(Path);
+        var bytes = checked((ushort)(name.Length * sizeof(char)));
+        var text = Marshal.StringToHGlobalUni(name);
+        var descriptor = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeString>());
+        try
+        {
+            Marshal.StructureToPtr(new UnicodeString { Length = bytes, MaximumLength = bytes, Buffer = text }, descriptor, false);
+            var attributes = new ObjectAttributes
+            {
+                Length = Marshal.SizeOf<ObjectAttributes>(), Root = parent.DangerousGetHandle(), Name = descriptor, Flags = 0x40 // OBJ_CASE_INSENSITIVE
+            };
+            const uint synchronize = 0x00100000, readAttributes = 0x80, listDirectory = 1, fileCreate = 2, directoryFile = 1, synchronousNonAlert = 0x20;
+            // No close/reopen between creation and rename.
+            var status = NtCreateFile(out var handle, synchronize | readAttributes | (forMove ? DeleteAccess : listDirectory), ref attributes, out _, IntPtr.Zero,
+                (uint)FileAttributes.Normal, FileShare.ReadWrite, fileCreate, directoryFile | synchronousNonAlert, IntPtr.Zero, 0);
+            if (status == 0 && !handle.IsInvalid) return handle;
+            handle.Dispose();
+            throw new IOException("Не удалось создать служебную папку восстановления.", new Win32Exception((int)RtlNtStatusToDosError(status)));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(descriptor);
+            Marshal.FreeHGlobal(text);
+        }
+    }
+
+    internal static void RejectRestoreStage(string directory)
+    {
+        static bool IsStage(string path) => path.Split('\\', '/').Any(part => part.StartsWith(RestoreStagePrefix, StringComparison.OrdinalIgnoreCase));
+        const string message = "Служебная папка незавершённого восстановления не открывается в журнале.";
+        if (IsStage(directory)) throw new InvalidOperationException(message);
+        if (!OperatingSystem.IsWindows()) return;
+        var entry = new DirectoryInfo(directory);
+        while (!entry.Exists && entry.Parent is { } parent) entry = parent;
+        using var handle = CreateFile(entry.FullName, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, OpenExisting,
+            BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid) throw new IOException("Не удалось проверить папку журнала.", new Win32Exception(Marshal.GetLastWin32Error()));
+        if (IsStage(Canonical(handle))) throw new InvalidOperationException(message);
+    }
+
+    public FileStream CreateTemporary(bool readWrite = false, string? temporaryName = null)
     {
         if (readOnly) throw new InvalidOperationException("Read-only source.");
-        var temporary = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!, Guid.NewGuid().ToString("N") + ".part");
+        var temporary = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!,
+            temporaryName is null ? Guid.NewGuid().ToString("N") + ".part" : FileStore.ValidateName(temporaryName));
         // DELETE access lets us rename/discard this exact open file without a close/reopen race.
         var handle = CreateFile(temporary, (readWrite ? GenericRead : 0) | GenericWrite | DeleteAccess, FileShare.None, IntPtr.Zero, CreateNew, OpenReparsePoint, IntPtr.Zero);
         if (handle.IsInvalid)
@@ -239,7 +347,7 @@ internal sealed class SaveDestination : IDisposable
                 var error = new Win32Exception((int)RtlNtStatusToDosError(status));
                 throw new IOException(directoryTarget
                     ? "Не удалось перенести папку без замены: назначение занято, папка используется или файловая система не поддерживает переименование. Ничего не перезаписывалось; повторите перенос. " + error.Message
-                    : "Не удалось заменить файл назначения.", error);
+                    : replaceIfExists ? "Не удалось заменить файл назначения." : "Не удалось сохранить файл без перезаписи. Выберите новое имя.", error);
             }
         }
         finally { Marshal.FreeHGlobal(buffer); }
@@ -334,6 +442,23 @@ internal sealed class SaveDestination : IDisposable
         public IntPtr Status;
         public UIntPtr Information;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString
+    {
+        public ushort Length, MaximumLength;
+        public IntPtr Buffer;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributes
+    {
+        public int Length;
+        public IntPtr Root, Name;
+        public uint Flags;
+        public IntPtr SecurityDescriptor, SecurityQualityOfService;
+    }
+    [DllImport("ntdll.dll")]
+    private static extern int NtCreateFile(out SafeFileHandle handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status,
+        IntPtr allocationSize, uint fileAttributes, FileShare share, uint disposition, uint options, IntPtr eaBuffer, uint eaLength);
     [DllImport("ntdll.dll")]
     private static extern int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status, IntPtr information, uint size, int informationClass);
     [DllImport("ntdll.dll")]

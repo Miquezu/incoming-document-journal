@@ -142,30 +142,31 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
         Assert.Equal(1, (await journal.History(new() { DocumentId = d.Id })).Total);
     }
 
-    [Fact] public async Task Offline_copy_is_durable_retries_into_the_sibling_after_restart_and_later_files_keep_sources()
+    [Fact] public async Task First_confirmation_waits_for_the_parent_and_later_files_keep_sources()
     {
-        var data = NewData(); var incomingRoot = Path.Combine(data.Root, "Сеть недоступна", "Зарегистрированная почта");
-        var outgoingRoot = Path.Combine(data.Root, "Сеть недоступна", "Исходящая почта");
+        var data = NewData(); var parent = Path.Combine(data.Root, "Сеть недоступна");
+        var outgoingRoot = Path.Combine(parent, "Исходящая почта");
         var source = Path.Combine(data.Root, "Письмо.bin"); await File.WriteAllBytesAsync(source, [1, 2, 255]); Guid id;
         using (var journal = new LocalJournal(data.Config))
         {
-            await journal.OpenLocal(); await journal.SetRegisteredMailRoot(incomingRoot);
+            await journal.OpenLocal(); await journal.SetRegisteredMailRoot(parent);
             var d = await journal.Save(null, Draft()); id = d.Id;
             await journal.Upload(id, d.Version, source); d = await journal.GetDocument(id);
             Assert.Equal(outgoingRoot, await journal.RegisteredMailRoot(true));
             Assert.NotNull(await journal.ConfirmSharedCopy(id, d.Version, outgoingRoot));
             Assert.False(Directory.Exists(outgoingRoot));
-            d = await journal.GetDocument(id); Assert.NotNull(d.SharedCopy!.LastError); Assert.Single(d.Attachments);
+            d = await journal.GetDocument(id); Assert.Null(d.SharedCopy); Assert.Single(d.Attachments);
             var download = Path.Combine(data.Root, "Локально.bin"); await journal.Download(id, d.Attachments[0].Id, download);
             Assert.Equal(new byte[] { 1, 2, 255 }, await File.ReadAllBytesAsync(download));
         }
         using var restarted = new LocalJournal(data.Config); await restarted.OpenLocal();
         Assert.False(Directory.Exists(outgoingRoot)); // Opening never touches the network or auto-retries.
-        Directory.CreateDirectory(incomingRoot);
-        Assert.Null(await restarted.RetrySharedCopy(id));
-        var loaded = await restarted.GetDocument(id); var folder = Folder(outgoingRoot, loaded);
+        Assert.False(Directory.Exists(parent)); Directory.CreateDirectory(parent);
+        var loaded = await restarted.GetDocument(id);
+        Assert.Null(await restarted.ConfirmSharedCopy(id, loaded.Version, outgoingRoot));
+        loaded = await restarted.GetDocument(id); var folder = Folder(outgoingRoot, loaded);
         Assert.Equal(Path.Combine(outgoingRoot, "2026", "01-1"), loaded.SharedCopy!.Folder);
-        Assert.False(loaded.SharedCopy.NeedsRetry); Assert.Empty(Directory.GetFileSystemEntries(incomingRoot));
+        Assert.False(loaded.SharedCopy.NeedsRetry); Assert.False(Directory.Exists(Path.Combine(parent, "Зарегистрированная почта")));
         await restarted.SetRegisteredMailRoot(Path.Combine(data.Root, "Другая папка"));
         Assert.Null(await restarted.Upload(id, loaded.Version, source)); loaded = await restarted.GetDocument(id);
         Assert.Equal(2, loaded.SharedCopy!.Copied); Assert.Equal(folder, loaded.SharedCopy.Folder);
@@ -178,7 +179,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
-        await journal.SetRegisteredMailRoot(incomingRoot); var root = await journal.RegisteredMailRoot(true);
+        await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(true);
         var d = await journal.Save(null, Draft());
         var wrongRoot = incomingRoot;
         Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, wrongRoot))).Status);
@@ -196,8 +197,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
         var data = NewData(); Guid id; string oldFolder; string target; byte[] marker;
         using (var journal = new LocalJournal(data.Config))
         {
-            await journal.OpenLocal(); var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
-            await journal.SetRegisteredMailRoot(incomingRoot); var root = await journal.RegisteredMailRoot(true);
+            await journal.OpenLocal(); await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(true);
             var d = await journal.Save(null, Draft()); id = d.Id;
             Assert.Null(await journal.ConfirmSharedCopy(id, d.Version, root)); oldFolder = Folder(root, d);
             marker = File.ReadAllBytes(Path.Combine(oldFolder, RegisteredMailStore.OwnerFile));

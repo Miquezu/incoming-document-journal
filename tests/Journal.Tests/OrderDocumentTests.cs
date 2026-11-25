@@ -103,14 +103,14 @@ public sealed class OrderDocumentTests(SqliteFixture f)
     [Fact] public async Task Sibling_copy_uses_a_separate_immutable_marker_and_never_claims_foreign_or_cross_section_folders()
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
-        var incoming = Path.Combine(data.Root, "Зарегистрированная почта");
-        await journal.SetRegisteredMailRoot(incoming);
+        var parent = Path.Combine(data.Root, "Почта");
+        await journal.SetRegisteredMailRoot(parent);
         var root = await journal.RegisteredMailRoot(order: true);
-        Assert.Equal(Path.Combine(data.Root, OrganizationOrder.Folder), root);
+        Assert.Equal(Path.Combine(parent, OrganizationOrder.Folder), root);
         var foreign = await journal.Save(null, Draft()); var folder = Path.Combine(root, "2026", "1");
-        Assert.NotNull(await journal.ConfirmSharedCopy(foreign.Id, foreign.Version, root)); Assert.False(Directory.Exists(root));
-        Directory.CreateDirectory(incoming); Directory.CreateDirectory(folder);
+        Assert.False(Directory.Exists(parent)); Directory.CreateDirectory(folder);
         var canary = Path.Combine(folder, "Чужое.txt"); await File.WriteAllTextAsync(canary, "Не менять");
+        Assert.NotNull(await journal.ConfirmSharedCopy(foreign.Id, foreign.Version, root));
         Assert.NotNull(await journal.RetrySharedCopy(foreign.Id)); Assert.Equal(new[] { canary }, Directory.GetFiles(folder));
         await using (var db = data.Source.CreateDbContext())
         {
@@ -135,6 +135,6 @@ public sealed class OrderDocumentTests(SqliteFixture f)
         Assert.Null(await journal.RetrySharedCopy(d.Id));
         Assert.Equal(new byte[] { 1, 2, 255 }, await File.ReadAllBytesAsync(Path.Combine(target, "Приказ.bin")));
         Assert.Equal(new byte[] { 1, 2, 255 }, await File.ReadAllBytesAsync(original));
-        Assert.Equal("Не менять", await File.ReadAllTextAsync(canary)); Assert.Empty(Directory.GetFileSystemEntries(incoming));
+        Assert.Equal("Не менять", await File.ReadAllTextAsync(canary)); Assert.False(Directory.Exists(Path.Combine(parent, "Зарегистрированная почта")));
     }
 }

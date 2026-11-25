@@ -11,68 +11,117 @@ namespace Journal.Data;
 internal sealed partial class RegisteredMailStore(Db source, FileStore files, string storageRoot)
 {
     internal const string OwnerFile = ".documentjournal-owner";
+    private const string IncomingFolder = "Зарегистрированная почта", OutgoingFolder = "Исходящая почта";
+
+    public async Task<string> Parent()
+    {
+        await using var db = source.CreateDbContext();
+        return await ReadParent(db);
+    }
 
     public async Task<string> Root(bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false)
     {
-        await using var db = source.CreateDbContext();
-        // Settings must still open for correction when a previous version saved an invalid incoming root.
-        var root = await db.RegisteredMailSettings.Where(s => s.Id == 1).Select(s => s.Root).SingleOrDefaultAsync() ?? "";
-        return tripOrder ? SiblingRoot(root, TripOrder.Folder) : order ? SiblingRoot(root, OrganizationOrder.Folder) : memo ? SiblingRoot(root, Memo.Folder) : outgoing ? SiblingRoot(root, "Исходящая почта") : root;
+        var parent = await Parent();
+        return parent.Length == 0 ? "" : Path.Combine(parent, Category(outgoing, memo, order, tripOrder));
     }
 
-    private static string SiblingRoot(string incomingRoot, string name)
+    private static string Category(bool outgoing, bool memo, bool order, bool tripOrder) =>
+        tripOrder ? TripOrder.Folder : order ? OrganizationOrder.Folder : memo ? Memo.Folder : outgoing ? OutgoingFolder : IncomingFolder;
+
+    private static async Task<string> ReadParent(JournalDbContext db)
     {
-        incomingRoot = IncomingRoot(incomingRoot);
-        if (incomingRoot.Length == 0) return "";
-        return Path.Combine(Path.GetDirectoryName(incomingRoot)!, name);
+        var root = await db.RegisteredMailSettings.Where(s => s.Id == 1).Select(s => s.Root).SingleOrDefaultAsync();
+        return ConfiguredParent(root);
     }
 
-    private static string IncomingRoot(string root)
+    private static string ConfiguredParent(string? root)
     {
-        root = string.IsNullOrWhiteSpace(root) ? "" : SaveDestination.SharedPath(root);
-        if (new[] { "Исходящая почта", Memo.Folder, OrganizationOrder.Folder, TripOrder.Folder }.Contains(Path.GetFileName(root), StringComparer.OrdinalIgnoreCase))
-            throw new ApiError(400, "Корень входящих не может быть самой папкой исходящих, записок или приказов. Выберите отдельную папку входящих.");
-        return root;
+        // Keep the SQLite representation and reuse a previous setting only when its layout already matches.
+        if (string.IsNullOrEmpty(root)) return "";
+        try
+        {
+            root = SaveDestination.SharedPath(root);
+            return IncomingFolder.Equals(Path.GetFileName(root), StringComparison.OrdinalIgnoreCase) ? ParentPath(Path.GetDirectoryName(root)!) : "";
+        }
+        catch (Exception ex) when (ex is ApiError or ArgumentException) { return ""; }
     }
 
-    public async Task SetRoot(string root, AuditActor actor)
+    private static string ParentPath(string parent)
     {
-        root = IncomingRoot(root);
+        if (string.IsNullOrWhiteSpace(parent)) return "";
+        parent = SaveDestination.SharedPath(parent, allowRoot: true);
+        RejectCategoryParent(parent);
+        return parent;
+    }
+
+    private static void RejectCategoryParent(string parent)
+    {
+        parent = parent.TrimEnd('\\');
+        var name = parent[(parent.LastIndexOf('\\') + 1)..]; // Path.GetFileName omits UNC share roots.
+        if (new[] { IncomingFolder, OutgoingFolder, Memo.Folder, OrganizationOrder.Folder, TripOrder.Folder }.Contains(name, StringComparer.OrdinalIgnoreCase))
+            throw new ApiError(400, "Выберите общую родительскую папку, а не папку одного из разделов.");
+    }
+
+    public async Task SetRoot(string parent, AuditActor actor)
+    {
+        parent = ParentPath(parent);
+        var root = parent.Length == 0 ? "" : Path.Combine(parent, IncomingFolder);
         await using var db = source.CreateDbContext();
         await using var tx = await db.Database.BeginTransactionAsync();
         var setting = await db.RegisteredMailSettings.FindAsync(1);
-        var before = setting?.Root ?? "";
+        var before = ConfiguredParent(setting?.Root);
+        if (before.Length == 0) before = setting?.Root ?? "";
         if (setting is null) db.RegisteredMailSettings.Add(setting = new RegisteredMailSetting());
         setting.Root = root;
-        db.AddAudit(actor, "Папка зарегистрированной почты", new { Before = before, After = root });
+        db.AddAudit(actor, "Папка зарегистрированной почты", new { Before = before, After = parent });
         await db.SaveChangesAsync(); await tx.CommitAsync();
     }
 
-    public async Task Confirm(Guid id, int version, string expectedRoot, AuditActor actor)
+    public async Task<string?> Confirm(Guid id, int version, string expectedRoot, AuditActor actor)
     {
-        await using var db = source.CreateDbContext();
-        await using var tx = await db.Database.BeginTransactionAsync();
-        var document = await DocumentStore.Read(db, id);
-        DocumentStore.CheckVersion(document, version);
         expectedRoot = string.IsNullOrWhiteSpace(expectedRoot) ? "" : SaveDestination.SharedPath(expectedRoot);
-        var incomingRoot = IncomingRoot(await db.RegisteredMailSettings.Where(s => s.Id == 1).Select(s => s.Root).SingleOrDefaultAsync() ?? "");
-        var root = document.IsTripOrder ? SiblingRoot(incomingRoot, TripOrder.Folder) : document.IsOrder ? SiblingRoot(incomingRoot, OrganizationOrder.Folder) : document.IsMemo ? SiblingRoot(incomingRoot, Memo.Folder) : document.IsOutgoing ? SiblingRoot(incomingRoot, "Исходящая почта") : incomingRoot;
-        if (!root.Equals(expectedRoot, StringComparison.Ordinal))
-            throw new ApiError(409, "Общая папка изменилась после показа пути. Проверьте новый путь и подтвердите копирование заново. Карточка сохранена локально.");
-        if (root.Length == 0) throw new ApiError(400, "Карточка уже сохранена локально. Сначала выберите папку «Зарегистрированная почта» в настройках, затем подтвердите копирование в карточке.");
-        var existing = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == id);
-        if (existing is not null && !existing.Root.Equals(expectedRoot, StringComparison.Ordinal))
-            throw new ApiError(409, "Карточка уже привязана к другому корню. Откройте её заново и проверьте путь; копирование по новому подтверждению не выполнялось.");
-        if (existing is null)
+        await using var db = source.CreateDbContext();
+        if ((await CheckConfirmation()).Bound) return null;
+
+        SaveDestination target;
+        try { target = OpenParentForCopy(expectedRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            var folder = new RegisteredMailFolder { DocumentId = id, Root = expectedRoot, Year = document.Year, Number = document.Number,
-                NomenclatureCode = document.NomenclatureCode, IsMemo = document.IsMemo, IsOrder = document.IsOrder, IsTripOrder = document.IsTripOrder,
-                SiblingSourceRoot = document.IsOutgoing || document.IsMemo || document.IsOrder || document.IsTripOrder ? incomingRoot : null };
-            db.RegisteredMailFolders.Add(folder);
-            db.AddAudit(actor, "Подтверждение общей копии", new { Folder = folder.Path }, document);
-            await db.SaveChangesAsync();
+            return "Не удалось проверить общую родительскую папку. Карточка не привязана: восстановите подключение или исправьте путь в настройках и подтвердите копирование заново. " + ex.Message;
         }
-        await tx.CommitAsync(); // Persist ownership and intent before touching the share.
+
+        using (target)
+        {
+            // Keep the verified parent pinned through commit, without waiting on SMB inside a SQLite write transaction.
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var (document, parent, bound) = await CheckConfirmation();
+            if (!bound)
+            {
+                var folder = new RegisteredMailFolder { DocumentId = id, Root = expectedRoot, Year = document.Year, Number = document.Number,
+                    NomenclatureCode = document.NomenclatureCode, IsMemo = document.IsMemo, IsOrder = document.IsOrder, IsTripOrder = document.IsTripOrder,
+                    SiblingSourceRoot = parent, ResolvedRoot = target.Path };
+                db.RegisteredMailFolders.Add(folder);
+                db.AddAudit(actor, "Подтверждение общей копии", new { Folder = folder.Path }, document);
+                await db.SaveChangesAsync();
+            }
+            await tx.CommitAsync(); // Persist ownership and intent before creating any copy folders.
+        }
+        return null;
+
+        async Task<(DocumentDetail Document, string Parent, bool Bound)> CheckConfirmation()
+        {
+            var document = await DocumentStore.Read(db, id);
+            DocumentStore.CheckVersion(document, version);
+            var parent = await ReadParent(db);
+            var root = parent.Length == 0 ? "" : Path.Combine(parent, Category(document.IsOutgoing, document.IsMemo, document.IsOrder, document.IsTripOrder));
+            if (!root.Equals(expectedRoot, StringComparison.Ordinal))
+                throw new ApiError(409, "Общая папка изменилась после показа пути. Проверьте новый путь и подтвердите копирование заново. Карточка сохранена локально.");
+            if (root.Length == 0) throw new ApiError(400, "Карточка уже сохранена локально. Сначала выберите общую родительскую папку в настройках, затем подтвердите копирование в карточке.");
+            var boundRoot = await db.RegisteredMailFolders.Where(f => f.DocumentId == id).Select(f => f.Root).SingleOrDefaultAsync();
+            if (boundRoot is not null && !boundRoot.Equals(expectedRoot, StringComparison.Ordinal))
+                throw new ApiError(409, "Карточка уже привязана к другому корню. Откройте её заново и проверьте путь; копирование по новому подтверждению не выполнялось.");
+            return (document, parent, boundRoot is not null);
+        }
     }
 
     public async Task<string?> TryCopy(Guid id, bool verifyCompleted, CancellationToken cancellationToken = default)
@@ -107,8 +156,8 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
                 throw new IOException("Номер/год или код исходящего отличаются от привязанной папки. Нужен отдельно подтверждённый план переноса/переименования: «Перенести папку…» на вкладке «Файлы». Прежняя папка и её файлы остаются на месте. Копирование остановлено.");
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromMinutes(15));
-            if ((document.IsOutgoing || document.IsMemo || document.IsOrder || document.IsTripOrder) && !Directory.Exists(folder.Root)) EnsureSiblingRoot(folder);
-            using var root = Safe(Path.Combine(folder.Root, ".documentjournal-probe")); // Root must already exist; never create a missing/mistyped share.
+            var category = Category(document.IsOutgoing, document.IsMemo, document.IsOrder, document.IsTripOrder);
+            using var root = OpenCopyRoot(folder, category);
             var resolvedRoot = Path.GetDirectoryName(root.Path)!;
             if (folder.ResolvedRoot is not null && !folder.ResolvedRoot.Equals(resolvedRoot, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Корневая папка теперь указывает на другой диск/ресурс. Копирование остановлено; восстановите прежнее подключение. Автоматического переноса нет.");
@@ -116,9 +165,11 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             // Persist before creating copy folders; null rules out a previously published source, even after a crash.
             await db.SaveChangesAsync();
             var yearPath = Path.Combine(resolvedRoot, folder.Year.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            Directory.CreateDirectory(yearPath);
+            EnsureCopyDirectory(yearPath);
             using var year = Safe(Path.Combine(yearPath, ".documentjournal-probe"), canonical: true);
-            var folderPath = Path.Combine(Path.GetDirectoryName(year.Path)!, Registration.Folder(folder.NomenclatureCode, folder.Number, folder.IsTripOrder));
+            if (!yearPath.Equals(Path.GetDirectoryName(year.Path), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Путь папки года изменился. Копирование остановлено.");
+            var folderPath = Path.Combine(yearPath, Registration.Folder(folder.NomenclatureCode, folder.Number, folder.IsTripOrder));
             await EnsureFolder(db, folder, folderPath, deadline.Token);
             using var ownerPath = Safe(Path.Combine(folderPath, OwnerFile), canonical: true);
             using var owner = ownerPath.OpenRead(exclusive: true) ?? throw ForeignFolder();
@@ -165,11 +216,44 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
 
     private SaveDestination Safe(string path, bool canonical = false) => new(path, source.DatabasePath, storageRoot, allowNetwork: true, canonical: canonical);
 
-    private void EnsureSiblingRoot(RegisteredMailFolder folder)
+    private SaveDestination OpenParentForCopy(string root)
+    {
+        var target = new SaveDestination(root, source.DatabasePath, storageRoot, allowNetwork: true, directoryTarget: true);
+        try { RejectCategoryParent(Path.GetDirectoryName(target.Path)!); return target; }
+        catch { target.Dispose(); throw; }
+    }
+
+    private SaveDestination OpenCopyRoot(RegisteredMailFolder folder, string category)
+    {
+        if (folder.SiblingSourceRoot is { } parent && Path.Combine(parent, category).Equals(folder.Root, StringComparison.Ordinal))
+        {
+            // Pin the existing parent before creating a single child; never recreate a missing resource.
+            using var target = OpenParentForCopy(folder.Root);
+            if (folder.ResolvedRoot is not null && !folder.ResolvedRoot.Equals(target.Path, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Корневая папка теперь указывает на другой диск/ресурс. Восстановите прежнее подключение.");
+            EnsureCopyDirectory(target.Path);
+            var root = Safe(Path.Combine(target.Path, ".documentjournal-probe"), canonical: true);
+            if (target.Path.Equals(Path.GetDirectoryName(root.Path), StringComparison.OrdinalIgnoreCase)) return root;
+            root.Dispose();
+            throw new IOException("Путь папки раздела изменился. Копирование остановлено.");
+        }
+
+        // Existing bindings keep their exact paths and original rules for creating an absent sibling.
+        if (category != IncomingFolder && !Directory.Exists(folder.Root)) EnsureSiblingRoot(folder, category);
+        return Safe(Path.Combine(folder.Root, ".documentjournal-probe"));
+    }
+
+    private static void EnsureCopyDirectory(string path)
+    {
+        if (Directory.Exists(path) || CreateDirectory(path, IntPtr.Zero)) return;
+        var error = Marshal.GetLastWin32Error();
+        if (error != 183) throw new IOException("Не удалось создать папку общей копии.", new Win32Exception(error));
+    }
+
+    private void EnsureSiblingRoot(RegisteredMailFolder folder, string name)
     {
         // Create only the agreed sibling, with the existing incoming root/ancestors pinned; never recreate a missing share.
-        var name = folder.IsTripOrder ? TripOrder.Folder : folder.IsOrder ? OrganizationOrder.Folder : folder.IsMemo ? Memo.Folder : "Исходящая почта";
-        if (folder.SiblingSourceRoot is null || !SiblingRoot(folder.SiblingSourceRoot, name).Equals(folder.Root, StringComparison.Ordinal))
+        if (folder.SiblingSourceRoot is null || !Path.Combine(Path.GetDirectoryName(SaveDestination.SharedPath(folder.SiblingSourceRoot))!, name).Equals(folder.Root, StringComparison.Ordinal))
             throw new IOException("Не подтверждён исходный корень соседней папки. Копирование остановлено.");
         using var incoming = Safe(Path.Combine(folder.SiblingSourceRoot, ".documentjournal-probe"));
         using var target = DirectoryDestination(folder.Root);
@@ -178,7 +262,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             throw new IOException("Соседняя папка теперь указывает на другой ресурс. Восстановите прежнее подключение.");
         if (folder.ResolvedRoot is not null && !folder.ResolvedRoot.Equals(target.Path, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Корневая папка теперь указывает на другой диск/ресурс. Восстановите прежнее подключение.");
-        Directory.CreateDirectory(target.Path);
+        EnsureCopyDirectory(target.Path);
     }
 
     private static byte[] Owner(RegisteredMailFolder folder)

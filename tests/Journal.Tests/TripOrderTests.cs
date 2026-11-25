@@ -216,14 +216,14 @@ public sealed class TripOrderTests(SqliteFixture f)
     [Fact] public async Task Confirmed_sibling_copy_keeps_its_own_marker_and_identity_through_correction_move_and_archive()
     {
         var data = await NewData(); using var journal = data.Journal;
-        var incoming = Path.Combine(data.Root, "Зарегистрированная почта");
-        await journal.SetRegisteredMailRoot(incoming); var root = await journal.RegisteredMailRoot(tripOrder: true);
-        Assert.Equal(Path.Combine(data.Root, TripOrder.Folder), root);
+        var parent = Path.Combine(data.Root, "Почта");
+        await journal.SetRegisteredMailRoot(parent); var root = await journal.RegisteredMailRoot(tripOrder: true);
+        Assert.Equal(Path.Combine(parent, TripOrder.Folder), root);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.SetRegisteredMailRoot(root))).Status);
         var foreign = await journal.Save(null, Draft()); var foreignPath = Path.Combine(root, "2026", "1-л");
-        Assert.NotNull(await journal.ConfirmSharedCopy(foreign.Id, foreign.Version, root)); Assert.False(Directory.Exists(root));
-        Directory.CreateDirectory(incoming); Directory.CreateDirectory(foreignPath);
+        Assert.False(Directory.Exists(parent)); Directory.CreateDirectory(foreignPath);
         var canary = Path.Combine(foreignPath, "Чужое.txt"); await File.WriteAllTextAsync(canary, "Не менять");
+        Assert.NotNull(await journal.ConfirmSharedCopy(foreign.Id, foreign.Version, root));
         Assert.NotNull(await journal.RetrySharedCopy(foreign.Id));
         Assert.Equal(new[] { canary }, Directory.GetFiles(foreignPath));
         await using (var db = data.Source.CreateDbContext())

@@ -12,6 +12,7 @@ public sealed class LocalJournal : IDisposable
     private static readonly Guid LocalActorId = new("6de8b317-2fe0-44b0-ac12-646cd1d7f555");
     private readonly DocumentStore documents;
     private readonly CustomerOrderStore customerOrders;
+    private readonly ProjectAttachmentStore projectAttachments;
     private readonly FileStore files;
     private readonly RegisteredMailStore registeredMail;
     private readonly string storageRoot;
@@ -43,6 +44,7 @@ public sealed class LocalJournal : IDisposable
         var storageConfig = new ConfigurationBuilder().AddConfiguration(config)
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Storage:Root"] = root }).Build();
         files = new FileStore(source, storageConfig);
+        projectAttachments = new ProjectAttachmentStore(source, files, storageRoot);
         registeredMail = new RegisteredMailStore(source, files, storageRoot);
     }
 
@@ -94,6 +96,25 @@ public sealed class LocalJournal : IDisposable
         WithActor(_ => customerOrders.Candidates(orderId, outgoing, text, page));
     public Task LinkCustomerOrderDocument(Guid orderId, Guid documentId) => WithActor(_ => customerOrders.Link(orderId, documentId));
     public Task UnlinkCustomerOrderDocument(Guid orderId, Guid documentId) => WithActor(_ => customerOrders.Unlink(orderId, documentId));
+    public Task<List<CustomerOrderAttachmentInfo>> ProjectAttachments(Guid orderId) => WithActor(_ => projectAttachments.List(orderId));
+    public Task<CustomerOrderAttachmentInfo> UploadProjectAttachment(Guid orderId, string path) => WithActor(async actor =>
+    {
+        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        return await projectAttachments.Upload(orderId, Path.GetFileName(path), input, input.Length, actor, deadline.Token);
+    });
+    public Task DownloadProjectAttachment(Guid orderId, Guid fileId, string destination) => WithActor(async _ =>
+    {
+        var file = await projectAttachments.Read(orderId, fileId);
+        await using var input = file.Stream;
+        await WriteFile(input, destination, TimeSpan.FromMinutes(15), stopping.Token, replaceIfExists: false);
+    });
+    public Task<CustomerOrderAttachmentInfo> CopyProjectAttachment(Guid orderId, Guid fileId, Guid expectedRevision, string? folder) =>
+        WithActor(_ => projectAttachments.Copy(orderId, fileId, expectedRevision, folder));
+    public Task<CustomerOrderAttachmentInfo> SetProjectAttachmentDate(Guid orderId, Guid fileId, Guid expectedRevision, DateOnly? date) =>
+        WithActor(_ => projectAttachments.SetDate(orderId, fileId, expectedRevision, date));
+    public Task DeleteProjectAttachment(Guid orderId, Guid fileId, Guid expectedRevision) =>
+        WithActor(actor => projectAttachments.Delete(orderId, fileId, expectedRevision, actor));
     public Task<long> NextRegistrationNumber(int year, bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false) =>
         WithActor(_ => documents.NextRegistrationNumber(year, outgoing, memo, order, tripOrder));
     public Task<DocumentDetail> Save(Guid? id, DocumentWrite value) => WithActor(actor => documents.Save(id, value, actor));
@@ -105,11 +126,12 @@ public sealed class LocalJournal : IDisposable
     public Task<List<DocumentRow>> Rows(DocumentFilter filter) => WithActor(async _ => (await documents.Search(filter, true)).Items);
     public Task SaveEmployee(Guid? id, EmployeeWrite value) => WithActor(actor => documents.SaveEmployee(id ?? Guid.NewGuid(), value, id is null, actor));
     public Task<string> RegisteredMailRoot(bool outgoing = false, bool memo = false, bool order = false, bool tripOrder = false) => WithActor(_ => registeredMail.Root(outgoing, memo, order, tripOrder));
-    public Task SetRegisteredMailRoot(string root) => WithActor(actor => registeredMail.SetRoot(root, actor));
+    public Task<string> RegisteredMailParent() => WithActor(_ => registeredMail.Parent());
+    public Task SetRegisteredMailRoot(string parent) => WithActor(actor => registeredMail.SetRoot(parent, actor));
     public Task<string?> ConfirmSharedCopy(Guid id, int version, string expectedRoot) => WithActor(async actor =>
     {
-        await registeredMail.Confirm(id, version, expectedRoot, actor);
-        return await registeredMail.TryCopy(id, verifyCompleted: false);
+        return await registeredMail.Confirm(id, version, expectedRoot, actor)
+            ?? await registeredMail.TryCopy(id, verifyCompleted: false);
     });
     public Task<string?> RetrySharedCopy(Guid id) => WithActor(_ => registeredMail.TryCopy(id, verifyCompleted: true));
     public Task<string?> MoveSharedFolder(Guid id, SharedFolderMove value) => WithActor(actor => registeredMail.Move(id, value, actor));
@@ -146,11 +168,13 @@ public sealed class LocalJournal : IDisposable
         await WriteFile(input, destination, TimeSpan.FromMinutes(15));
     });
 
-    internal async Task WriteFile(Stream input, string destination, TimeSpan timeout, CancellationToken ct = default)
+    internal async Task WriteFile(Stream input, string destination, TimeSpan timeout, CancellationToken ct = default, bool replaceIfExists = true)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
         using var safe = new SaveDestination(destination, DatabasePath, storageRoot);
+        if (!replaceIfExists && safe.FileExisted)
+            throw new IOException("Файл назначения уже существует. Выберите новое имя.");
         try
         {
             await using var output = safe.CreateTemporary();
@@ -159,9 +183,10 @@ public sealed class LocalJournal : IDisposable
             {
                 await input.CopyToAsync(output, deadline.Token);
                 await output.FlushAsync(deadline.Token);
+                if (!replaceIfExists) output.Flush(flushToDisk: true);
                 deadline.Token.ThrowIfCancellationRequested();
                 safe.Validate();
-                safe.Commit(output.SafeFileHandle);
+                safe.Commit(output.SafeFileHandle, replaceIfExists);
                 committed = true;
             }
             finally { if (!committed) SaveDestination.Discard(output.SafeFileHandle); }

@@ -14,8 +14,8 @@ public class SharedCopyFilterClientTests
     {
         using var data = new ClientDatabase(); var journal = data.Journal;
         await journal.SaveEmployee(null, new("Автор", true)); var staff = await journal.Employees();
-        var incoming = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Зарегистрированная почта");
-        Directory.CreateDirectory(incoming); await journal.SetRegisteredMailRoot(incoming);
+        var parent = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Почта");
+        Directory.CreateDirectory(parent); await journal.SetRegisteredMailRoot(parent);
         var documents = new List<DocumentDetail>();
         for (var i = 0; i < 4; i++)
         {

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Journal.Contracts;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -58,10 +59,17 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
                     foreach (var attachment in attachments)
                     {
                         ct.ThrowIfCancellationRequested();
-                        using var safe = new SaveDestination(files.Resolve(attachment.Key), source.DatabasePath, storageRoot, readOnly: true);
-                        using var input = safe.OpenRead() ?? throw new InvalidDataException($"Отсутствует локальное вложение: {attachment.Key}. Копия не создана.");
+                        using var safe = new SaveDestination(files.Resolve(attachment.Key), source.DatabasePath, storageRoot, readOnly: true,
+                            privateStorage: attachment.Hash is not null);
+                        using var input = (attachment.LocalIdentity is null ? safe.OpenRead() : safe.OpenProjectCopy(exclusive: false))
+                            ?? throw new InvalidDataException($"Отсутствует локальное вложение: {attachment.Key}. Копия не создана.");
                         if (input.Length != attachment.Size) throw new InvalidDataException($"Размер вложения не совпадает с БД: {attachment.Key}.");
-                        entries.Add(Add(zip, "files/" + attachment.Key, input, attachment.Size, ct));
+                        if (attachment.LocalIdentity is { } identity && !ProjectShare.MatchesIdentity(input.SafeFileHandle, identity))
+                            throw new InvalidDataException($"Идентификатор вложения проекта не совпадает с БД: {attachment.Key}.");
+                        var entry = Add(zip, "files/" + attachment.Key, input, attachment.Size, ct);
+                        if (attachment.Hash is not null && entry.Sha256 != attachment.Hash)
+                            throw new InvalidDataException($"SHA-256 вложения проекта не совпадает с БД: {attachment.Key}.");
+                        entries.Add(entry);
                     }
                     var manifest = new BackupManifest(1, created, entries);
                     ValidateManifest(manifest);
@@ -111,65 +119,123 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
         using var zip = new ZipArchive(bounded, ZipArchiveMode.Read);
         var manifest = ReadManifest(zip, bounded, ct); // Reject paths/duplicates/unknown entries before creating any output.
         var localDestination = Db.LocalPath(destination, Environment.CurrentDirectory);
+        SaveDestination.RejectRestoreStage(localDestination);
         if (manifest.Files.Sum(e => e.Length) + 4096 > new DriveInfo(Path.GetPathRoot(localDestination)!).AvailableFreeSpace)
             throw new IOException("Недостаточно свободного места для изолированного восстановления.");
         using var target = new SaveDestination(destination, source.DatabasePath, storageRoot, directoryTarget: true);
-        target.CreateNewDirectory(); // Even a pre-existing empty directory is refused, never merged.
+        if (File.Exists(target.Path) || Directory.Exists(target.Path))
+            throw new IOException("Нужна новая, ещё не существующая папка. Существующие папки не используются и не изменяются.");
+        var stageName = SaveDestination.RestoreStagePrefix + Guid.NewGuid().ToString("N");
+        using var stage = new SaveDestination(Path.Combine(Path.GetDirectoryName(target.Path)!, stageName),
+            source.DatabasePath, storageRoot, canonical: true, directoryTarget: true);
+        using var lease = stage.CreateRestoreStage();
         try
         {
-            var database = Path.Combine(target.Path, "journal.db");
-            using (var output = new FileStream(database, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                VerifyEntry(zip, manifest.Files.Single(e => e.Path == "journal.db"), output, ct);
-                output.Flush(flushToDisk: true);
-            }
-            var attachments = ValidateDatabase(database, ct);
-            var expected = attachments.ToDictionary(a => "files/" + a.Key, a => a.Size, StringComparer.Ordinal);
-            if (manifest.Files.Count != expected.Count + 1 || manifest.Files.Where(e => e.Path != "journal.db")
-                .Any(e => !expected.TryGetValue(e.Path, out var size) || size != e.Length))
-                throw new InvalidDataException("Состав вложений архива не совпадает с SQLite. Восстановление отклонено.");
-            using var storage = new SaveDestination(Path.Combine(target.Path, "files"), source.DatabasePath, storageRoot, canonical: true, directoryTarget: true);
-            storage.CreateNewDirectory();
-            foreach (var group in manifest.Files.Where(e => e.Path.StartsWith("files/", StringComparison.Ordinal)).GroupBy(e => e.Path.Split('/')[1], StringComparer.OrdinalIgnoreCase))
-            {
-                using var folder = new SaveDestination(Path.Combine(storage.Path, group.Key), source.DatabasePath, storageRoot, canonical: true, directoryTarget: true);
-                folder.CreateNewDirectory();
-                foreach (var entry in group)
-                {
-                    using var output = new FileStream(Path.Combine(folder.Path, entry.Path.Split('/')[2]), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    VerifyEntry(zip, entry, output, ct);
-                    output.Flush(flushToDisk: true);
-                }
-            }
+            var result = ExtractRestore(zip, manifest, stage.Path, destination, ct);
             ct.ThrowIfCancellationRequested();
-            var verified = DateTimeOffset.UtcNow;
-            using (var marker = new SaveDestination(Path.Combine(target.Path, "RESTORE-VERIFIED.txt"), source.DatabasePath, storageRoot, canonical: true))
-            using (var output = marker.CreateTemporary())
-            {
-                var published = false;
-                try
-                {
-                    var text = $"Изолированное восстановление проверено: {verified:O}\nСнимок: {manifest.CreatedAtUtc:O}\nВложений: {attachments.Count}\n" +
-                        "Рабочие данные и конфигурация приложения не изменялись. Эта папка не подключена к приложению.\n" +
-                        "Внешние общие папки не копировались и не проверялись; их исторические пути/планы остались в SQLite.\n" +
-                        "Не запускайте восстановленную БД параллельно с рабочей. Переход и общие папки требуют отдельного решения администратора.\n";
-                    output.Write(Encoding.UTF8.GetBytes(text)); output.Flush(flushToDisk: true);
-                    marker.Validate(); marker.Commit(output.SafeFileHandle, replaceIfExists: false);
-                    published = true;
-                }
-                finally { if (!published) SaveDestination.Discard(output.SafeFileHandle); }
-            }
-            return new(destination, manifest.CreatedAtUtc, verified, attachments.Count);
+            target.Commit(lease, replaceIfExists: false);
+            return result;
         }
         catch (Exception ex)
         {
             // Retain incomplete output for inspection; deleting or replacing user data is never a recovery step.
-            throw new InvalidDataException($"Восстановление НЕ завершено. Новая папка «{destination}» может содержать неполные данные; не используйте её. " +
-                "Она не удалялась. Рабочие данные и архив не изменялись.\n" + ex.Message, ex);
+            throw new InvalidDataException($"Восстановление НЕ завершено. Назначение не заменено. Служебная папка «{stageName}» оставлена для разбора и не открывается в журнале. " +
+                "Рабочие данные и архив не изменялись.\n" + ex.Message, ex);
         }
     }
 
-    private List<(string Key, long Size)> ValidateDatabase(string path, CancellationToken ct)
+    private BackupResult ExtractRestore(ZipArchive zip, BackupManifest manifest, string stage, string destination, CancellationToken ct)
+    {
+        var database = Path.Combine(stage, "journal.db");
+        using var safeDatabase = new SaveDestination(database, source.DatabasePath, storageRoot, canonical: true, restoreStage: stage);
+        using var rawDatabase = new FileStream(database, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        VerifyEntry(zip, manifest.Files.Single(e => e.Path == "journal.db"), rawDatabase, ct);
+        rawDatabase.Flush(flushToDisk: true);
+        using var databaseLease = safeDatabase.OpenRead(shareWrite: true) ?? throw new InvalidDataException("Не удалось закрепить восстановленную SQLite.");
+        rawDatabase.Dispose();
+        var attachments = ValidateDatabase(database, ct);
+        var expected = attachments.ToDictionary(a => "files/" + a.Key, StringComparer.Ordinal);
+        if (manifest.Files.Count != expected.Count + 1 || manifest.Files.Where(e => e.Path != "journal.db")
+            .Any(e => !expected.TryGetValue(e.Path, out var file) || file.Size != e.Length ||
+                file.Hash is not null && !e.Sha256.Equals(file.Hash, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Состав вложений архива не совпадает с SQLite. Восстановление отклонено.");
+
+        using var storage = RestoreDirectory(Path.Combine(stage, "files"), stage);
+        using var projects = attachments.Any(a => a.LocalIdentity is not null) ? RestoreDirectory(Path.Combine(storage.Path, "projects"), stage) : null;
+        using (var restored = Connection(database, SqliteOpenMode.ReadWrite))
+        {
+            restored.Open();
+            using var tx = restored.BeginTransaction(deferred: false);
+            using var update = restored.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = $"""
+                UPDATE customer_order_attachments
+                SET local_identity=$identity, revision=$revision,
+                    copy_state=CASE WHEN copy_state={(int)ProjectAttachmentState.Local} THEN copy_state
+                                    ELSE {(int)ProjectAttachmentState.Detached} END,
+                    root=NULL, directory_identity=NULL, copy_identity=NULL, stage_name=NULL,
+                    copy_error=NULL
+                WHERE storage_key=$key;
+                """;
+            var key = update.Parameters.Add("$key", SqliteType.Text);
+            var identity = update.Parameters.Add("$identity", SqliteType.Text);
+            var revision = update.Parameters.Add("$revision", SqliteType.Text);
+            foreach (var group in manifest.Files.Where(e => e.Path.StartsWith("files/", StringComparison.Ordinal))
+                .GroupBy(e => e.Path[6..e.Path.LastIndexOf('/')], StringComparer.OrdinalIgnoreCase))
+            {
+                using var folder = RestoreDirectory(Path.Combine(storage.Path, group.Key), stage);
+                foreach (var entry in group)
+                {
+                    var project = expected[entry.Path].LocalIdentity is not null;
+                    using var blob = new SaveDestination(Path.Combine(folder.Path, Path.GetFileName(entry.Path)),
+                        source.DatabasePath, storageRoot, canonical: true, restoreStage: stage);
+                    using var output = blob.CreateTemporary(readWrite: project);
+                    var committed = false;
+                    try
+                    {
+                        VerifyEntry(zip, entry, output, ct);
+                        output.Flush(flushToDisk: true);
+                        if (project)
+                        {
+                            key.Value = entry.Path[6..];
+                            identity.Value = ProjectShare.CaptureIdentity(output.SafeFileHandle, create: true);
+                            revision.Value = Guid.NewGuid();
+                            if (update.ExecuteNonQuery() != 1) throw new InvalidDataException("Не удалось обновить идентификатор восстановленного вложения проекта.");
+                        }
+                        blob.Commit(output.SafeFileHandle, replaceIfExists: false);
+                        committed = true;
+                    }
+                    finally { if (!committed) SaveDestination.Discard(output.SafeFileHandle); }
+                }
+            }
+            using var clear = restored.CreateCommand();
+            clear.Transaction = tx;
+            clear.CommandText = "DELETE FROM file_deletions WHERE storage_key GLOB 'projects/*';";
+            clear.ExecuteNonQuery(); // No queued project blob was included in the archive; its source ID cannot authorize a restore-side delete.
+            ct.ThrowIfCancellationRequested();
+            tx.Commit();
+        }
+        var verified = DateTimeOffset.UtcNow;
+        var text = $"Изолированное восстановление проверено: {verified:O}\nСнимок: {manifest.CreatedAtUtc:O}\nВложений: {attachments.Count}\n" +
+            "Рабочие данные и конфигурация приложения не изменялись. Эта папка не подключена к приложению.\n" +
+            "Внешние папки не копировались и не проверялись. Планы внешних копий проектов сняты.\n" +
+            "Не запускайте восстановленную БД параллельно с рабочей. Переход и общие папки требуют отдельного решения администратора.\n";
+        using (var output = new FileStream(Path.Combine(stage, "RESTORE-VERIFIED.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            output.Write(Encoding.UTF8.GetBytes(text));
+            output.Flush(flushToDisk: true);
+        }
+        return new(destination, manifest.CreatedAtUtc, verified, attachments.Count);
+    }
+
+    private SaveDestination RestoreDirectory(string path, string stage)
+    {
+        var directory = new SaveDestination(path, source.DatabasePath, storageRoot, canonical: true, directoryTarget: true, restoreStage: stage);
+        try { directory.CreatePinnedRestoreDirectory(); return directory; }
+        catch { directory.Dispose(); throw; }
+    }
+
+    private List<(string Key, long Size, string? Hash, string? LocalIdentity)> ValidateDatabase(string path, CancellationToken ct)
     {
         using (var header = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
@@ -195,35 +261,52 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
             Strings(connection, "SELECT Id FROM __EFMigrationsLock LIMIT 1;").Count != 0)
             throw new InvalidDataException("SQLite повреждена, содержит нарушенные ссылки или незавершённую блокировку миграций.");
         guard.RequireInvariants();
-        var attachments = new List<(string Key, long Size)>();
+        var attachments = new List<(string Key, long Size, string? Hash, string? LocalIdentity)>();
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT storage_key, size, document_id, id, file_name FROM attachments;";
+            command.CommandText = """
+                SELECT storage_key, size, document_id, id, file_name, NULL, NULL FROM attachments
+                UNION ALL
+                SELECT storage_key, size, order_id, id, file_name, hash, local_identity FROM customer_order_attachments;
+                """;
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
                 guard.CheckBudget();
-                var key = FileStore.ValidateKey(reader.GetString(0));
+                var hash = reader.IsDBNull(5) ? null : reader.GetString(5);
+                var identity = reader.IsDBNull(6) ? null : reader.GetString(6);
+                var storageKey = reader.GetString(0);
+                var key = FileStore.ValidateKey(hash is null ? storageKey : storageKey.StartsWith(FileStore.ProjectPrefix, StringComparison.Ordinal)
+                    ? storageKey[FileStore.ProjectPrefix.Length..] : "");
                 var size = reader.GetInt64(1);
-                if (size < 0 || size > 10 * GiB || !keys.Add(key) || Guid.ParseExact(key[..32], "N") != reader.GetGuid(2) ||
-                    Guid.ParseExact(key[33..], "N") != reader.GetGuid(3))
+                if (size < 0 || size > 10 * GiB || !keys.Add(storageKey) || Guid.ParseExact(key[..32], "N") != reader.GetGuid(2) ||
+                    Guid.ParseExact(key[33..], "N") != reader.GetGuid(3) || hash is not null &&
+                    (key != $"{reader.GetGuid(2):N}/{reader.GetGuid(3):N}" || !ProjectShare.UpperHex(hash, 64) ||
+                        identity is null || !ProjectShare.UpperHex(identity, 80)))
                     throw new InvalidDataException("Повреждены ссылки/размеры локальных вложений.");
                 FileStore.ValidateName(reader.GetString(4));
-                attachments.Add((key, size));
+                attachments.Add((storageKey, size, hash, identity));
                 if (attachments.Count > MaxAttachments) throw new InvalidDataException("В копии поддерживается не более 100000 вложений.");
             }
         }
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = $"SELECT storage_key FROM file_deletions LIMIT {MaxAttachments + 1};";
+            command.CommandText = $"SELECT storage_key, local_identity, local_hash, local_size FROM file_deletions LIMIT {MaxAttachments + 1};";
             using var reader = command.ExecuteReader();
             var count = 0;
             while (reader.Read())
             {
                 guard.CheckBudget();
                 if (++count > MaxAttachments) throw new InvalidDataException("Слишком большая очередь удаления в копии.");
-                if (keys.Contains(FileStore.ValidateKey(reader.GetString(0)))) throw new InvalidDataException("Очередь удаления пересекается с действующими вложениями.");
+                var key = FileStore.ValidateBlobKey(reader.GetString(0));
+                if (keys.Contains(key)) throw new InvalidDataException("Очередь удаления пересекается с действующими вложениями.");
+                if (key.StartsWith(FileStore.ProjectPrefix, StringComparison.Ordinal)
+                    ? reader.IsDBNull(1) || !ProjectShare.UpperHex(reader.GetString(1), 80) ||
+                      reader.IsDBNull(2) || !ProjectShare.UpperHex(reader.GetString(2), 64) ||
+                      reader.IsDBNull(3) || reader.GetInt64(3) is < 0 or > 10 * GiB
+                    : !reader.IsDBNull(1) || !reader.IsDBNull(2) || !reader.IsDBNull(3))
+                    throw new InvalidDataException("Повреждён план в очереди удаления файлов.");
             }
         }
         guard.CheckBudget();
@@ -273,7 +356,7 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
             if (entry.Path != "journal.db")
             {
                 if (!entry.Path.StartsWith("files/", StringComparison.Ordinal)) throw new InvalidDataException("Недопустимый путь в архиве.");
-                FileStore.ValidateKey(entry.Path[6..]);
+                FileStore.ValidateBlobKey(entry.Path[6..]);
             }
             total += entry.Length;
             if (total > MaxTotalBytes) throw new InvalidDataException("Копия превышает поддерживаемый объём 1 ТиБ.");

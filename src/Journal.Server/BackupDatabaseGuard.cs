@@ -136,6 +136,8 @@ internal sealed class BackupDatabaseGuard : IDisposable
         if (type == typeof(DateTimeOffset) && storeType == "INTEGER" && converter is UtcTicksConverter)
             return value => value is long ticks && ticks >= 0 && ticks <= DateTimeOffset.MaxValue.UtcTicks &&
                 converter.ConvertFromProvider(value) is DateTimeOffset;
+        if (type == typeof(ProjectAttachmentState) && storeType == "INTEGER")
+            return value => value is long number && number is >= (int)ProjectAttachmentState.Local and <= (int)ProjectAttachmentState.Detached;
         if (converter is null)
         {
             if (storeType == "INTEGER")
@@ -278,6 +280,26 @@ internal sealed class BackupDatabaseGuard : IDisposable
                 WHERE d.is_memo<>0 OR d.is_order<>0 OR d.is_trip_order<>0 LIMIT 1;
             """;
         if (command.ExecuteScalar() is not null) throw new InvalidDataException("К проекту привязан документ из неподдерживаемого раздела.");
+        command.CommandText = """
+            SELECT root, directory_identity, stage_name, copy_identity
+                FROM customer_order_attachments WHERE copy_identity IS NOT NULL;
+            """;
+        using var copies = command.ExecuteReader();
+        while (copies.Read())
+        {
+            CheckBudget();
+            var root = copies.GetString(0);
+            var directory = copies.GetString(1);
+            var separator = directory.LastIndexOf('|');
+            var stage = copies.GetString(2);
+            if (root.Length > 32767 || root.StartsWith(@"\\", StringComparison.Ordinal) || SaveDestination.SharedPath(root) != root ||
+                separator < 0 || directory.Length != separator + 26 ||
+                !directory.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) || directory[separator + 9] != ':' ||
+                !ProjectShare.UpperHex(directory.Substring(separator + 1, 8), 8) || !ProjectShare.UpperHex(directory[(separator + 10)..], 16) ||
+                !ProjectShare.IsStageName(stage) ||
+                !ProjectShare.UpperHex(copies.GetString(3), 80))
+                throw new InvalidDataException("Повреждён план общей копии вложения проекта.");
+        }
         CheckBudget();
     }
 

@@ -107,7 +107,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         {
             Assert.Equal(5, await db.Documents.CountAsync()); Assert.False(await db.Documents.AnyAsync(d => d.Id == newer.Id));
             Assert.Equal(history, await db.Audit.LongCountAsync());
-            Assert.Equal(shared, (await db.RegisteredMailSettings.SingleAsync()).Root);
+            Assert.Equal(Path.Combine(shared, "Зарегистрированная почта"), (await db.RegisteredMailSettings.SingleAsync()).Root);
             Assert.Equal(1, (await db.AnnualCounters.SingleAsync()).LastNumber);
             Assert.Equal(1, (await db.OutgoingAnnualCounters.SingleAsync()).LastNumber);
             Assert.Equal(1, (await db.MemoAnnualCounters.SingleAsync()).LastNumber);
@@ -197,7 +197,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                 var dbPath = Path.Combine(data.Root, "unknown.db"); await File.WriteAllBytesAsync(dbPath, entries["journal.db"]);
                 using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
                 {
-                    db.Open(); using var command = db.CreateCommand();
+                    db.Open(); UnicodeSqliteInterceptor.Configure(db);
+                    using var command = db.CreateCommand();
                     if (kind is "unreserved-data" or "missing-counter-data" or "invalid-kind-data" or "wrong-customer-order-section")
                         Assert.Equal(SQLitePCL.raw.SQLITE_OK, SQLitePCL.raw.sqlite3_db_config(db.Handle!, SQLitePCL.raw.SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, out _));
                     command.CommandText = kind switch
@@ -219,10 +220,9 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                         "unreserved-data" => "DELETE FROM registration_reservations;",
                         "missing-counter-data" => "DELETE FROM annual_counters;",
                         "invalid-kind-data" => "UPDATE documents SET nomenclature_code='07';",
-                        "previous-schema" => """
-                            DROP TABLE customer_order_documents;
-                            DROP TABLE customer_orders;
-                            DELETE FROM __EFMigrationsHistory WHERE MigrationId='20261119125247_CustomerOrders';
+                         "previous-schema" => """
+                             ALTER TABLE customer_order_attachments DROP COLUMN file_date;
+                             DELETE FROM __EFMigrationsHistory WHERE MigrationId='20261123122301_ProjectAttachmentDates';
                             """,
                         "wrong-customer-order-section" => "UPDATE customer_order_documents SET document_id=(SELECT id FROM documents WHERE is_order=1);",
                         "missing-customer-order-trigger" => "DROP TRIGGER validate_customer_order_document_insert;",
@@ -270,6 +270,14 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         if (kind == "wrong-customer-order-section") Assert.Contains("неподдерживаемого раздела", failure.Message);
         if (kind is "previous-schema" or "missing-customer-order-trigger") Assert.Contains("Схема SQLite", failure.Message);
         if (kind == "orphan-customer-order-link") Assert.Contains("нарушенные ссылки", failure.Message);
+        if (kind == "file-hash")
+        {
+            var stage = Assert.Single(Directory.GetDirectories(data.Root, SaveDestination.RestoreStagePrefix + "*"));
+            Assert.True(File.Exists(Path.Combine(stage, "journal.db")));
+            Assert.False(File.Exists(Path.Combine(stage, "RESTORE-VERIFIED.txt")));
+            Assert.Throws<InvalidOperationException>(() => new Db("Data Source=journal.db", stage));
+            Assert.False(Directory.Exists(destination));
+        }
         Assert.False(File.Exists(Path.Combine(destination, "RESTORE-VERIFIED.txt")));
         Assert.False(File.Exists(Path.Combine(data.Root, "escape")));
         Assert.Equal(archiveBefore, File.ReadAllBytes(damaged)); Assert.Equal(dbBefore, ReadShared(data.Source.DatabasePath));
@@ -379,6 +387,23 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
             Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(path));
         }
         finally { SaveDestination.Discard(temporary.SafeFileHandle); }
+    }
+
+    [Fact] public void Restore_publication_does_not_replace_a_directory_created_during_extraction()
+    {
+        var data = NewJournal(); using var journal = data.Journal;
+        var destination = Path.Combine(data.Root, "late-restore");
+        using var target = new SaveDestination(destination, data.Source.DatabasePath, data.Config["Storage:Root"]!, directoryTarget: true);
+        var stagePath = Path.Combine(data.Root, SaveDestination.RestoreStagePrefix + Guid.NewGuid().ToString("N"));
+        using var stage = new SaveDestination(stagePath, data.Source.DatabasePath, data.Config["Storage:Root"]!, directoryTarget: true);
+        using var lease = stage.CreateRestoreStage();
+        Assert.Throws<IOException>(() => Directory.Move(stagePath, stagePath + "_moved"));
+        Assert.False(Directory.Exists(destination));
+        Directory.CreateDirectory(destination);
+        File.WriteAllBytes(Path.Combine(destination, "canary"), [42]);
+        Assert.Throws<IOException>(() => target.Commit(lease, replaceIfExists: false));
+        Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(Assert.Single(Directory.GetFiles(destination))));
+        Assert.True(Directory.Exists(stagePath));
     }
 
     [Fact] public async Task Restore_does_not_need_to_initialize_or_even_open_a_damaged_live_database()
@@ -515,6 +540,10 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
     [Fact] public async Task Every_mapped_scalar_column_is_validated_including_legacy_and_nullable_columns()
     {
         var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal(); await SeedValueTables(data);
+        var project = Assert.Single((await journal.SearchCustomerOrders()).Items);
+        var input = Path.Combine(data.Root, "project-scalar.bin");
+        await File.WriteAllBytesAsync(input, [1]);
+        await journal.UploadProjectAttachment(project.Id, input);
         var original = Path.Combine(data.Root, "all-columns.journalbackup"); await journal.CreateBackup(original);
         var path = Path.Combine(data.Root, "all-columns.db"); MutateValues(ReadZip(original), path, "");
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()); connection.Open();

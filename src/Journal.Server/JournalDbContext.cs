@@ -34,6 +34,7 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
     public DbSet<RegisteredMailFolder> RegisteredMailFolders => Set<RegisteredMailFolder>();
     internal DbSet<CustomerOrder> CustomerOrders => Set<CustomerOrder>();
     internal DbSet<CustomerOrderDocument> CustomerOrderDocuments => Set<CustomerOrderDocument>();
+    internal DbSet<CustomerOrderAttachment> CustomerOrderAttachments => Set<CustomerOrderAttachment>();
     private static readonly JsonSerializerOptions AuditJson = new() { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
 
     protected override void ConfigureConventions(ModelConfigurationBuilder builder) =>
@@ -301,6 +302,23 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.HasOne<CustomerOrder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne(x => x.Document).WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
         });
+        model.Entity<CustomerOrderAttachment>(e =>
+        {
+            e.ToTable("customer_order_attachments", t =>
+            {
+                t.HasCheckConstraint("project_attachment_size", "size BETWEEN 0 AND 10737418240");
+                t.HasCheckConstraint("project_attachment_hash", "length(hash) = 64 AND hash NOT GLOB '*[^0-9A-F]*'");
+                t.HasCheckConstraint("project_attachment_local_identity", "length(local_identity) = 80 AND local_identity NOT GLOB '*[^0-9A-F]*'");
+                t.HasCheckConstraint("project_attachment_copy_state", """
+                    (copy_state IN (0,4) AND root IS NULL AND directory_identity IS NULL AND copy_identity IS NULL AND stage_name IS NULL)
+                    OR
+                    (copy_state IN (1,2,3) AND root IS NOT NULL AND directory_identity IS NOT NULL AND copy_identity IS NOT NULL AND stage_name IS NOT NULL)
+                    """);
+            });
+            e.HasOne<CustomerOrder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            e.Property(x => x.Revision).IsConcurrencyToken();
+        });
     }
 
     public void AddAudit(AuditActor actor, string action, object data, DocumentDetail? document = null) => Audit.Add(new AuditEntry
@@ -408,7 +426,6 @@ internal sealed class CustomerOrder
     [Column("customer")] public string Customer { get; set; } = "";
     [Column("number")] public string Number { get; set; } = "";
     [Column("description")] public string Description { get; set; } = "";
-
     public CustomerOrderInfo Info() => new(Id, Version, Title, Customer, Number, Description);
 }
 
@@ -417,6 +434,35 @@ internal sealed class CustomerOrderDocument
     [Column("order_id")] public Guid OrderId { get; set; }
     [Column("document_id")] public Guid DocumentId { get; set; }
     public Document Document { get; set; } = null!;
+}
+
+internal sealed class CustomerOrderAttachment
+{
+    [Column("id")] public Guid Id { get; set; } = Guid.NewGuid();
+    [Column("order_id")] public Guid OrderId { get; set; }
+    [Column("file_name")] public string FileName { get; set; } = "";
+    [Column("storage_key")] public string StorageKey { get; set; } = "";
+    [Column("size")] public long Size { get; set; }
+    [Column("hash")] public string Hash { get; set; } = "";
+    [Column("local_identity")] public string LocalIdentity { get; set; } = "";
+    [Column("revision")] public Guid Revision { get; set; } = Guid.NewGuid();
+    [Column("root")] public string? Root { get; set; }
+    [Column("directory_identity")] public string? DirectoryIdentity { get; set; }
+    [Column("stage_name")] public string? StageName { get; set; }
+    [Column("copy_identity")] public string? CopyIdentity { get; set; }
+    [Column("copy_state")] public ProjectAttachmentState State { get; set; }
+    [Column("copy_error")] public string? CopyError { get; set; }
+    [Column("file_date")] public DateOnly? FileDate { get; set; }
+    public string CopyName
+    {
+        get
+        {
+            var extension = Path.GetExtension(FileName);
+            return Id.ToString("N") + (extension.Length <= 223 ? extension : "");
+        }
+    }
+
+    public CustomerOrderAttachmentInfo Info() => new(Id, FileName, Size, Root, State, CopyError, CopyName, Revision) { FileDate = FileDate };
 }
 
 public sealed class DocumentUser
@@ -485,6 +531,9 @@ public sealed class AuditEntry
 public sealed class FileDeletion
 {
     [Column("storage_key")] public string StorageKey { get; set; } = "";
+    [Column("local_identity")] public string? LocalIdentity { get; set; }
+    [Column("local_hash")] public string? LocalHash { get; set; }
+    [Column("local_size")] public long? LocalSize { get; set; }
     [Column("queued_at")] public DateTimeOffset QueuedAt { get; set; } = DateTimeOffset.UtcNow;
     [Column("last_error")] public string? LastError { get; set; }
 }

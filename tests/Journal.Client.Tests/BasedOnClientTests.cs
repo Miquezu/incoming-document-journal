@@ -17,7 +17,7 @@ public sealed class BasedOnClientTests
         await journal.Save(null, Write(kind, staff, today, 41));
         var expected = Write(kind, staff, new(today.Year - 1, 2, 3), 7);
         var source = await journal.Save(null, expected);
-        var root = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Зарегистрированная почта");
+        var root = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Почта");
         Directory.CreateDirectory(root); await journal.SetRegisteredMailRoot(root);
         var path = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Исходное вложение.txt");
         await File.WriteAllTextAsync(path, "Синтетическое вложение");

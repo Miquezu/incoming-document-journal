@@ -17,13 +17,24 @@ public sealed class FileStore
         root = config["Storage:Root"] ?? "";
         if (!Path.IsPathFullyQualified(root)) throw new InvalidOperationException("Storage:Root must be an absolute local path.");
         root = Db.LocalPath(root, AppContext.BaseDirectory);
+        SaveDestination.RejectRestoreStage(root);
         Directory.CreateDirectory(root);
         MaxFileBytes = config.GetValue<long?>("Storage:MaxFileBytes") ?? 536_870_912;
         if (MaxFileBytes is < 1 or > 10_737_418_240) throw new InvalidOperationException("Storage:MaxFileBytes must be between 1 byte and 10 GiB.");
     }
 
+    internal const string ProjectPrefix = "projects/";
+
     internal string Resolve(string key)
-        => Path.Combine(root, ValidateKey(key).Replace('/', Path.DirectorySeparatorChar));
+        => Path.Combine(root, ValidateBlobKey(key).Replace('/', Path.DirectorySeparatorChar));
+
+    internal static string ValidateBlobKey(string key)
+    {
+        var project = key.StartsWith(ProjectPrefix, StringComparison.Ordinal);
+        ValidateKey(project ? key[ProjectPrefix.Length..] : key);
+        if (project && key != key.ToLowerInvariant()) throw new InvalidOperationException("Invalid storage key.");
+        return key;
+    }
 
     internal static string ValidateKey(string key)
     {
@@ -35,12 +46,18 @@ public sealed class FileStore
 
     public static string ValidateName(string? name)
     {
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name is "." or ".." ||
-            name.Any(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c)) || name.EndsWith('.') || name.EndsWith(' '))
-            throw new ApiError(400, "Недопустимое имя файла (максимум 255 символов, без путей и управляющих символов).");
+        name = ValidatePathComponent(name);
         var stem = name.Split('.')[0];
         if (new[] { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" }.Contains(stem, StringComparer.OrdinalIgnoreCase))
             throw new ApiError(400, "Зарезервированное Windows имя файла.");
+        return name;
+    }
+
+    internal static string ValidatePathComponent(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 255 || name is "." or ".." ||
+            name.Any(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c)) || name.EndsWith('.') || name.EndsWith(' '))
+            throw new ApiError(400, "Недопустимое имя файла (максимум 255 символов, без путей и управляющих символов).");
         return name;
     }
 
@@ -124,32 +141,114 @@ public sealed class FileStore
         await tx.CommitAsync();
     }
 
-    public async Task Purge(CancellationToken ct)
+    public Task Purge(CancellationToken ct) => Purge(ct, null);
+
+    internal async Task Purge(CancellationToken ct, Func<Task>? beforeProjectHash)
     {
         await using var db = source.CreateDbContext();
         // SQLite does not interrupt a busy wait on cancellation; shutdown must not wait the user-operation timeout.
         db.Database.SetCommandTimeout(1);
         ((SqliteConnection)db.Database.GetDbConnection()).DefaultTimeout = 1; // BEGIN IMMEDIATE uses the connection timeout, not EF's command timeout.
-        // Backups hold the same writer lock until all referenced blobs have been read, across processes.
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var keys = await db.FileDeletions.AsNoTracking().OrderBy(f => f.QueuedAt).ThenBy(f => f.StorageKey).Take(100).Select(f => f.StorageKey).ToListAsync(ct);
-        foreach (var key in keys)
+        var pending = await db.FileDeletions.AsNoTracking().OrderBy(f => f.QueuedAt).ThenBy(f => f.StorageKey).Take(100).ToListAsync(ct);
+        foreach (var deletion in pending)
         {
             ct.ThrowIfCancellationRequested();
+            var key = deletion.StorageKey;
+            if (key.StartsWith(ProjectPrefix, StringComparison.Ordinal) && key.Length == ProjectPrefix.Length + 65 &&
+                Guid.TryParseExact(key.AsSpan(ProjectPrefix.Length + 33), "N", out var fileId))
+            {
+                // A competing cleaner must not requeue a job while its owner verifies the blob.
+                try
+                {
+                    await SharedFolderOperation.Run(source, fileId, async () =>
+                    {
+                        await PurgeOne(db, deletion, beforeProjectHash, ct);
+                        return true;
+                    });
+                }
+                catch (ApiError ex) when (ex.Status == 409) { }
+            }
+            else await PurgeOne(db, deletion, beforeProjectHash, ct);
+        }
+    }
+
+    private async Task PurgeOne(JournalDbContext db, FileDeletion plan, Func<Task>? beforeProjectHash, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var key = plan.StorageKey;
+        var project = key.StartsWith(ProjectPrefix, StringComparison.Ordinal);
+        const string unconfirmed = "Не подтверждён план удаления локального файла проекта. Файл не изменён.";
+        SaveDestination? safe = null;
+        FileStream? blob = null;
+        try
+        {
+            string? path = null;
+            string? error = null;
             try
             {
-                File.Delete(Resolve(key));
-                await db.FileDeletions.Where(f => f.StorageKey == key).ExecuteDeleteAsync(ct);
+                path = Resolve(key);
+                if (project)
+                {
+                    if (plan.LocalIdentity is not { } identity || !ProjectShare.UpperHex(identity, 80) ||
+                        plan.LocalSize is not (>= 0 and <= 10_737_418_240) ||
+                        plan.LocalHash is not { } hash || !ProjectShare.UpperHex(hash, 64))
+                        throw new IOException(unconfirmed);
+                    safe = new SaveDestination(path, source.DatabasePath, root, privateStorage: true);
+                    blob = safe.OpenProjectCopy(delete: true);
+                    if (blob is not null && beforeProjectHash is not null) await beforeProjectHash();
+                    if (blob is null || !await ProjectShare.MatchesContent(blob, identity, plan.LocalSize.Value, hash, ct))
+                        throw new IOException("Не удалось подтвердить локальный файл проекта по плану удаления. Файл не изменён.");
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ExpectedPurgeFailure(ex)) { error = ex.Message; }
+
+            // Backups hold this same writer lock until all referenced blobs have been read, across processes.
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var job = db.FileDeletions.Where(f => f.StorageKey == key);
+            var current = await job.AsNoTracking().SingleOrDefaultAsync(ct);
+            if (current is null || current.StorageKey != key || current.LocalIdentity != plan.LocalIdentity ||
+                current.LocalSize != plan.LocalSize || current.LocalHash != plan.LocalHash ||
+                current.QueuedAt != plan.QueuedAt || current.LastError != plan.LastError) return;
+            if (project && error is null &&
+                (await db.CustomerOrderAttachments.AnyAsync(f => EF.Functions.Collate(f.StorageKey, "NOCASE") == key, ct) ||
+                 await db.Attachments.AnyAsync(f => EF.Functions.Collate(f.StorageKey, "NOCASE") == key, ct)))
+                error = unconfirmed;
+            if (error is null)
+            {
+                try
+                {
+                    if (project)
+                    {
+                        if (blob is null || safe is null || !ProjectShare.MatchesIdentity(blob.SafeFileHandle, plan.LocalIdentity!))
+                            throw new IOException(unconfirmed);
+                        SaveDestination.Discard(blob.SafeFileHandle);
+                        blob.Dispose();
+                        blob = null;
+                        using var remaining = safe.OpenProjectCopy();
+                        if (remaining is not null) throw new IOException("Не удалось подтвердить удаление локального файла проекта.");
+                    }
+                    else File.Delete(path!);
+                }
+                catch (Exception ex) when (ExpectedPurgeFailure(ex)) { error = ex.Message; }
+            }
+            if (error is null) await job.ExecuteDeleteAsync(ct);
+            else
             {
                 // Requeue failures at the tail so an unavailable batch cannot starve later deletions.
-                await db.FileDeletions.Where(f => f.StorageKey == key).ExecuteUpdateAsync(update => update
-                    .SetProperty(f => f.LastError, ex.Message).SetProperty(f => f.QueuedAt, DateTimeOffset.UtcNow), ct);
+                await job.ExecuteUpdateAsync(update => update.SetProperty(f => f.LastError, error)
+                    .SetProperty(f => f.QueuedAt, DateTimeOffset.UtcNow), ct);
             }
+            await tx.CommitAsync(ct);
         }
-        await tx.CommitAsync(ct);
+        finally
+        {
+            try { blob?.Dispose(); }
+            finally { safe?.Dispose(); }
+        }
     }
+
+    private static bool ExpectedPurgeFailure(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or ApiError or InvalidOperationException or NotSupportedException;
 }
 
 public sealed class FileCleanup(FileStore files)

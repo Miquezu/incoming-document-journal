@@ -16,7 +16,7 @@ public sealed class SqliteRegressionTests(SqliteFixture f)
     {
         await using var db = f.Source.CreateDbContext();
         Assert.Equal("Microsoft.EntityFrameworkCore.Sqlite", db.Database.ProviderName);
-        Assert.Equal(new[] { "20261112061751_InitialSqlite", "20261112102842_RegisteredMailCopies", "20261112113306_RegistrationCorrections", "20261112145045_RegisteredMailMoves", "20261113091731_OutgoingDocuments", "20261113112025_MemoDocuments", "20261116085943_OrganizationOrders", "20261116104243_TripOrders", "20261119125247_CustomerOrders" }, await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(new[] { "20261112061751_InitialSqlite", "20261112102842_RegisteredMailCopies", "20261112113306_RegistrationCorrections", "20261112145045_RegisteredMailMoves", "20261113091731_OutgoingDocuments", "20261113112025_MemoDocuments", "20261116085943_OrganizationOrders", "20261116104243_TripOrders", "20261119125247_CustomerOrders", "20261120081445_ProjectAttachments", "20261123122301_ProjectAttachmentDates" }, await db.Database.GetAppliedMigrationsAsync());
         Assert.False(db.Database.HasPendingModelChanges());
         await db.Database.OpenConnectionAsync();
         await using var command = db.Database.GetDbConnection().CreateCommand();

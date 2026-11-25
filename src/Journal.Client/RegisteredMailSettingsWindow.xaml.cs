@@ -16,7 +16,7 @@ public partial class RegisteredMailSettingsWindow : Window
     }
     private void OnBrowse(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "Выберите корневую папку «Зарегистрированная почта»", Multiselect = false };
+        var dialog = new OpenFolderDialog { Title = "Выберите общую родительскую папку", Multiselect = false };
         if (dialog.ShowDialog(this) == true) Root.Text = dialog.FolderName;
     }
     private void OnClosing(object? sender, CancelEventArgs e) { if (saving) e.Cancel = true; }

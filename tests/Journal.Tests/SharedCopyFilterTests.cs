@@ -133,7 +133,7 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         await journal.SaveEmployee(null, new("Автор", true)); var author = Assert.Single(await journal.Employees()).Id;
-        var incoming = Path.Combine(data.Root, "Зарегистрированная почта"); await journal.SetRegisteredMailRoot(incoming);
+        var parent = Path.Combine(data.Root, "Почта"); await journal.SetRegisteredMailRoot(parent);
         var root = await journal.RegisteredMailRoot(outgoing, memoType is not null, order);
         var d = await journal.Save(null, new() { IsOrder = order, IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "",
             IsMemo = memoType is not null, MemoType = memoType ?? "", AuthorId = memoType is null ? null : author,
@@ -141,8 +141,13 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
             Title = memoType == "report" ? "Тема" : "", RegistrationDate = new(2491, 1, 1) });
         await Check("unconfirmed");
         Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
+        await Check("unconfirmed");
+        Directory.CreateDirectory(parent);
+        await File.WriteAllBytesAsync(root, [9]);
+        Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
         await Check("attention"); Assert.Equal(0, d.SharedCopy!.Total); Assert.False(Directory.Exists(root));
-        Directory.CreateDirectory(incoming); Assert.Null(await journal.RetrySharedCopy(d.Id));
+        File.Move(root, Path.Combine(data.Root, "blocked-category.bin"));
+        Assert.Null(await journal.RetrySharedCopy(d.Id));
         await Check("completed"); Assert.Equal(0, d.SharedCopy!.Copied); Assert.Equal(0, d.SharedCopy.Total);
         await using (var input = new MemoryStream([1, 2]))
             await new FileStore(data.Source, data.Config).Upload(d.Id, d.Version, "pending.bin", input, 2, journal.Actor, default);

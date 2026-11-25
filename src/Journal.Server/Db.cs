@@ -38,6 +38,7 @@ public sealed class Db : IDbContextFactory<JournalDbContext>
             connection.DataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("SQLite requires a persistent local file, ReadWriteCreate mode and private cache.");
         connection.DataSource = LocalPath(connection.DataSource, baseDirectory);
+        SaveDestination.RejectRestoreStage(Path.GetDirectoryName(connection.DataSource)!);
         connection.ForeignKeys = true;
         connection.Cache = SqliteCacheMode.Private;
         connection.Pooling = false;
@@ -67,6 +68,7 @@ public sealed class Db : IDbContextFactory<JournalDbContext>
 
     internal async Task Initialize(TimeSpan lockTimeout)
     {
+        SaveDestination.RejectRestoreStage(Path.GetDirectoryName(DatabasePath)!);
         var migrationOptions = new DbContextOptionsBuilder<JournalDbContext>(options)
             .AddInterceptors(new MigrationLockTimeoutInterceptor(DatabasePath, lockTimeout)).Options;
         await using var db = new JournalDbContext(migrationOptions);

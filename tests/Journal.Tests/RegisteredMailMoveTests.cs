@@ -21,8 +21,9 @@ public sealed class RegisteredMailMoveTests(SqliteFixture f)
         var config = Configuration(source, root);
         var journal = new LocalJournal(config);
         await journal.OpenLocal();
-        var share = Path.Combine(root, "Общая почта"); Directory.CreateDirectory(share);
-        await journal.SetRegisteredMailRoot(share);
+        var parent = Path.Combine(root, "Общая почта"); Directory.CreateDirectory(parent);
+        await journal.SetRegisteredMailRoot(parent);
+        var share = await journal.RegisteredMailRoot();
         var document = await journal.Save(null, new() { RegistrationDate = new(2470, 1, 1), Title = "Не менять" });
         var original = Path.Combine(root, "original.bin"); await File.WriteAllBytesAsync(original, [1, 2, 3]);
         await journal.Upload(document.Id, document.Version, original); document = await journal.GetDocument(document.Id);

@@ -54,7 +54,7 @@ public partial class BackupWindow : Window
         if (parent.ShowDialog(this) != true) return;
         var destination = Path.Combine(parent.FolderName, $"Journal-restore-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
         if (MessageBox.Show(this, $"Проверить и восстановить копию в НОВУЮ папку?\n\nАрхив:\n{archive.FileName}\n\nНовая папка:\n{destination}\n\n" +
-            "Рабочая база не заменяется и не переключается. Общие папки не восстанавливаются. При ошибке неполная новая папка останется для проверки; использовать её нельзя.",
+            "Рабочая база не заменяется и не переключается. Общие папки не восстанавливаются. При ошибке может остаться служебная папка, которую журнал не открывает.",
             "Изолированное восстановление", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await Work(async () =>
         {

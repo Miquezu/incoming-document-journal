@@ -153,6 +153,26 @@ public sealed class OutputSafetyTests(SqliteFixture f)
         Directory.Move(output, output + "-moved"); // Locks are released, not leaked after the operation.
     }
 
+    [Fact] public void Unfinished_restore_cannot_be_opened_through_a_drive_alias()
+    {
+        var data = NewJournal(); using var journal = data.Journal;
+        var stage = Path.Combine(data.Root, SaveDestination.RestoreStagePrefix + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(stage, "files"));
+        File.WriteAllBytes(Path.Combine(stage, "journal.db"), [1, 2]);
+        var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
+        var drive = Enumerable.Range('M', 'Z' - 'M' + 1).Select(c => (char)c).First(c => !used.Contains(c)) + ":";
+        var alias = @"\??\" + stage;
+        Assert.True(DefineDosDevice(9, drive, alias), new Win32Exception(Marshal.GetLastWin32Error()).Message);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => new Db("Data Source=" + drive + @"\journal.db"));
+            var storage = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["Storage:Root"] = drive + @"\files" }).Build();
+            Assert.Throws<InvalidOperationException>(() => new FileStore(f.Source, storage));
+        }
+        finally { Assert.True(DefineDosDevice(15, drive, alias)); }
+    }
+
     [Fact] public async Task Failed_atomic_replacement_preserves_the_old_file_and_discards_the_temporary_copy()
     {
         var data = NewJournal(); using var journal = data.Journal;
@@ -162,6 +182,20 @@ public sealed class OutputSafetyTests(SqliteFixture f)
         await using var input = new ChangingStream(() => copied = true);
         await Assert.ThrowsAsync<IOException>(() => journal.WriteFile(input, destination, TimeSpan.FromSeconds(5)));
         Assert.True(copied);
+        Assert.Equal(new byte[] { 7, 8 }, File.ReadAllBytes(destination));
+        Assert.Empty(Directory.GetFiles(data.Root, "*.part"));
+    }
+
+    [Fact] public async Task No_replace_download_preserves_a_file_created_while_streaming()
+    {
+        var data = NewJournal(); using var journal = data.Journal;
+        var destination = Path.Combine(data.Root, "late.bin");
+        await using var input = new ChangingStream(() =>
+        {
+            Assert.False(File.Exists(destination));
+            File.WriteAllBytes(destination, [7, 8]);
+        });
+        await Assert.ThrowsAsync<IOException>(() => journal.WriteFile(input, destination, TimeSpan.FromSeconds(5), replaceIfExists: false));
         Assert.Equal(new byte[] { 7, 8 }, File.ReadAllBytes(destination));
         Assert.Empty(Directory.GetFiles(data.Root, "*.part"));
     }

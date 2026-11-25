@@ -46,7 +46,7 @@ public sealed class LocalJournalTests(SqliteFixture f)
         await restarted.Download(id, file, copy);
         Assert.Equal(new byte[] { 0, 1, 255 }, await File.ReadAllBytesAsync(copy));
         await using var verify = new Db(config.GetConnectionString("Database")!).CreateDbContext();
-        Assert.Equal(new[] { "20261112061751_InitialSqlite", "20261112102842_RegisteredMailCopies", "20261112113306_RegistrationCorrections", "20261112145045_RegisteredMailMoves", "20261113091731_OutgoingDocuments", "20261113112025_MemoDocuments", "20261116085943_OrganizationOrders", "20261116104243_TripOrders", "20261119125247_CustomerOrders" }, await verify.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(new[] { "20261112061751_InitialSqlite", "20261112102842_RegisteredMailCopies", "20261112113306_RegistrationCorrections", "20261112145045_RegisteredMailMoves", "20261113091731_OutgoingDocuments", "20261113112025_MemoDocuments", "20261116085943_OrganizationOrders", "20261116104243_TripOrders", "20261119125247_CustomerOrders", "20261120081445_ProjectAttachments", "20261123122301_ProjectAttachmentDates" }, await verify.Database.GetAppliedMigrationsAsync());
         Assert.False(verify.Database.HasPendingModelChanges());
         Assert.False(await verify.Users.AnyAsync()); Assert.False(await verify.Sessions.AnyAsync());
         Assert.Equal(historyCount, await verify.Audit.LongCountAsync());

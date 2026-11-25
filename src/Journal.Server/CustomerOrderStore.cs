@@ -21,7 +21,8 @@ internal sealed class CustomerOrderStore(IDbContextFactory<JournalDbContext> sou
             var term = text.Trim().ToLowerInvariant();
             if (term.Length > CustomerOrderWrite.DescriptionLimit) throw new ApiError(400, "Слишком длинный запрос поиска проектов.");
             query = query.Where(o => o.Title.ToLower().Contains(term) || o.Customer.ToLower().Contains(term) ||
-                o.Number.ToLower().Contains(term) || o.Description.ToLower().Contains(term));
+                o.Number.ToLower().Contains(term) || o.Description.ToLower().Contains(term) ||
+                db.CustomerOrderAttachments.Any(f => f.OrderId == o.Id && f.FileName.ToLower().Contains(term)));
         }
         return await ReadPage(db, query.OrderBy(o => EF.Functions.Collate(o.Title, "UNICODE_NOCASE")).ThenBy(o => o.Id)
             .Select(o => new CustomerOrderInfo(o.Id, o.Version, o.Title, o.Customer, o.Number, o.Description)), page);

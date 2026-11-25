@@ -235,6 +235,93 @@ namespace Journal.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Journal.Data.CustomerOrderAttachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("id");
+
+                    b.Property<string>("CopyError")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("copy_error");
+
+                    b.Property<string>("CopyIdentity")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("copy_identity");
+
+                    b.Property<string>("DirectoryIdentity")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("directory_identity");
+
+                    b.Property<DateOnly?>("FileDate")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("file_date");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("file_name");
+
+                    b.Property<string>("Hash")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("hash");
+
+                    b.Property<string>("LocalIdentity")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("local_identity");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("order_id");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("revision");
+
+                    b.Property<string>("Root")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("root");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("size");
+
+                    b.Property<string>("StageName")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("stage_name");
+
+                    b.Property<int>("State")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("copy_state");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("storage_key");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrderId");
+
+                    b.HasIndex("StorageKey")
+                        .IsUnique();
+
+                    b.ToTable("customer_order_attachments", null, t =>
+                        {
+                            t.HasCheckConstraint("project_attachment_copy_state", "(copy_state IN (0,4) AND root IS NULL AND directory_identity IS NULL AND copy_identity IS NULL AND stage_name IS NULL)\nOR\n(copy_state IN (1,2,3) AND root IS NOT NULL AND directory_identity IS NOT NULL AND copy_identity IS NOT NULL AND stage_name IS NOT NULL)");
+
+                            t.HasCheckConstraint("project_attachment_hash", "length(hash) = 64 AND hash NOT GLOB '*[^0-9A-F]*'");
+
+                            t.HasCheckConstraint("project_attachment_local_identity", "length(local_identity) = 80 AND local_identity NOT GLOB '*[^0-9A-F]*'");
+
+                            t.HasCheckConstraint("project_attachment_size", "size BETWEEN 0 AND 10737418240");
+                        });
+                });
+
             modelBuilder.Entity("Journal.Data.CustomerOrderDocument", b =>
                 {
                     b.Property<Guid>("OrderId")
@@ -632,6 +719,18 @@ namespace Journal.Data.Migrations
                     b.Property<string>("LastError")
                         .HasColumnType("TEXT")
                         .HasColumnName("last_error");
+
+                    b.Property<string>("LocalHash")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("local_hash");
+
+                    b.Property<string>("LocalIdentity")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("local_identity");
+
+                    b.Property<long?>("LocalSize")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("local_size");
 
                     b.Property<long>("QueuedAt")
                         .ValueGeneratedOnAdd()
@@ -1071,6 +1170,15 @@ namespace Journal.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Journal.Data.CustomerOrderAttachment", b =>
+                {
+                    b.HasOne("Journal.Data.CustomerOrder", null)
+                        .WithMany()
+                        .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Journal.Data.CustomerOrderDocument", b =>

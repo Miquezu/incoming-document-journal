@@ -190,7 +190,7 @@ public partial class MainWindow : Window
 
     private async void OnRegisteredMailSettings(object sender, RoutedEventArgs e)
     {
-        await vm.Work(async () => new RegisteredMailSettingsWindow(vm.Journal, await vm.Journal.RegisteredMailRoot()) { Owner = this }.ShowDialog());
+        await vm.Work(async () => new RegisteredMailSettingsWindow(vm.Journal, await vm.Journal.RegisteredMailParent()) { Owner = this }.ShowDialog());
     }
 
     private async void OnBackup(object sender, RoutedEventArgs e) =>
