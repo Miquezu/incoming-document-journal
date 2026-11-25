@@ -65,6 +65,7 @@ public class RulesTests
     }
     [Theory]
     [InlineData("../secret")][InlineData("C:\\password.txt")][InlineData("CON.txt")][InlineData("a/b.txt")]
+    [InlineData("com¹.txt")][InlineData("COM²")][InlineData("COM³.txt")][InlineData("LPT¹")][InlineData("lpt².txt")][InlineData("LPT³")]
     [InlineData("bad\nname")][InlineData("file.")][InlineData("..")][InlineData("a:stream")]
     public void Unsafe_file_names_are_rejected(string name) => Assert.Throws<ApiError>(() => FileStore.ValidateName(name));
     [Theory][InlineData("Письмо № 1.pdf")][InlineData("archive.tar.gz")][InlineData("без расширения")]

@@ -143,10 +143,16 @@ public sealed class SharedCopyFilterTests(SqliteFixture f)
         Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
         await Check("unconfirmed");
         Directory.CreateDirectory(parent);
-        await File.WriteAllBytesAsync(root, [9]);
-        Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
-        await Check("attention"); Assert.Equal(0, d.SharedCopy!.Total); Assert.False(Directory.Exists(root));
-        File.Move(root, Path.Combine(data.Root, "blocked-category.bin"));
+        Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
+        await Check("completed"); Assert.Equal(0, d.SharedCopy!.Total);
+        var unavailable = parent + "-offline";
+        Directory.Move(parent, unavailable);
+        try
+        {
+            Assert.NotNull(await journal.RetrySharedCopy(d.Id));
+            await Check("attention"); Assert.Equal(0, d.SharedCopy!.Total); Assert.False(Directory.Exists(root));
+        }
+        finally { Directory.Move(unavailable, parent); }
         Assert.Null(await journal.RetrySharedCopy(d.Id));
         await Check("completed"); Assert.Equal(0, d.SharedCopy!.Copied); Assert.Equal(0, d.SharedCopy.Total);
         await using (var input = new MemoryStream([1, 2]))

@@ -197,14 +197,36 @@ internal sealed class SaveDestination : IDisposable
             // Deny moving the directory itself; child-file operations still need write sharing.
             // The restore lease already denies renaming this exact directory and holds DELETE for publication.
             var share = FileShare.ReadWrite | (directory.Equals(restoreStage, StringComparison.OrdinalIgnoreCase) ? FileShare.Delete : 0);
-            var handle = Open(directory, share);
-            directories.Add(handle);
-            var info = Information(handle);
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || (info.Attributes & FileAttributes.Directory) == 0)
-                throw UnsafeDestination();
-            canonical = Canonical(handle, allowNetwork);
+            canonical = PinDirectoryHandle(directory, share)!;
         }
         return canonical;
+    }
+
+    internal bool PinExistingDirectory(string canonicalPath)
+    {
+        var actual = PinDirectoryHandle(canonicalPath, FileShare.ReadWrite, allowMissing: true);
+        if (actual is null) return false;
+        if (!canonicalPath.Equals(actual, StringComparison.OrdinalIgnoreCase)) throw UnsafeDestination();
+        return true;
+    }
+
+    private string? PinDirectoryHandle(string path, FileShare share, bool allowMissing = false)
+    {
+        // A metadata-only (zero-access) handle does not enforce Windows sharing restrictions on rename.
+        var handle = CreateFile(path, GenericRead, share, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            if (allowMissing && error is 2 or 3) return null;
+            throw new IOException("Не удалось безопасно открыть каталог назначения.", new Win32Exception(error));
+        }
+        directories.Add(handle);
+        var info = Information(handle);
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0) throw UnsafeDestination();
+        if ((info.Attributes & FileAttributes.Directory) == 0)
+            throw new ApiError(400, "Путь папки занят обычным файлом. Файл не изменён; проверьте настроенный путь.");
+        return Canonical(handle, allowNetwork);
     }
 
     public void Validate()
@@ -373,16 +395,6 @@ internal sealed class SaveDestination : IDisposable
         if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 || rejectHardLinks && info.NumberOfLinks > 1)
             throw UnsafeDestination();
         return Canonical(handle, allowNetwork);
-    }
-
-    private static SafeFileHandle Open(string path, FileShare share)
-    {
-        // A metadata-only (zero-access) handle does not enforce Windows sharing restrictions on rename.
-        var handle = CreateFile(path, GenericRead, share, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
-        if (!handle.IsInvalid) return handle;
-        var error = Marshal.GetLastWin32Error();
-        handle.Dispose();
-        throw new IOException("Не удалось безопасно открыть каталог назначения.", new Win32Exception(error));
     }
 
     private static FileInformation Information(SafeFileHandle handle)

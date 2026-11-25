@@ -473,6 +473,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
     [InlineData(@"\\server:stream\share\folder")][InlineData(@"\\..\share\folder")]
     [InlineData(@"\\aux.example.com\share:stream\folder")][InlineData(@"\\aux.example.com\..\folder")]
     [InlineData(@"\\aux.example.com\share\NUL.txt")][InlineData(@"\\aux.example.com\share\folder:stream")]
+    [InlineData(@"\\aux.example.com\share\COM¹.txt")][InlineData(@"\\aux.example.com\share\LPT³\folder")]
     [InlineData(@"\\aux.example.com\share\..\folder")]
     public void Settings_reject_ambiguous_device_and_root_only_paths_without_accessing_the_network(string path) => Assert.Throws<ApiError>(() => SaveDestination.SharedPath(path));
 
@@ -480,6 +481,8 @@ public sealed class RegisteredMailTests(SqliteFixture f)
     {
         Assert.Equal(@"\\server\share\Зарегистрированная почта", SaveDestination.SharedPath(@"\\server\share\Зарегистрированная почта\"));
         Assert.Equal(@"\\aux.example.com\AUX.txt\folder", SaveDestination.SharedPath(@"\\aux.example.com\AUX.txt\folder\"));
+        Assert.Equal(@"\\COM¹\LPT³.txt\folder", SaveDestination.SharedPath(@"\\COM¹\LPT³.txt\folder"));
+        Assert.Equal(@"\\server\share\COM10.txt", SaveDestination.SharedPath(@"\\server\share\COM10.txt"));
         foreach (var original in new[] { "file", "Документ.pdf", new string('a', 251) + ".txt", "a." + new string('x', 253), "a." + new string('x', 244) + " ." + new string('x', 7), new string('a', 248) + "😀.bin" })
         {
             var name = RegisteredMailStore.CopyName(original, 1234); Assert.True(name.Length <= 255); Assert.Contains(" (1234)", name); Assert.NotEqual(original, name); Assert.Equal(name, FileStore.ValidateName(name));
@@ -594,18 +597,33 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         Assert.True(File.Exists(Path.Combine(oldFolder, RegisteredMailStore.OwnerFile)));
     }
 
-    [Theory][InlineData(false)][InlineData(true)]
-    public async Task Category_and_year_must_be_directories_and_a_blocking_file_is_not_replaced(bool year)
+    [Theory][InlineData(false, false)][InlineData(true, false)][InlineData(false, true)][InlineData(true, true)]
+    public async Task Confirmation_rejects_obstructed_category_or_year_before_binding(bool year, bool junction)
     {
         var data = await NewJournal(parentExists: false); using var journal = data.Journal;
         var d = await journal.Save(null, new() { RegistrationDate = new(2025, 12, 31) });
         var blocked = year ? Path.Combine(data.Share, "2025") : data.Share;
         Directory.CreateDirectory(Path.GetDirectoryName(blocked)!);
-        File.WriteAllBytes(blocked, [9]);
-        Assert.NotNull(await journal.ConfirmSharedCopy(d.Id, d.Version, data.Share));
-        Assert.NotNull(await journal.RetrySharedCopy(d.Id));
-        Assert.Equal(new byte[] { 9 }, File.ReadAllBytes(blocked));
-        Assert.False((await journal.GetDocument(d.Id)).SharedCopy!.FolderReady);
+        var outside = Path.Combine(data.Root, "Не трогать");
+        var canary = junction ? Path.Combine(outside, "canary.bin") : blocked;
+        if (junction) Directory.CreateDirectory(outside);
+        File.WriteAllBytes(canary, [9]);
+        if (junction)
+        {
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{blocked}\" \"{outside}\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+            Assert.True(process.WaitForExit(5000)); Assert.Equal(0, process.ExitCode);
+        }
+
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, data.Share))).Status);
+        Assert.Null((await journal.GetDocument(d.Id)).SharedCopy);
+        Assert.DoesNotContain((await journal.History(new() { DocumentId = d.Id })).Items, a => a.Action == "Подтверждение общей копии");
+        var corrected = Directory.CreateDirectory(Path.Combine(data.Root, "Исправленная папка")).FullName;
+        await journal.SetRegisteredMailRoot(corrected);
+        Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot()));
+        Assert.True((await journal.GetDocument(d.Id)).SharedCopy!.FolderReady);
+        Assert.Equal(new byte[] { 9 }, File.ReadAllBytes(canary));
+        if (junction) Assert.Equal(canary, Assert.Single(Directory.EnumerateFileSystemEntries(outside)));
     }
 
     [Theory][InlineData("incoming", "Зарегистрированная почта", "1")][InlineData("outgoing", "Исходящая почта", "04-1")]
@@ -662,6 +680,11 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         var original = await Original(data.Root, "source", "test.bin", [1, 2]);
         Assert.Null(await journal.Upload(document.Id, document.Version, original));
         document = await journal.GetDocument(document.Id);
+        await File.WriteAllBytesAsync(root, [6]);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(document.Id, document.Version, root))).Status);
+        Assert.Null((await journal.GetDocument(document.Id)).SharedCopy);
+        Assert.Equal(new byte[] { 6 }, await File.ReadAllBytesAsync(root));
+        File.Move(root, Path.Combine(parent, "blocked-category.bin"));
         Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, root));
         var folder = Folder(root, document);
         Assert.Equal(new byte[] { 1, 2 }, await File.ReadAllBytesAsync(Path.Combine(folder, "test.bin")));

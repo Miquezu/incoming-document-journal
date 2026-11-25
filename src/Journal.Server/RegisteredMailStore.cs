@@ -81,10 +81,11 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
     {
         expectedRoot = string.IsNullOrWhiteSpace(expectedRoot) ? "" : SaveDestination.SharedPath(expectedRoot);
         await using var db = source.CreateDbContext();
-        if ((await CheckConfirmation()).Bound) return null;
+        var (preview, _, alreadyBound) = await CheckConfirmation();
+        if (alreadyBound) return null;
 
         SaveDestination target;
-        try { target = OpenParentForCopy(expectedRoot); }
+        try { target = OpenParentForCopy(expectedRoot, preview.Year); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return "Не удалось проверить общую родительскую папку. Карточка не привязана: восстановите подключение или исправьте путь в настройках и подтвердите копирование заново. " + ex.Message;
@@ -92,7 +93,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
 
         using (target)
         {
-            // Keep the verified parent pinned through commit, without waiting on SMB inside a SQLite write transaction.
+            // Keep verified directories pinned through commit without waiting on SMB inside a SQLite write transaction.
             await using var tx = await db.Database.BeginTransactionAsync();
             var (document, parent, bound) = await CheckConfirmation();
             if (!bound)
@@ -216,10 +217,16 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
 
     private SaveDestination Safe(string path, bool canonical = false) => new(path, source.DatabasePath, storageRoot, allowNetwork: true, canonical: canonical);
 
-    private SaveDestination OpenParentForCopy(string root)
+    private SaveDestination OpenParentForCopy(string root, int? year = null)
     {
         var target = new SaveDestination(root, source.DatabasePath, storageRoot, allowNetwork: true, directoryTarget: true);
-        try { RejectCategoryParent(Path.GetDirectoryName(target.Path)!); return target; }
+        try
+        {
+            RejectCategoryParent(Path.GetDirectoryName(target.Path)!);
+            if (year is { } number && target.PinExistingDirectory(target.Path))
+                target.PinExistingDirectory(Path.Combine(target.Path, number.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            return target;
+        }
         catch { target.Dispose(); throw; }
     }
 
