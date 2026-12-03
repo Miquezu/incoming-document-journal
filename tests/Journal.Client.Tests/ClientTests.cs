@@ -195,11 +195,13 @@ public class ClientTests(ITestOutputHelper output)
                 var fileMenu = ((Button)windows[5].FindName("MoreFileActions")).ContextMenu;
                 ((Button)windows[5].FindName("MoreFileActions")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.True(fileMenu.IsOpen);
-                Assert.False(Assert.Single(fileMenu.Items.OfType<MenuItem>()).IsEnabled);
+                 var downloadFile = fileMenu.Items.OfType<MenuItem>().Single(item => item.Name == "DownloadFileAction");
+                 var deleteFile = fileMenu.Items.OfType<MenuItem>().Single(item => item.Name == "DeleteFileAction");
+                 Assert.False(downloadFile.IsEnabled); Assert.False(deleteFile.IsEnabled);
                 editor.SelectedAttachment = editor.Attachments[0];
                 windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 Assert.True(editor.CanDeleteAttachment); Assert.False(editor.CanReadAttachment);
-                Assert.True(Assert.Single(fileMenu.Items.OfType<MenuItem>()).IsEnabled);
+                 Assert.False(downloadFile.IsEnabled); Assert.True(deleteFile.IsEnabled);
                 fileMenu.IsOpen = false;
                 ChangeExpansionAndWait(sharedDetails, expanded: false);
                 Assert.True(attachments.ActualHeight >= 142, $"Attachments height: {attachments.ActualHeight}");
@@ -804,6 +806,14 @@ public class ClientTests(ITestOutputHelper output)
             var selected = (DataGridRow)grid.ItemContainerGenerator.ContainerFromIndex(1);
             grid.SelectedItem = grid.Items[1];
             grid.CurrentCell = new DataGridCellInfo(grid.Items[1], grid.Columns[0]);
+            MouseButtonEventArgs At(object source, MouseButton button = MouseButton.Left) =>
+                new(Mouse.PrimaryDevice, 0, button) { RoutedEvent = Control.MouseDoubleClickEvent, Source = source };
+            var clickedCell = Descendants<DataGridCell>(hover).Single();
+            var header = Descendants<System.Windows.Controls.Primitives.DataGridColumnHeader>(grid).First(h => h.Column == grid.Columns[0]);
+            Assert.Same(grid.Items[0], Ui.ClickedRow<string>(grid, At(clickedCell)));
+            Assert.Null(Ui.ClickedRow<string>(grid, At(header)));
+            Assert.Null(Ui.ClickedRow<string>(grid, At(grid)));
+            Assert.Null(Ui.ClickedRow<string>(grid, At(clickedCell, MouseButton.Right)));
             var cell = Descendants<DataGridCell>(selected).Single();
             Assert.True(cell.Focus());
             MovePointer(hover);
@@ -931,7 +941,7 @@ public class ClientTests(ITestOutputHelper output)
             more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var menu = more.ContextMenu;
             Assert.Equal("Резервная копия…", menu.Items.OfType<MenuItem>().Last().Header);
-            menu.Items.OfType<MenuItem>().First().RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+             menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "История документа")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             menu.IsOpen = false;
             WaitUntilIdle(vm); main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.Same(main.FindName("HistoryTab"), tabs.SelectedItem);
@@ -962,6 +972,7 @@ public class ClientTests(ITestOutputHelper output)
         try
         {
             var materials = (DataGrid)card.FindName("MaterialGrid");
+            var container = new DataGridRow { Style = materials.RowStyle };
             foreach (var (state, canCopy, canDelete) in new[]
             {
                 (ProjectAttachmentState.Local, true, true), (ProjectAttachmentState.Prepared, true, false),
@@ -973,13 +984,26 @@ public class ClientTests(ITestOutputHelper output)
                 var row = new CustomerOrderWindow.MaterialRow(null, file);
                 materials.ItemsSource = new[] { row };
                 materials.SelectedItem = row;
-                Assert.Equal(Visibility.Visible, ((Button)card.FindName("DownloadAttachment")).Visibility);
-                Assert.Equal(Visibility.Visible, ((Button)card.FindName("DateAttachment")).Visibility);
-                Assert.Equal(canCopy, ((Button)card.FindName("CopyAttachment")).IsEnabled);
-                Assert.Equal(canDelete, ((Button)card.FindName("DeleteAttachment")).IsEnabled);
+                container.Item = container.DataContext = row;
+                card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var menu = Assert.IsType<ContextMenu>(container.ContextMenu);
+                menu.PlacementTarget = container;
+                card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var location = Assert.IsType<MenuItem>(Assert.Single(menu.Items));
+                Assert.Equal("Открыть расположение файла", location.Header);
+                Assert.Same(row, location.DataContext);
+                Assert.Equal("Открыть файл", ((Button)card.FindName("OpenAction")).Content);
+                 Assert.Equal(Visibility.Visible, ((MenuItem)card.FindName("DownloadAttachment")).Visibility);
+                 Assert.Equal(Visibility.Visible, ((MenuItem)card.FindName("DateAttachment")).Visibility);
+                 Assert.Equal(canCopy, ((MenuItem)card.FindName("CopyAttachment")).IsEnabled);
+                 Assert.Equal(canDelete, ((MenuItem)card.FindName("DeleteAttachment")).IsEnabled);
                 Assert.Contains(file.CopyStatus, row.Details);
             }
-            output.WriteLine("Project attachment actions and status verified in all five states.");
+            var linked = new CustomerOrderWindow.MaterialRow(new(Guid.NewGuid(), false, 1, 2026, "", new(2026, 1, 1), "", "Документ", false), null);
+            container.Item = container.DataContext = linked;
+            card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Null(container.ContextMenu);
+            output.WriteLine("Project attachment actions, status and row location menu verified in all five states.");
         }
         finally { card.Close(); }
     }
@@ -1026,13 +1050,15 @@ public class ClientTests(ITestOutputHelper output)
         var next = main.Dispatcher.InvokeAsync(() =>
         {
             var card = Application.Current.Windows.OfType<CustomerOrderWindow>().Single(w => w.IsVisible);
-            var title = (TextBox)card.FindName("OrderTitle");
-            var fields = (StackPanel)card.FindName("ProjectFields");
+             var title = (TextBox)card.FindName("OrderTitle");
+             var fields = (StackPanel)card.FindName("ProjectFields");
+             var requisites = (Expander)card.FindName("ProjectRequisites");
             var mail = (DataGrid)card.FindName("MailGrid");
             try
             {
                 Assert.Equal("Карточка проекта", card.Title);
-                Assert.Null(card.Order);
+                 Assert.Null(card.Order);
+                 Assert.True(requisites.IsExpanded);
                 Assert.False(((DockPanel)card.FindName("MaterialsPanel")).IsVisible);
                 title.Text = "Синтетический проект";
                 var materials = (DataGrid)card.FindName("MaterialGrid");
@@ -1046,7 +1072,8 @@ public class ClientTests(ITestOutputHelper output)
                     try
                     {
                         Click(card, "Сохранить проект"); WaitFor(() => fields.IsEnabled);
-                        Assert.NotNull(card.Order);
+                         Assert.NotNull(card.Order);
+                         Assert.False(requisites.IsExpanded);
                         Assert.True(materials.IsVisible); Assert.Empty(materials.Items);
                         Assert.False(mail.IsVisible);
                         Assert.Contains("Не удалось загрузить файлы проекта.", materialStatus.Text);
@@ -1063,8 +1090,18 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.True(add.IsEnabled);
                 Assert.Equal("Материалы проекта", AutomationProperties.GetName(materials));
                 Assert.Empty(materials.Items);
-                Assert.False(((Button)card.FindName("CopyAttachment")).IsVisible);
-                Assert.False(((Button)card.FindName("DeleteAttachment")).IsVisible);
+                 Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("CopyAttachment")).Visibility);
+                 Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("DeleteAttachment")).Visibility);
+                 var previousSize = new Size(card.Width, card.Height);
+                 card.Width = card.MinWidth; card.Height = card.MinHeight;
+                 card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                 Assert.True(materials.ActualHeight >= 142, $"Compact project table: {materials.ActualHeight:F0} DIP");
+                 Capture(card, "Project-materials-compact");
+                 requisites.IsExpanded = true;
+                 card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                 Assert.True(title.IsVisible);
+                 requisites.IsExpanded = false;
+                 card.Width = previousSize.Width; card.Height = previousSize.Height;
                 var materialSearch = (TextBox)card.FindName("MaterialSearch");
                 Assert.Equal("Поиск по материалам", AutomationProperties.GetName(materialSearch));
                 const string fileName = "СМЁТА 100%_.txt";
@@ -1081,7 +1118,7 @@ public class ClientTests(ITestOutputHelper output)
                 Click(card, "Найти");
                 Assert.Empty(materials.Items);
                 Assert.Null(materials.SelectedItem);
-                Assert.False(((Button)card.FindName("DownloadAttachment")).IsVisible);
+                 Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("DownloadAttachment")).Visibility);
                 Assert.Contains("Материалы не найдены.", materialStatus.Text);
                 reload.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); WaitFor(() => fields.IsEnabled);
                 Assert.Empty(materials.Items);
@@ -1092,8 +1129,12 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Empty(materials.Items);
                 materialKind.SelectedIndex = 2;
                 Assert.Equal(fileRow, Assert.Single(materials.Items));
-                Click(card, "Привязать документ…"); WaitFor(() => fields.IsEnabled);
-                Assert.True(mail.IsVisible); Assert.False(materials.IsVisible);
+                 requisites.IsExpanded = true;
+                 card.Width = card.MinWidth; card.Height = card.MinHeight;
+                 Click(card, "Привязать документ…"); WaitFor(() => fields.IsEnabled);
+                 Assert.True(mail.IsVisible); Assert.False(materials.IsVisible);
+                 Assert.False(requisites.IsVisible);
+                 Assert.True(mail.ActualHeight >= 142, $"Compact candidate table: {mail.ActualHeight:F0} DIP");
                 var candidate = Assert.IsType<CustomerOrderDocumentRow>(Assert.Single(mail.Items));
                 Assert.Equal(documentId, candidate.Id);
                 mail.SelectedItem = candidate;
@@ -1112,11 +1153,14 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.False(((Button)card.FindName("NextCandidatePage")).IsEnabled);
                 Assert.Equal(candidate, Assert.Single(mail.Items));
                 mail.SelectedItem = candidate;
-                Click(card, "Привязать выбранный"); WaitFor(() => fields.IsEnabled);
-                Assert.True(materials.IsVisible); Assert.False(mail.IsVisible);
+                 Click(card, "Привязать выбранный"); WaitFor(() => fields.IsEnabled);
+                 Assert.True(materials.IsVisible); Assert.False(mail.IsVisible);
+                 Assert.True(requisites.IsVisible && requisites.IsExpanded);
+                 requisites.IsExpanded = false;
+                 card.Width = previousSize.Width; card.Height = previousSize.Height;
                 Assert.Equal("  мёта 100%_  ", materialSearch.Text);
                 Assert.Equal(fileRow, Assert.Single(materials.Items));
-                Click(card, "Сбросить");
+                 ClickMaterialMenu("Сбросить");
                 Assert.Empty(materialSearch.Text);
                 Assert.Equal(0, materialKind.SelectedIndex);
                 var docRow = Assert.Single(materials.Items.OfType<CustomerOrderWindow.MaterialRow>(), row => row.Document is not null);
@@ -1124,12 +1168,12 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Equal(candidate.RegistrationDate, docRow.Date);
                 materials.SelectedItem = docRow;
                 Assert.True(((Button)card.FindName("OpenAction")).IsVisible);
-                Assert.False(((Button)card.FindName("DateAttachment")).IsVisible);
+                 Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("DateAttachment")).Visibility);
                 Assert.Equal(candidate, Assert.Single(api.CustomerOrderDocuments(card.Order.Id).GetAwaiter().GetResult()));
                 materialSearch.Text = candidate.Party.ToUpperInvariant();
                 Click(card, "Найти");
                 Assert.Equal(docRow, Assert.Single(materials.Items));
-                Click(card, "Сбросить");
+                 ClickMaterialMenu("Сбросить");
 
                 var chosenDate = candidate.RegistrationDate.AddDays(1);
                 materials.SelectedItem = fileRow;
@@ -1187,8 +1231,20 @@ public class ClientTests(ITestOutputHelper output)
                         try { Assert.Equal(expected, dialog.FileDate); edit(dialog); }
                         finally { if (dialog.IsVisible) dialog.Close(); }
                     }, DispatcherPriority.ApplicationIdle);
-                    Click(card, "Дата файла…"); action.Task.GetAwaiter().GetResult(); WaitFor(() => fields.IsEnabled);
-                }
+                     ClickMaterialMenu("Дата файла…"); action.Task.GetAwaiter().GetResult(); WaitFor(() => fields.IsEnabled);
+                 }
+
+                 void ClickMaterialMenu(string header)
+                 {
+                     var moreMaterialActions = (Button)card.FindName("MoreMaterialActions");
+                     moreMaterialActions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                     var popup = moreMaterialActions.ContextMenu;
+                     Assert.True(popup.IsOpen);
+                     var action = popup.Items.OfType<MenuItem>().Single(item => Equals(item.Header, header));
+                     Assert.True(action.IsVisible && action.IsEnabled && action.Focusable);
+                     popup.IsOpen = false;
+                     action.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                 }
             }
             finally { if (card.Order is null) title.Clear(); card.Close(); }
         }, DispatcherPriority.ApplicationIdle);
@@ -1430,7 +1486,10 @@ public class ClientTests(ITestOutputHelper output)
             var picker = Picker(); Assert.True(picker.IsEditable); Assert.True(picker.IsVisible);
             Assert.Equal(employee.Id, ((EmployeeInfo)picker.SelectedItem).Id);
             var scroll = (ScrollViewer)card.FindName("TripsScroll");
-            Assert.True(scroll.ScrollableWidth > 0); Assert.True(picker.Focusable);
+             Assert.Equal(0, scroll.ScrollableWidth, 1); Assert.True(picker.Focusable);
+             var organization = Descendants<TextBox>(scroll).Single(box => Equals(HintAssist.GetHint(box), "Организация"));
+             organization.BringIntoView(); Pump();
+             AssertInViewport(organization, scroll);
             var input = (TextBox)picker.Template.FindName("PART_EditableTextBox", picker);
             input.Text = "Вне справочника"; Pump(); Assert.Equal(input.Text, editor.Trips[0].EmployeeText);
             SaveEditor(); Pump();

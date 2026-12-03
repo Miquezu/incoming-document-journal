@@ -7,7 +7,7 @@
    <DockPanel><md:PackIcon Kind="FileDocumentEditOutline" Width="28" Height="28" Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Margin="0,0,12,0"/><TextBlock Text="{Binding RegistrationIdentity}" Style="{StaticResource SectionTitle}"/></DockPanel>
     <TextBlock x:Name="LocalSaveStatus" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/><ProgressBar Height="3" IsIndeterminate="{Binding IsBusy}" Margin="0,8"/>
   </StackPanel>
-  <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="0,4,0,0" Margin="0,8,0,0">
+   <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
     <WrapPanel HorizontalAlignment="Right">
      <Button Content="Закрыть" Tag="Close" Click="OnClose" IsCancel="True"/>
       <Button x:Name="SaveDocumentAction" Content="Сохранить карточку" Tag="ContentSaveOutline" Command="ApplicationCommands.Save" Style="{StaticResource PrimaryButton}" ToolTip="Сохранить карточку · Ctrl+S"/>
@@ -19,24 +19,26 @@
      <TextBlock x:Name="BasedOnWarning" Text="{Binding BasedOnWarning}" Foreground="#763D00" Margin="4,4,4,8" TextWrapping="Wrap" Visibility="{Binding HasBasedOnWarning, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Assertive"/>
      <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
       <WrapPanel x:Name="DocumentDates">
-       <StackPanel Width="260" Margin="4">
+        <StackPanel Width="220" Margin="4">
         <Label x:Name="RegistrationNumberLabel" Content="{Binding RegistrationNumberLabel}" Target="{Binding ElementName=RegistrationNumberBox}" Padding="0" Margin="0,0,0,6"/>
         <!-- One excess digit lets validation reject overflow instead of truncating a paste to a valid number. -->
         <DockPanel><TextBlock x:Name="RegistrationSuffix" DockPanel.Dock="Right" Text="{Binding RegistrationSuffix}" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="{Binding IsTripOrder, Converter={StaticResource VisibleWhenTrue}}"/>
          <TextBox x:Name="RegistrationNumberBox" Text="{Binding RegistrationNumberText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditRegistrationDate}" MaxLength="20" Margin="0" AutomationProperties.Name="{Binding RegistrationNumberLabel}"/>
         </DockPanel>
        </StackPanel>
-       <StackPanel Width="220" Margin="4" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}">
+        <StackPanel Width="148" Margin="4" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}">
         <Label Content="Код номенклатуры *" Target="{Binding ElementName=NomenclatureCodePicker}" Padding="0" Margin="0,0,0,6"/>
         <ComboBox x:Name="NomenclatureCodePicker" ItemsSource="{Binding NomenclatureCodes}" SelectedItem="{Binding NomenclatureCode}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="Код номенклатуры 01–07"/>
        </StackPanel>
-      <StackPanel Width="184" Margin="4">
+       <StackPanel Width="168" Margin="4">
         <Label x:Name="RegistrationDateLabel" Content="{Binding RegistrationDateLabel}" Target="{Binding ElementName=RegistrationDatePicker}" Padding="0" Margin="0,0,0,6"/>
         <DatePicker x:Name="RegistrationDatePicker" SelectedDate="{Binding RegistrationDate}" IsEnabled="{Binding CanEditRegistrationDate}" Margin="0" AutomationProperties.Name="{Binding RegistrationDateLabel}"/>
        </StackPanel>
-       <Button x:Name="SuggestRegistrationNumberAction" Content="Предложить следующий" Tag="Refresh" Command="{Binding SuggestRegistrationNumberCommand}" Visibility="{Binding IsNew, Converter={StaticResource VisibleWhenTrue}}" VerticalAlignment="Bottom" ToolTip="Явно заменить введённый номер следующим предложением за год выбранной даты. Номер не резервируется."/>
-       <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" Visibility="{Binding HasRegistration, Converter={StaticResource VisibleWhenTrue}}" VerticalAlignment="Bottom"/>
-      </WrapPanel>
+       </WrapPanel>
+        <WrapPanel>
+         <Button x:Name="SuggestRegistrationNumberAction" Content="Предложить следующий" Tag="Refresh" Command="{Binding SuggestRegistrationNumberCommand}" Visibility="{Binding IsNew, Converter={StaticResource VisibleWhenTrue}}" ToolTip="Явно заменить введённый номер следующим предложением за год выбранной даты. Номер не резервируется."/>
+         <Button x:Name="CorrectRegistrationAction" Content="Исправить регистрацию…" Tag="FileDocumentEditOutline" Click="OnCorrectRegistration" IsEnabled="{Binding CanCorrectRegistration}" Visibility="{Binding HasRegistration, Converter={StaticResource VisibleWhenTrue}}"/>
+        </WrapPanel>
        <TextBlock x:Name="RegistrationNumberNotice" Text="{Binding RegistrationNumberHelp}" Style="{StaticResource HelpText}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/>
        <Expander x:Name="RegistrationDetails" Header="О регистрации и исправлении" Margin="4,0,4,8"><StackPanel>
         <TextBlock Text="{Binding RegistrationHelp}" Style="{StaticResource HelpText}"/>
@@ -48,9 +50,12 @@
          <TextBlock Text="Выберите сотрудника из списка или введите произвольный текст. Тема и разработчик необязательны." Style="{StaticResource HelpText}"/>
         </StackPanel>
        <StackPanel x:Name="MemoFields" Visibility="{Binding IsMemo, Converter={StaticResource VisibleWhenTrue}}">
-        <ComboBox x:Name="MemoTypePicker" ItemsSource="{Binding MemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Тип записки *"/>
-        <TextBlock Text="При смене типа и сохранении поля прежнего типа очищаются в карточке; прежние значения остаются в истории." Style="{StaticResource HelpText}"/>
-        <ComboBox x:Name="MemoAuthorPicker" ItemsSource="{Binding AuthorOptions}" DisplayMemberPath="Label" SelectedItem="{Binding Author}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Автор *"/>
+         <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+          <ComboBox x:Name="MemoTypePicker" ItemsSource="{Binding MemoTypes}" DisplayMemberPath="Value" SelectedValuePath="Key" SelectedValue="{Binding MemoType}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Тип записки *"/>
+          <ComboBox Grid.Column="1" x:Name="MemoAuthorPicker" ItemsSource="{Binding AuthorOptions}" DisplayMemberPath="Label" SelectedItem="{Binding Author}" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="Автор *"/>
+         </Grid>
+         <TextBlock Text="При смене типа и сохранении поля прежнего типа очищаются в карточке; прежние значения остаются в истории." Style="{StaticResource HelpText}"/>
         <StackPanel Visibility="{Binding IsPayment, Converter={StaticResource VisibleWhenTrue}}">
          <TextBox x:Name="PaymentRecipientBox" Text="{Binding PaymentRecipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Получатели платежа * (можно несколько)" MaxLength="2000" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="72" MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
          <TextBox x:Name="AmountBox" Text="{Binding AmountText, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Общая сумма, руб. *" MaxLength="21"/>
@@ -58,8 +63,11 @@
         </StackPanel>
        </StackPanel>
       <TextBox Text="{Binding Sender, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Отправитель" MaxLength="500" Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}"/>
-      <TextBox x:Name="RecipientBox" Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Кому" MaxLength="500" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
-       <ComboBox x:Name="ExecutorBox" ItemsSource="{Binding DeveloperOptions}" DisplayMemberPath="FullName" Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="ФИО исполнителя (сотрудник или текст)" Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}"/>
+       <Grid Visibility="{Binding IsOutgoing, Converter={StaticResource VisibleWhenTrue}}">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <TextBox x:Name="RecipientBox" Text="{Binding Recipient, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Кому" MaxLength="500"/>
+        <ComboBox Grid.Column="1" x:Name="ExecutorBox" ItemsSource="{Binding DeveloperOptions}" DisplayMemberPath="FullName" Text="{Binding Executor, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" IsEnabled="{Binding CanEdit}" md:HintAssist.Hint="ФИО исполнителя (сотрудник или текст)" ToolTip="Выберите сотрудника или введите ФИО исполнителя"/>
+       </Grid>
        <TextBox x:Name="TitleBox" Text="{Binding Title, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="{Binding TitleLabel}" MaxLength="500" Visibility="{Binding ShowTitle, Converter={StaticResource VisibleWhenTrue}}"/>
       <WrapPanel Visibility="{Binding IsIncoming, Converter={StaticResource VisibleWhenTrue}}">
       <StackPanel Width="184" Margin="4">
@@ -98,16 +106,21 @@
        <TextBlock Text="Одна строка на человека. Выберите сотрудника или введите ФИО. Любые сведения можно заполнить позже; один человек не должен повторяться." Style="{StaticResource HelpText}"/>
        <Button x:Name="AddTripAction" Content="Добавить командируемого" Tag="Plus" Command="{Binding AddTripCommand}" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left"/>
       </StackPanel>
-      <ScrollViewer x:Name="TripsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-       <ItemsControl x:Name="Trips" ItemsSource="{Binding Trips}" IsEnabled="{Binding CanEdit}"><ItemsControl.ItemTemplate><DataTemplate>
-        <StackPanel Orientation="Horizontal">
-         <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" Text="{Binding EmployeeText, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" Width="260" md:HintAssist.Hint="Командируемый (сотрудник / ФИО)"/>
-         <DatePicker SelectedDate="{Binding From}" md:HintAssist.Hint="Поездка с" Width="172"/>
-         <DatePicker SelectedDate="{Binding To}" md:HintAssist.Hint="Поездка по" Width="172"/>
-         <TextBox Text="{Binding City, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Город" MaxLength="500" Width="180"/>
-         <TextBox Text="{Binding Organization, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Организация" MaxLength="500" Width="240"/>
-         <Button Content="Удалить строку" Tag="Close" Command="{Binding DataContext.RemoveTripCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-        </StackPanel>
+       <ScrollViewer x:Name="TripsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ItemsControl x:Name="Trips" ItemsSource="{Binding Trips}" IsEnabled="{Binding CanEdit}"><ItemsControl.ItemTemplate><DataTemplate>
+         <Border Style="{StaticResource FooterBar}"><StackPanel>
+          <Grid>
+           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <ComboBox ItemsSource="{Binding EmployeeOptions}" DisplayMemberPath="FullName" SelectedItem="{Binding Employee}" Text="{Binding EmployeeText, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" md:HintAssist.Hint="Командируемый (сотрудник / ФИО)"/>
+           <Button Grid.Column="1" Content="Удалить строку" Tag="Close" Command="{Binding DataContext.RemoveTripCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" VerticalAlignment="Center"/>
+          </Grid>
+          <WrapPanel>
+           <DatePicker SelectedDate="{Binding From}" md:HintAssist.Hint="Поездка с" Width="172"/>
+           <DatePicker SelectedDate="{Binding To}" md:HintAssist.Hint="Поездка по" Width="172"/>
+           <TextBox Text="{Binding City, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Город" MaxLength="500" Width="172"/>
+           <TextBox Text="{Binding Organization, UpdateSourceTrigger=PropertyChanged}" md:HintAssist.Hint="Организация" MaxLength="500" Width="220"/>
+          </WrapPanel>
+         </StackPanel></Border>
        </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
       </ScrollViewer>
      </DockPanel>
@@ -120,13 +133,19 @@
         <Style.Triggers><DataTrigger Binding="{Binding SelectedAttachment}" Value="{x:Null}"><Setter Property="MinHeight" Value="420"/></DataTrigger></Style.Triggers>
        </Style></Grid.Style>
        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="*" MinHeight="142"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <WrapPanel x:Name="FileActions" AutomationProperties.Name="Действия с файлами">
-       <Button Content="Добавить файлы…" Tag="PaperclipPlus" Click="OnAddFiles" IsEnabled="{Binding CanAddFiles}" Style="{StaticResource PrimaryButton}"/>
-      <Button Content="Открыть" Tag="OpenInNew" Click="OnOpenFile" IsEnabled="{Binding CanReadAttachment}"/>
-      <Button Content="Скачать…" Tag="DownloadOutline" Click="OnDownloadFile" IsEnabled="{Binding CanReadAttachment}"/>
-      <Button x:Name="MoreFileActions" Content="Ещё" Tag="ChevronDown" Style="{StaticResource MoreButton}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="Дополнительные действия с файлами">
-       <Button.ContextMenu><ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-        <MenuItem Header="Удалить локальное вложение…" Click="OnDeleteFile" IsEnabled="{Binding CanDeleteAttachment}" Foreground="{StaticResource DangerBrush}"/>
+       <WrapPanel x:Name="FileActions" AutomationProperties.Name="Действия с файлами" Margin="0,0,0,4">
+        <Button Content="Добавить файлы…" Tag="PaperclipPlus" Click="OnAddFiles" IsEnabled="{Binding CanAddFiles}" Style="{StaticResource PrimaryButton}"/>
+       <Button Content="Открыть" Tag="OpenInNew" Click="OnOpenFile" IsEnabled="{Binding CanReadAttachment}"/>
+       <Button x:Name="MoreFileActions" Content="Ещё" Tag="ChevronDown" AutomationProperties.Name="Дополнительные действия с файлами">
+        <Button.Style><Style TargetType="Button" BasedOn="{StaticResource MoreButton}">
+         <Style.Triggers><MultiDataTrigger>
+          <MultiDataTrigger.Conditions><Condition Binding="{Binding CanEdit}" Value="False"/><Condition Binding="{Binding CanReadAttachment}" Value="False"/></MultiDataTrigger.Conditions>
+          <Setter Property="IsEnabled" Value="False"/>
+         </MultiDataTrigger></Style.Triggers>
+        </Style></Button.Style>
+        <Button.ContextMenu><ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+         <MenuItem x:Name="DownloadFileAction" Header="Скачать…" Click="OnDownloadFile" IsEnabled="{Binding CanReadAttachment}"/>
+         <MenuItem x:Name="DeleteFileAction" Header="Удалить локальное вложение…" Click="OnDeleteFile" IsEnabled="{Binding CanDeleteAttachment}" Foreground="{StaticResource DangerBrush}"/>
        </ContextMenu></Button.ContextMenu>
       </Button>
       </WrapPanel>
@@ -146,7 +165,20 @@
         </StackPanel>
        </Expander>
       </StackPanel></ScrollViewer>
-      <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" MinHeight="142" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}" AutomationProperties.Name="Вложения документа"><DataGrid.Columns>
+       <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" MinHeight="142" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}"
+                   MouseDoubleClick="OnAttachmentDoubleClick" AutomationProperties.Name="Вложения документа">
+        <DataGrid.Resources>
+         <ContextMenu x:Key="RowFileLocationMenu" DataContext="{Binding PlacementTarget.Item, RelativeSource={RelativeSource Self}}">
+          <MenuItem Header="Открыть расположение файла" Click="OnOpenFileLocation"/>
+         </ContextMenu>
+        </DataGrid.Resources>
+        <DataGrid.RowStyle>
+         <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+          <EventSetter Event="ContextMenuOpening" Handler="OnAttachmentMenuOpening"/>
+          <Setter Property="ContextMenu" Value="{StaticResource RowFileLocationMenu}"/>
+         </Style>
+        </DataGrid.RowStyle>
+        <DataGrid.Columns>
          <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn Header="Размер, байт" Binding="{Binding Size, StringFormat=N0}" Width="132" ElementStyle="{StaticResource TableText}"/>
          <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="238" ElementStyle="{StaticResource TableText}"/>

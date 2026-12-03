@@ -72,12 +72,12 @@ public class DownloadTests
     {
         foreach (var original in new[] { new string('x', 251) + ".pdf", "archive.tar.gz", new string('x', 255), "." + new string('x', 254) })
         {
-            var name = DocumentEditorWindow.OpenFileName(original);
+            var name = Ui.OpenFileName(original);
             Assert.InRange(name.Length, 1, 255);
             Assert.Equal(Path.GetExtension(original), Path.GetExtension(name));
             File.WriteAllBytes(Path.Combine(NewDirectory(), name), [1]);
         }
-        Assert.Equal("file.pdf", DocumentEditorWindow.OpenFileName(new string('x', 251) + ".pdf"));
+        Assert.Equal("file.pdf", Ui.OpenFileName(new string('x', 251) + ".pdf"));
     }
 
     private static async Task ReleasePending(Task download, WaitingBody body)

@@ -309,8 +309,9 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     });
     [RelayCommand] private Task DeleteAsync() => Work(async () =>
     {
-        if (SelectedDocument is not { } row || !Ui.Confirm($"ОКОНЧАТЕЛЬНО удалить документ № {row.DisplayNumber} за {row.Year} год и его ЛОКАЛЬНЫЕ вложения?\nПапка и готовые копии на общем диске останутся. Нескопированные файлы будут утрачены. Восстановить документ нельзя. Номер не освободится, история сохранится.")) return;
-        await Journal.Delete(row.Id, row.Version);
+        if (SelectedDocument is not { } row || Ui.ConfirmDeletion(System.Windows.Application.Current?.MainWindow,
+            $"Окончательно удалить документ № {row.DisplayNumber} за {row.Year} год и его локальные вложения?\nВосстановить документ нельзя. Номер не освободится, история сохранится.") is not { } deleteNetwork) return;
+        await Journal.Delete(row.Id, row.Version, deleteNetwork);
         await SearchCore(AppliedFilter ?? BuildFilter());
     });
 

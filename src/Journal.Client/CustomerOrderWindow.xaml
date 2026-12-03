@@ -4,59 +4,112 @@
         Title="Карточка проекта" Style="{StaticResource AppWindow}" Width="940" Height="650" MinWidth="600" MinHeight="520"
         WindowStartupLocation="CenterOwner" Loaded="OnLoaded" Closing="OnClosing">
  <Border Style="{StaticResource Surface}" Margin="12" Padding="12">
-   <DockPanel>
-    <StackPanel x:Name="ProjectFields" DockPanel.Dock="Top">
-    <Grid>
-     <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-     <TextBox x:Name="OrderTitle" MaxLength="{x:Static contracts:CustomerOrderWrite.TitleLimit}" md:HintAssist.Hint="Название *"
-              AutomationProperties.Name="Название (обязательно)"/>
-     <TextBox Grid.Column="1" x:Name="Customer" MaxLength="{x:Static contracts:CustomerOrderWrite.CustomerLimit}"
-              md:HintAssist.Hint="Заказчик" AutomationProperties.Name="Заказчик"/>
-     <TextBox Grid.Column="2" x:Name="OrderNumber" MaxLength="{x:Static contracts:CustomerOrderWrite.NumberLimit}"
-               md:HintAssist.Hint="Номер" AutomationProperties.Name="Номер проекта"/>
-    </Grid>
-    <TextBox x:Name="Description" MaxLength="{x:Static contracts:CustomerOrderWrite.DescriptionLimit}" Height="90" AcceptsReturn="True"
-              TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" md:HintAssist.Hint="Описание" AutomationProperties.Name="Описание проекта"/>
-    <WrapPanel>
-      <Button Content="Сохранить проект" Tag="ContentSaveOutline" Click="OnSave" Style="{StaticResource PrimaryButton}"/>
-     <Button Content="Закрыть" Tag="Close" Click="OnClose"/>
-    </WrapPanel>
-    <Separator/>
-   </StackPanel>
-   <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Margin="4" Foreground="{StaticResource MutedBrush}"
-              TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    <DockPanel>
+     <TextBlock x:Name="ProjectHeading" DockPanel.Dock="Top" Text="Новый проект" Style="{StaticResource SectionTitle}"
+                Margin="4,0,4,4" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+     <Expander x:Name="ProjectRequisites" DockPanel.Dock="Top" Header="Реквизиты проекта" IsExpanded="True" Margin="4,0,4,8" HorizontalContentAlignment="Stretch">
+      <Expander.Style><Style TargetType="Expander" BasedOn="{StaticResource {x:Type Expander}}">
+       <Style.Triggers><DataTrigger Binding="{Binding Visibility, ElementName=CandidatePanel}" Value="Visible">
+        <Setter Property="Visibility" Value="Collapsed"/>
+       </DataTrigger></Style.Triggers>
+      </Style></Expander.Style>
+       <DockPanel>
+        <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right">
+         <Button x:Name="DeleteProject" Content="Удалить проект…" Tag="DeleteOutline" Click="OnDeleteProject"
+                 Foreground="{StaticResource DangerBrush}" Visibility="{Binding Visibility, ElementName=ProjectMaterials}"/>
+         <Button Content="Сохранить проект" Tag="ContentSaveOutline" Click="OnSave" Style="{StaticResource PrimaryButton}"/>
+       </WrapPanel>
+       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.Style><Style TargetType="ScrollViewer" BasedOn="{StaticResource {x:Type ScrollViewer}}">
+         <Setter Property="MaxHeight" Value="280"/>
+         <Style.Triggers><DataTrigger Binding="{Binding Visibility, ElementName=ProjectMaterials}" Value="Visible">
+          <Setter Property="MaxHeight" Value="160"/>
+         </DataTrigger></Style.Triggers>
+        </Style></ScrollViewer.Style>
+        <StackPanel x:Name="ProjectFields">
+         <TextBox x:Name="OrderTitle" MaxLength="{x:Static contracts:CustomerOrderWrite.TitleLimit}" md:HintAssist.Hint="Название *"
+                  AutomationProperties.Name="Название (обязательно)"/>
+         <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <TextBox x:Name="Customer" MaxLength="{x:Static contracts:CustomerOrderWrite.CustomerLimit}"
+                   md:HintAssist.Hint="Заказчик" AutomationProperties.Name="Заказчик"/>
+          <TextBox Grid.Column="1" x:Name="OrderNumber" MaxLength="{x:Static contracts:CustomerOrderWrite.NumberLimit}"
+                   md:HintAssist.Hint="Номер" AutomationProperties.Name="Номер проекта"/>
+         </Grid>
+         <TextBox x:Name="Description" MaxLength="{x:Static contracts:CustomerOrderWrite.DescriptionLimit}" Height="72" AcceptsReturn="True"
+                  TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" md:HintAssist.Hint="Описание" AutomationProperties.Name="Описание проекта"/>
+        </StackPanel>
+       </ScrollViewer>
+      </DockPanel>
+     </Expander>
+     <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><DockPanel>
+      <Button DockPanel.Dock="Right" Content="Закрыть" Tag="Close" Click="OnClose" VerticalAlignment="Center"/>
+      <Grid>
+       <TextBlock x:Name="Status" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.LiveSetting="Polite">
+        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource TableStatus}">
+         <Style.Triggers><DataTrigger Binding="{Binding IsVisible, ElementName=MaterialsPanel}" Value="True">
+          <Setter Property="Visibility" Value="Collapsed"/>
+         </DataTrigger></Style.Triggers>
+        </Style></TextBlock.Style>
+       </TextBlock>
+       <ScrollViewer MaxHeight="72" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                     Visibility="{Binding IsVisible, ElementName=MaterialsPanel, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="Состояние материалов проекта">
+        <TextBlock x:Name="MaterialStatus" Style="{StaticResource TableStatus}" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.LiveSetting="Polite"/>
+       </ScrollViewer>
+      </Grid>
+     </DockPanel></Border>
      <Grid x:Name="ProjectMaterials" Visibility="Collapsed">
       <DockPanel x:Name="MaterialsPanel">
         <TextBlock DockPanel.Dock="Top" Text="Материалы проекта" Style="{StaticResource SectionTitle}" Margin="4,0,4,4"/>
-        <DockPanel DockPanel.Dock="Top">
-         <ComboBox x:Name="MaterialKind" DockPanel.Dock="Left" Width="185" SelectedIndex="0"
-                   SelectionChanged="OnMaterialKindChanged" AutomationProperties.Name="Вид материалов">
-          <ComboBoxItem Content="Все"/><ComboBoxItem Content="Связанные документы"/><ComboBoxItem Content="Файлы проекта"/>
-         </ComboBox>
-         <Button DockPanel.Dock="Right" Content="Сбросить" Tag="FilterRemoveOutline" Click="OnResetMaterials"/>
-         <Button DockPanel.Dock="Right" Content="Найти" Tag="Magnify" Click="OnSearchMaterials"/>
-         <TextBox x:Name="MaterialSearch" MaxLength="500" KeyDown="OnMaterialSearchKey"
-                  md:HintAssist.Hint="Поиск по материалам" AutomationProperties.Name="Поиск по материалам"
-                  ToolTip="Название, участник, номер документа или имя файла"/>
-        </DockPanel>
-        <WrapPanel DockPanel.Dock="Top">
-         <Button Content="Привязать документ…" Tag="LinkVariant" Click="OnChoose" Style="{StaticResource PrimaryButton}"/>
-         <Button x:Name="AddAttachment" Content="Добавить файл…" Tag="Paperclip" Click="OnAddAttachment" Style="{StaticResource PrimaryButton}"/>
-         <Button x:Name="OpenAction" Content="Открыть документ" Tag="OpenInNew" Click="OnOpen" Visibility="Collapsed"/>
-         <Button x:Name="UnlinkAction" Content="Отвязать…" Tag="LinkVariantOff" Click="OnUnlink" Visibility="Collapsed"/>
-         <Button x:Name="DateAttachment" Content="Дата файла…" Tag="Calendar" Click="OnDateAttachment" Visibility="Collapsed"/>
-         <Button x:Name="DownloadAttachment" Content="Скачать…" Tag="Download" Click="OnDownloadAttachment" Visibility="Collapsed"/>
-         <Button x:Name="CopyAttachment" Content="Копировать / повторить…" Tag="ContentCopy" Click="OnCopyAttachment" Visibility="Collapsed"/>
-         <Button x:Name="DeleteAttachment" Content="Удалить…" Tag="DeleteOutline" Click="OnDeleteAttachment" Visibility="Collapsed"/>
-         <Button x:Name="ReloadDocuments" Content="Повторить загрузку документов" Tag="Refresh" Click="OnReloadDocuments" Visibility="Collapsed"/>
-         <Button x:Name="ReloadAttachments" Content="Повторить загрузку файлов" Tag="Refresh" Click="OnReloadAttachments" Visibility="Collapsed"/>
-        </WrapPanel>
-        <TextBlock DockPanel.Dock="Bottom" x:Name="MaterialStatus" Margin="4" TextWrapping="Wrap"
-                   Foreground="{StaticResource MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+         <Grid DockPanel.Dock="Top" AutomationProperties.Name="Поиск материалов">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBox x:Name="MaterialSearch" MaxLength="500" KeyDown="OnMaterialSearchKey"
+                   md:HintAssist.Hint="Поиск по материалам" AutomationProperties.Name="Поиск по материалам"
+                   ToolTip="Название, участник, номер документа или имя файла"/>
+          <Button Grid.Column="1" Content="Найти" Tag="Magnify" Click="OnSearchMaterials" VerticalAlignment="Center"/>
+          <ComboBox x:Name="MaterialKind" Grid.Column="2" Width="174" SelectedIndex="0"
+                    SelectionChanged="OnMaterialKindChanged" AutomationProperties.Name="Вид материалов">
+           <ComboBoxItem Content="Все"/><ComboBoxItem Content="Связанные документы"/><ComboBoxItem Content="Файлы проекта"/>
+          </ComboBox>
+         </Grid>
+         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4" AutomationProperties.Name="Действия с материалами проекта">
+          <Button x:Name="AddAttachment" Content="Добавить файл…" Tag="Paperclip" Click="OnAddAttachment" Style="{StaticResource PrimaryButton}"/>
+          <Button Content="Привязать документ…" Tag="LinkVariant" Click="OnChoose"/>
+          <Button x:Name="OpenAction" Content="Открыть документ" Tag="OpenInNew" Click="OnOpen" Visibility="Collapsed"/>
+          <Button x:Name="MoreMaterialActions" Content="Ещё" Tag="ChevronDown" Style="{StaticResource MoreButton}" AutomationProperties.Name="Дополнительные действия с материалами">
+           <Button.ContextMenu><ContextMenu>
+            <MenuItem x:Name="DownloadAttachment" Header="Скачать…" Click="OnDownloadAttachment" Visibility="Collapsed"/>
+            <MenuItem x:Name="DateAttachment" Header="Дата файла…" Click="OnDateAttachment" Visibility="Collapsed"/>
+            <MenuItem x:Name="CopyAttachment" Header="Ручная копия…" Click="OnCopyAttachment" Visibility="Collapsed"/>
+            <MenuItem x:Name="DeleteAttachment" Header="Удалить…" Click="OnDeleteAttachment" Foreground="{StaticResource DangerBrush}" Visibility="Collapsed"/>
+            <MenuItem x:Name="UnlinkAction" Header="Отвязать…" Click="OnUnlink" Visibility="Collapsed"/>
+            <Separator x:Name="MaterialActionSeparator" Visibility="Collapsed"/>
+            <MenuItem Header="Сбросить" Click="OnResetMaterials"/>
+           </ContextMenu></Button.ContextMenu>
+          </Button>
+         </WrapPanel>
+          <WrapPanel DockPanel.Dock="Bottom">
+           <Button x:Name="RetryNetworkCopies" Content="Повторить сетевые копии" Tag="Refresh" Click="OnRetryNetworkCopies" Visibility="Collapsed"/>
+           <Button x:Name="ReloadDocuments" Content="Повторить загрузку документов" Tag="Refresh" Click="OnReloadDocuments" Visibility="Collapsed"/>
+           <Button x:Name="ReloadAttachments" Content="Повторить загрузку файлов" Tag="Refresh" Click="OnReloadAttachments" Visibility="Collapsed"/>
+          </WrapPanel>
         <DataGrid x:Name="MaterialGrid" CanUserSortColumns="True" IsSynchronizedWithCurrentItem="False"
                   SelectionChanged="OnMaterialSelection" MouseDoubleClick="OnMaterialDoubleClick"
                   PreviewKeyDown="OnMaterialKey" AutomationProperties.Name="Материалы проекта">
-         <DataGrid.Columns>
+          <DataGrid.Resources>
+           <ContextMenu x:Key="RowFileLocationMenu" DataContext="{Binding PlacementTarget.Item, RelativeSource={RelativeSource Self}}">
+            <MenuItem Header="Открыть расположение файла" Click="OnOpenFileLocation"/>
+           </ContextMenu>
+          </DataGrid.Resources>
+          <DataGrid.RowStyle>
+           <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+            <Setter Property="ContextMenu" Value="{StaticResource RowFileLocationMenu}"/>
+            <Style.Triggers>
+             <DataTrigger Binding="{Binding Item.File, RelativeSource={RelativeSource Self}}" Value="{x:Null}"><Setter Property="ContextMenu" Value="{x:Null}"/></DataTrigger>
+            </Style.Triggers>
+           </Style>
+          </DataGrid.RowStyle>
+          <DataGrid.Columns>
           <DataGridTextColumn x:Name="MaterialTitleColumn" Header="Название" Binding="{Binding Title}" Width="2*" ElementStyle="{StaticResource TableText}"/>
           <DataGridTextColumn Header="Вид" Binding="{Binding Kind}" Width="105" ElementStyle="{StaticResource TableText}"/>
           <DataGridTextColumn Header="Дата" Binding="{Binding Date, StringFormat=dd.MM.yyyy}" Width="105" ElementStyle="{StaticResource TableText}"/>
@@ -64,8 +117,9 @@
          </DataGrid.Columns>
         </DataGrid>
       </DockPanel>
-      <DockPanel x:Name="CandidatePanel" Visibility="Collapsed">
-        <StackPanel DockPanel.Dock="Top">
+       <DockPanel x:Name="CandidatePanel" Visibility="Collapsed">
+         <StackPanel DockPanel.Dock="Top">
+         <TextBlock Text="Документы для привязки" Style="{StaticResource SectionTitle}" Margin="4,0,4,4"/>
         <DockPanel>
          <ComboBox x:Name="CandidateSection" Width="150" SelectedIndex="0" SelectionChanged="OnCandidateSectionChanged" AutomationProperties.Name="Раздел документов">
           <ComboBoxItem Content="Входящие"/><ComboBoxItem Content="Исходящие"/>
@@ -74,13 +128,15 @@
          <TextBox x:Name="CandidateSearch" md:HintAssist.Hint="Номер, участник, тема или содержание"
                   AutomationProperties.Name="Поиск зарегистрированного документа" KeyDown="OnCandidateSearchKey"/>
         </DockPanel>
-        <WrapPanel Margin="0,0,0,4">
-         <Button x:Name="LinkAction" Content="Привязать выбранный" Tag="LinkVariant" Click="OnLink" Style="{StaticResource PrimaryButton}" IsEnabled="False"/>
+         <WrapPanel Margin="0,0,0,4">
           <Button Content="К материалам проекта" Tag="ArrowLeft" Click="OnShowMaterials"/>
-         <Button x:Name="PreviousCandidatePage" Content="Назад" Tag="ChevronLeft" Click="OnPreviousCandidates" IsEnabled="False"/>
-         <Button x:Name="NextCandidatePage" Content="Вперёд" Tag="ChevronRight" Click="OnNextCandidates" IsEnabled="False"/>
-        </WrapPanel>
-       </StackPanel>
+          <Button x:Name="LinkAction" Content="Привязать выбранный" Tag="LinkVariant" Click="OnLink" Style="{StaticResource PrimaryButton}" IsEnabled="False"/>
+         </WrapPanel>
+        </StackPanel>
+         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button x:Name="PreviousCandidatePage" Content="Назад" Tag="ChevronLeft" Click="OnPreviousCandidates" IsEnabled="False"/>
+          <Button x:Name="NextCandidatePage" Content="Вперёд" Tag="ChevronRight" Click="OnNextCandidates" IsEnabled="False"/>
+         </StackPanel>
         <DataGrid x:Name="MailGrid" CanUserSortColumns="False" SelectionChanged="OnCandidateSelection"
                   MouseDoubleClick="OnCandidateDoubleClick" PreviewKeyDown="OnCandidateKey" AutomationProperties.Name="Документы для привязки">
         <DataGrid.Columns>

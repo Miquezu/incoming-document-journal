@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using Journal.Contracts;
 using Microsoft.Win32;
@@ -145,11 +145,12 @@ public partial class DocumentEditorWindow : Window
     {
         if (!vm.CanEdit || vm.SelectedAttachment is not { } file) return;
         if (vm.RemoveStagedFile(file)) return;
-        if (!vm.CanManageFiles || vm.Current is null || !Ui.Confirm($"Удалить локальное вложение «{file.FileName}»?\nЕго копия в общей папке, если есть, останется. Нескопированное вложение будет утрачено после локальной очистки.")) return;
+        if (!vm.CanManageFiles || vm.Current is not { } document ||
+            Ui.ConfirmDeletion(this, $"Удалить локальное вложение «{file.FileName}»?") is not { } deleteNetwork) return;
         await vm.Work(async () =>
         {
-            await vm.Journal.DeleteFile(vm.Current.Id, file.Id, vm.Current.Version);
-            vm.Apply(await vm.Journal.GetDocument(vm.Current.Id));
+            await vm.Journal.DeleteFile(document.Id, file.Id, document.Version, deleteNetwork);
+            vm.Apply(await vm.Journal.GetDocument(document.Id));
         });
     }
 
@@ -163,21 +164,28 @@ public partial class DocumentEditorWindow : Window
 
     private async void OnOpenFile(object sender, RoutedEventArgs e)
     {
-        if (vm.Current is null || vm.SelectedAttachment is not { } file ||
-            !Ui.Confirm($"Открыть «{file.FileName}» внешней программой?\nФайл может содержать вредоносный код. Продолжайте только если доверяете отправителю. Локальная копия останется в папке загрузок приложения.")) return;
-        await vm.Work(async () =>
-        {
-            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DocumentJournal", "Downloads", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            var destination = Path.Combine(directory, OpenFileName(file.FileName));
-            await vm.Journal.Download(vm.Current.Id, file.Id, destination);
-            Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true });
-        });
+        if (vm.SelectedAttachment is { } file) await OpenFile(file);
     }
 
-    internal static string OpenFileName(string originalName)
+    private async void OnAttachmentDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        var extension = Path.GetExtension(originalName);
-        return "file"[..Math.Min(4, 255 - extension.Length)] + extension;
+        if (Ui.ClickedRow<AttachmentInfo>(AttachmentsGrid, e) is { } file) await OpenFile(file);
     }
+
+    private void OnAttachmentMenuOpening(object sender, ContextMenuEventArgs e) =>
+        e.Handled = vm.IsBusy || sender is not DataGridRow { Item: AttachmentInfo file } ||
+            vm.Current?.Attachments.Any(a => a.Id == file.Id) != true;
+
+    private async void OnOpenFileLocation(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { DataContext: AttachmentInfo file } || vm.Current is not { } document ||
+            !document.Attachments.Any(a => a.Id == file.Id)) return;
+        await vm.Work(() => Ui.OpenFileLocation(file.FileName, (reveal, ct) => vm.Journal.RevealDocumentSharedFile(document.Id, file.Id, reveal, ct),
+            path => vm.Journal.Download(document.Id, file.Id, path)));
+    }
+
+    private Task OpenFile(AttachmentInfo file) =>
+        vm.Current is { } document && document.Attachments.Any(a => a.Id == file.Id)
+            ? vm.Work(() => Ui.OpenLocalCopy(this, file.FileName, path => vm.Journal.Download(document.Id, file.Id, path)))
+            : Task.CompletedTask;
 }

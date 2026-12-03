@@ -13,12 +13,14 @@ public partial class CustomerOrderWindow : Window
 {
     private readonly LocalJournal journal;
     private bool working;
+    private bool deleted;
     private bool choosing;
     private bool appliedOutgoing;
     private string appliedSearch = "";
     private string materialSearch = "";
     private string? documentLoadError;
     private string? attachmentLoadError;
+    private string? networkCopyStatus;
     private IReadOnlyList<CustomerOrderDocumentRow> documents = [];
     private IReadOnlyList<CustomerOrderAttachmentInfo> attachments = [];
     private readonly List<MaterialRow> materials = [];
@@ -34,7 +36,7 @@ public partial class CustomerOrderWindow : Window
         public DateOnly? Date => Document?.RegistrationDate ?? File?.FileDate;
         public string Details => Document is { } doc
             ? $"№ {doc.DisplayNumber} · {doc.Party}{(doc.IsArchived ? " · Архив" : "")}"
-            : $"{File!.Size:N0} байт · {File.CopyStatus}";
+            : $"{File!.Size:N0} байт · Ручная копия: {File.CopyStatus}";
         public string SearchText => Document is { } document ? $"{Title} {document.Party} {document.DisplayNumber}" : Title;
     }
 
@@ -50,13 +52,18 @@ public partial class CustomerOrderWindow : Window
             row.SearchText.ToLowerInvariant().Contains(materialSearch, StringComparison.Ordinal);
         MaterialGrid.ItemsSource = materialView;
         MaterialTitleColumn.SortDirection = ListSortDirection.Ascending;
-        if (order is not null) Apply(order);
+        if (order is not null)
+        {
+            Apply(order);
+            ProjectRequisites.IsExpanded = false;
+        }
         else Status.Text = "Сохраните проект, чтобы добавлять файлы и привязывать зарегистрированные документы.";
     }
 
     private void Apply(CustomerOrderInfo order)
     {
         Order = order;
+        ProjectHeading.Text = order.Title;
         OrderTitle.Text = order.Title; Customer.Text = order.Customer;
         OrderNumber.Text = order.Number; Description.Text = order.Description;
     }
@@ -66,7 +73,7 @@ public partial class CustomerOrderWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         if (working) e.Cancel = true;
-        else if (IsDirty && MessageBox.Show(this, "Закрыть без сохранения правок реквизитов проекта? Изменения связей и файлов уже сохранены.",
+        else if (!deleted && IsDirty && MessageBox.Show(this, "Закрыть без сохранения правок реквизитов проекта? Изменения связей и файлов уже сохранены.",
                      "Карточка проекта", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             e.Cancel = true;
     }
@@ -80,15 +87,34 @@ public partial class CustomerOrderWindow : Window
     {
         var isNew = Order is null;
         Apply(await journal.SaveCustomerOrder(Order?.Id, Order?.Version ?? 0, Draft));
-        if (isNew) await ShowProject();
+        if (isNew)
+        {
+            ProjectRequisites.IsExpanded = false;
+            await ShowProject();
+        }
     });
+
+    private async void OnDeleteProject(object sender, RoutedEventArgs e)
+    {
+        await Work(async () =>
+        {
+            if (Order is not { } order) return;
+            var confirm = await journal.PrepareCustomerOrderDeletion(order.Id, order.Version);
+            if (Ui.ConfirmDeletion(this,
+                $"Окончательно удалить проект «{order.Title}» и его локальные файлы?\nСвязанные документы останутся в журналах. Ручные локальные копии вне журнала сохранятся.") is not { } deleteNetwork) return;
+            await confirm(deleteNetwork);
+            deleted = true;
+            Order = null;
+        });
+        if (deleted) Close();
+    }
 
     private async Task ShowProject()
     {
         ProjectMaterials.Visibility = Visibility.Visible;
         Status.Text = "";
         MaterialStatus.Text = "Загрузка материалов проекта…";
-        await Task.WhenAll(LoadLinked(), ShowAttachments());
+        await Task.WhenAll(LoadLinked(), ShowAttachments(), LoadNetworkStatus());
     }
 
     private async Task LoadLinked(Guid? selection = null)
@@ -113,7 +139,7 @@ public partial class CustomerOrderWindow : Window
         CandidatePanel.Visibility = Visibility.Collapsed;
         MaterialsPanel.Visibility = Visibility.Visible;
         Status.Text = "";
-        await LoadLinked(selection);
+        await Task.WhenAll(LoadLinked(selection), LoadNetworkStatus());
     }
 
     internal async Task ShowCandidates(bool outgoing, string text, int number)
@@ -173,7 +199,7 @@ public partial class CustomerOrderWindow : Window
     }
     private async void OnOpen(object sender, RoutedEventArgs e)
     {
-        if (MaterialGrid.SelectedItem is MaterialRow { Document: { } row }) await OpenDocument(row);
+        if (MaterialGrid.SelectedItem is MaterialRow material) await OpenMaterial(material);
     }
     private async void OnLink(object sender, RoutedEventArgs e)
     {
@@ -195,15 +221,28 @@ public partial class CustomerOrderWindow : Window
 
     private async void OnMaterialDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject source &&
-            ItemsControl.ContainerFromElement(MaterialGrid, source) is DataGridRow { Item: MaterialRow { Document: { } row } })
-            await OpenDocument(row);
+        if (Ui.ClickedRow<MaterialRow>(MaterialGrid, e) is { } material) await OpenMaterial(material);
     }
     private async void OnMaterialKey(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || MaterialGrid.SelectedItem is not MaterialRow { Document: { } row }) return;
+        if (e.Key != Key.Enter || MaterialGrid.SelectedItem is not MaterialRow material) return;
         e.Handled = true;
-        await OpenDocument(row);
+        await OpenMaterial(material);
+    }
+
+    private Task OpenMaterial(MaterialRow material) => material switch
+    {
+        { Document: { } row } => OpenDocument(row),
+        { File: { } file } when Order is { } order =>
+            Work(() => Ui.OpenLocalCopy(this, file.FileName, path => journal.DownloadProjectAttachment(order.Id, file.Id, path))),
+        _ => Task.CompletedTask
+    };
+
+    private async void OnOpenFileLocation(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { DataContext: MaterialRow { File: { } file } } || Order is not { } order) return;
+        await Work(() => Ui.OpenFileLocation(file.FileName, (reveal, ct) => journal.RevealProjectNetworkFile(order.Id, file.Id, reveal, ct),
+            path => journal.DownloadProjectAttachment(order.Id, file.Id, path)));
     }
 
     private async void OnUnlink(object sender, RoutedEventArgs e) => await Work(async () =>
@@ -212,7 +251,7 @@ public partial class CustomerOrderWindow : Window
         if (MessageBox.Show(this, $"Отвязать документ № {row.DisplayNumber} за {row.Year} год? Документ и его файлы останутся в журнале.",
                 "Отвязать документ", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await journal.UnlinkCustomerOrderDocument(order.Id, row.Id);
-        await LoadLinked();
+        await Task.WhenAll(LoadLinked(), LoadNetworkStatus());
     });
 
     private async Task ShowAttachments(Guid? selection = null)
@@ -279,7 +318,10 @@ public partial class CustomerOrderWindow : Window
     {
         var file = SelectedFile;
         var document = (MaterialGrid.SelectedItem as MaterialRow)?.Document;
-        OpenAction.Visibility = UnlinkAction.Visibility = document is not null ? Visibility.Visible : Visibility.Collapsed;
+        OpenAction.Content = file is not null ? "Открыть файл" : "Открыть документ";
+        OpenAction.Visibility = file is not null || document is not null ? Visibility.Visible : Visibility.Collapsed;
+        MaterialActionSeparator.Visibility = OpenAction.Visibility;
+        UnlinkAction.Visibility = document is not null ? Visibility.Visible : Visibility.Collapsed;
         DateAttachment.Visibility = DownloadAttachment.Visibility = CopyAttachment.Visibility = DeleteAttachment.Visibility =
             file is not null ? Visibility.Visible : Visibility.Collapsed;
         AddAttachment.IsEnabled = attachmentLoadError is null;
@@ -288,10 +330,36 @@ public partial class CustomerOrderWindow : Window
         CopyAttachment.IsEnabled = file?.State is ProjectAttachmentState.Local or ProjectAttachmentState.Prepared or ProjectAttachmentState.Published;
         DeleteAttachment.IsEnabled = file?.State is ProjectAttachmentState.Local or ProjectAttachmentState.Published or ProjectAttachmentState.DeletePending;
         var summary = MaterialGrid.Items.IsEmpty ? "Материалы не найдены." : $"Найдено: {MaterialGrid.Items.Count}";
-        var details = file?.CopyFolder is { } folder ? $"Папка копии: {folder}\nИмя копии: {file.CopyName}" : null;
+        var details = file?.CopyFolder is { } folder ? $"Папка ручной копии: {folder}\nИмя копии: {file.CopyName}" : null;
         var notice = file?.State == ProjectAttachmentState.Prepared ? "Удаление недоступно до подтверждения публикации." : null;
-        MaterialStatus.Text = string.Join("\n", new[] { summary, documentLoadError, attachmentLoadError, details, notice }.OfType<string>());
+        MaterialStatus.Text = string.Join("\n", new[] { summary, documentLoadError, attachmentLoadError, networkCopyStatus, details, notice }.OfType<string>());
     }
+
+    private async Task LoadNetworkStatus()
+    {
+        if (Order is not { } order) return;
+        try
+        {
+            var copy = await journal.ProjectNetworkStatus(order.Id);
+            RetryNetworkCopies.Visibility = copy.Pending > 0 ? Visibility.Visible : Visibility.Collapsed;
+            networkCopyStatus = copy.Folder is null ? null
+                : $"Сетевые копии: {copy.Folder}" +
+                    (copy.Pending > 0 ? $"\nОжидают копирования: {copy.Pending}. {copy.Error}" : "");
+        }
+        catch (Exception ex)
+        {
+            networkCopyStatus = "Не удалось проверить сетевые копии. " + ex.Message;
+            RetryNetworkCopies.Visibility = Visibility.Visible;
+        }
+        UpdateMaterialActions();
+    }
+
+    private async void OnRetryNetworkCopies(object sender, RoutedEventArgs e) => await Work(async () =>
+    {
+        if (Order is not { } order) return;
+        await journal.RetryProjectNetworkCopy(order.Id);
+        await LoadNetworkStatus();
+    });
 
     private async void OnAddAttachment(object sender, RoutedEventArgs e) => await Work(async () =>
     {
@@ -299,7 +367,7 @@ public partial class CustomerOrderWindow : Window
         var dialog = new OpenFileDialog { Title = "Добавить файл проекта", Filter = "Все файлы|*.*" };
         if (dialog.ShowDialog(this) != true) return;
         var file = await journal.UploadProjectAttachment(order.Id, dialog.FileName);
-        await ShowAttachments(file.Id);
+        await Task.WhenAll(ShowAttachments(file.Id), LoadNetworkStatus());
     });
 
     private async void OnDownloadAttachment(object sender, RoutedEventArgs e) => await Work(async () =>
@@ -338,24 +406,22 @@ public partial class CustomerOrderWindow : Window
     private async void OnDeleteAttachment(object sender, RoutedEventArgs e) => await Work(async () =>
     {
         if (Order is not { } order || SelectedFile is not { } file) return;
-        var detail = file.CopyFolder is { } folder ? $"\nПриложение сперва проверит и удалит свою копию в папке:\n{folder}\nИмя копии: {file.CopyName}\nПри ошибке локальный файл останется." :
-            "\nУ этого вложения нет записанной внешней копии.";
-        if (MessageBox.Show(this, $"Удалить файл проекта «{file.FileName}»?{detail}", "Удалить файл проекта",
-            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        try { await journal.DeleteProjectAttachment(order.Id, file.Id, file.Revision); }
-        finally { await ShowAttachments(file.Id); }
+        var detail = file.CopyFolder is { } folder ? $"\nПри любом варианте удаления журнал проверит и удалит ручную копию перед локальным вложением.\nПапка: {folder}\nИмя копии: {file.CopyName}\nПри ошибке локальное вложение останется." : "";
+        if (Ui.ConfirmDeletion(this, $"Удалить файл проекта «{file.FileName}»?{detail}") is not { } deleteNetwork) return;
+        try { await journal.DeleteProjectAttachment(order.Id, file.Id, file.Revision, deleteNetwork); }
+        finally { await Task.WhenAll(ShowAttachments(file.Id), LoadNetworkStatus()); }
     });
 
     private async Task Work(Func<Task> action)
     {
         if (working) return;
         working = true;
-        ProjectFields.IsEnabled = ProjectMaterials.IsEnabled = false;
+        ProjectRequisites.IsEnabled = ProjectMaterials.IsEnabled = false;
         try { await Ui.Run(action); }
         finally
         {
             working = false;
-            ProjectFields.IsEnabled = ProjectMaterials.IsEnabled = true;
+            ProjectRequisites.IsEnabled = ProjectMaterials.IsEnabled = true;
         }
     }
 }
