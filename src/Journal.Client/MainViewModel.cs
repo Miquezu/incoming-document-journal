@@ -178,7 +178,7 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
     }
 
     private static DateOnly? Date(DateTime? value) => value.HasValue ? DateOnly.FromDateTime(value.Value) : null;
-    private DocumentFilter BuildFilter()
+    internal DocumentFilter BuildFilter()
     {
         int? y = string.IsNullOrWhiteSpace(Year) ? null : int.TryParse(Year, out var parsedYear) ? parsedYear : throw new ArgumentException("Год должен быть числом.");
         long? n = string.IsNullOrWhiteSpace(Number) ? null : long.TryParse(Number, out var parsedNumber) ? parsedNumber : throw new ArgumentException("Номер должен быть числом.");
@@ -196,6 +196,32 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         };
         if (Rules.Validate(f) is { } error) throw new ArgumentException(error);
         return f;
+    }
+
+    internal void LoadFilterDraft(DocumentFilter f)
+    {
+        if ((f.IsOutgoing, f.IsMemo, f.IsOrder, f.IsTripOrder) != (IsOutgoing, IsMemo, IsOrder, IsTripOrder))
+            throw new ArgumentException("Этот фильтр относится к другому журналу.");
+        if (Rules.Validate(f) is { } error) throw new ArgumentException(error);
+        if (f.Sort is not { } sortKey || !Sorts.ContainsKey(sortKey) || !PageSizes.Contains(f.PageSize))
+            throw new ArgumentException("В фильтре сохранены недоступные настройки вида таблицы.");
+        EmployeeInfo? FindEmployee(Guid? id) => id is { } key
+            ? EmployeeOptions.FirstOrDefault(e => e.Id == key) ?? throw new ArgumentException("Сотрудник из сохранённого фильтра не найден.")
+            : EmployeeOptions.FirstOrDefault(e => e.Id == Guid.Empty);
+        var selectedEmployee = FindEmployee(f.EmployeeId);
+        var selectedAuthor = FindEmployee(f.AuthorId);
+
+        static DateTime? Day(DateOnly? value) => value?.ToDateTime(TimeOnly.MinValue);
+        Text = f.Text ?? ""; Year = f.Year?.ToString() ?? ""; Number = f.Number?.ToString() ?? "";
+        DateFrom = Day(f.DateFrom); DateTo = Day(f.DateTo); IncomingFrom = Day(f.IncomingFrom); IncomingTo = Day(f.IncomingTo);
+        IncomingNumber = f.IncomingNumber ?? ""; Sender = f.Sender ?? ""; Title = f.Title ?? ""; Content = f.Content ?? "";
+        Employee = selectedEmployee; TransferFrom = Day(f.TransferFrom); TransferTo = Day(f.TransferTo);
+        NomenclatureCode = f.NomenclatureCode ?? ""; Recipient = f.Recipient ?? ""; Executor = f.Executor ?? "";
+        MemoType = f.MemoType ?? ""; Author = selectedAuthor; TransferredTo = f.TransferredTo ?? "";
+        PaymentRecipient = f.PaymentRecipient ?? ""; AmountText = Memo.Amount(f.AmountKopecks); Developer = f.Developer ?? "";
+        TripEmployee = f.TripEmployee ?? ""; TripFrom = Day(f.TripFrom); TripTo = Day(f.TripTo);
+        TripCity = f.TripCity ?? ""; TripOrganization = f.TripOrganization ?? "";
+        Archive = f.Archive; SharedCopy = f.SharedCopy; Sort = sortKey; Descending = f.Descending; PageSize = f.PageSize;
     }
 
     private async Task SearchCore(DocumentFilter f, bool applyDraft = false)
