@@ -648,15 +648,16 @@ public sealed class ProjectAttachmentTests(SqliteFixture fixture)
     [Fact] public async Task Migration_from_customer_orders_preserves_legacy_queue_and_links_and_refuses_downgrade()
     {
         const string previous = "20261119125247_CustomerOrders", attachments = "20261120081445_ProjectAttachments",
-            current = "20261123122301_ProjectAttachmentDates";
+            current = "20261129095137_NetworkCopyDeletion";
         var data = NewData();
         var queued = $"{Guid.NewGuid():N}/{Guid.NewGuid():N}";
         await using var db = data.Source.CreateDbContext();
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync(previous);
         var order = await new CustomerOrderStore(data.Source).Save(null, 0, new("Проект", "", "", ""));
-        var document = await new DocumentStore(data.Source).Save(null, new() { Title = "Документ" }, fixture.Admin);
-        await new CustomerOrderStore(data.Source).Link(order.Id, document.Id);
+        var document = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO documents (id, registration_year, registration_number, registration_date, title) VALUES ({document}, 2026, 1, {new DateOnly(2026, 1, 1)}, 'Документ');");
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO customer_order_documents (order_id, document_id) VALUES ({order.Id}, {document});");
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO file_deletions (storage_key) VALUES ({queued});");
         await migrator.MigrateAsync(attachments);
         var id = Guid.NewGuid();
@@ -671,10 +672,12 @@ public sealed class ProjectAttachmentTests(SqliteFixture fixture)
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Equal(queued, (await db.FileDeletions.SingleAsync()).StorageKey);
         Assert.Null((await db.FileDeletions.SingleAsync()).LocalIdentity);
-        Assert.Equal(document.Id, Assert.Single(await new CustomerOrderStore(data.Source).Documents(order.Id)).Id);
+        Assert.Equal(document, Assert.Single(await new CustomerOrderStore(data.Source).Documents(order.Id)).Id);
         var existing = await db.CustomerOrderAttachments.SingleAsync();
         Assert.Equal((id, key, revision), (existing.Id, existing.StorageKey, existing.Revision));
         Assert.Null(existing.FileDate);
+        Assert.Empty(await db.Set<ProjectNetworkFolder>().ToListAsync());
+        Assert.Empty(await db.Set<ProjectNetworkFile>().ToListAsync());
         Assert.Equal("ok", await db.Database.SqlQueryRaw<string>("SELECT integrity_check AS Value FROM pragma_integrity_check").SingleAsync());
         Assert.Empty(await db.Database.SqlQueryRaw<string>("SELECT \"table\" AS Value FROM pragma_foreign_key_check").ToListAsync());
         await db.Database.OpenConnectionAsync();
@@ -688,6 +691,7 @@ public sealed class ProjectAttachmentTests(SqliteFixture fixture)
             while (await plan.ReadAsync()) details.Add(plan.GetString(3));
             Assert.Contains($"SEARCH {table} USING COVERING INDEX IX_{table}_storage_key_nocase (storage_key=?)", details);
         }
+        Assert.Throws<NotSupportedException>(() => migrator.GenerateScript(current, "20261125194144_ProjectNetworkCopies"));
         Assert.Throws<NotSupportedException>(() => migrator.GenerateScript(current, attachments));
         Assert.Throws<NotSupportedException>(() => migrator.GenerateScript(attachments, previous));
     }

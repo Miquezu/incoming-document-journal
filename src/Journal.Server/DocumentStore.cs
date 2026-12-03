@@ -150,7 +150,12 @@ public sealed class DocumentStore(Db source)
             Attachments = d.Attachments.OrderBy(a => a.AddedAt).ThenBy(a => a.Id).Select(a => new AttachmentInfo(a.Id, a.FileName, a.Size, a.AddedAt)
             {
                 CopyName = a.CopyName, CopyError = a.CopyError,
-                CopyStatus = a.CopyError is not null ? "Ошибка — повторите копирование" : a.CopiedAt.HasValue ? "Скопировано" : d.CopyFolder is not null ? "Ожидает копирования" : "Только локально"
+                CopyStatus = a.NetworkDeletion switch
+                {
+                    NetworkDeletionState.Pending => "Удаление копии не подтверждено",
+                    NetworkDeletionState.Confirmed => "Сетевая копия удалена",
+                    _ => a.CopyError is not null ? "Ошибка — повторите копирование" : a.CopiedAt.HasValue ? "Скопировано" : d.CopyFolder is not null ? "Ожидает копирования" : "Только локально"
+                }
             }).ToList(),
             SharedCopy = d.CopyFolder is { } folder ? new SharedCopyInfo(folder.Path, folder.FolderReady,
                 d.Attachments.Count(a => a.CopiedAt.HasValue && a.CopyError is null), d.Attachments.Count,
@@ -328,16 +333,25 @@ public sealed class DocumentStore(Db source)
         await tx.CommitAsync();
     }
 
-    public async Task Delete(Guid id, int version, AuditActor actor)
+    public Task Delete(Guid id, int version, AuditActor actor) =>
+        SharedFolderOperation.Run(source, id, () => DeleteLocked(id, version, actor));
+
+    internal static async Task<DocumentDetail> CheckDeletion(JournalDbContext db, Guid id, int version)
     {
-        await using var db = source.CreateDbContext();
-        await using var tx = await db.Database.BeginTransactionAsync();
         var before = await Read(db, id);
         CheckVersion(before, version, true);
         if (!before.IsArchived) throw new ApiError(409, "Для окончательного удаления сначала отправьте документ в архив.");
         if (before.SharedCopy?.MovePending == true)
             throw new ApiError(409, "Сначала завершите перенос общей папки на вкладке «Файлы»: удаление карточки потеряло бы план восстановления.");
-        db.AddAudit(actor, "Окончательное удаление", new { Before = before }, before);
+        return before;
+    }
+
+    internal async Task DeleteLocked(Guid id, int version, AuditActor actor, bool deleteNetworkCopies = false)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var before = await CheckDeletion(db, id, version);
+        db.AddAudit(actor, "Окончательное удаление", new { Before = before, DeleteNetworkCopies = deleteNetworkCopies }, before);
         var keys = await db.Attachments.Where(a => a.DocumentId == id).Select(a => a.StorageKey).ToListAsync();
         db.FileDeletions.AddRange(keys.Select(key => new FileDeletion { StorageKey = key }));
         await db.Documents.Where(d => d.Id == id).ExecuteDeleteAsync();

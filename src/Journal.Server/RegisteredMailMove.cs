@@ -83,7 +83,7 @@ internal sealed partial class RegisteredMailStore
                     // A matching marker alone could be a copied directory. Only acknowledge this exact renamed object.
                     if (plan.MoveDirectoryId is null || SaveDestination.DirectoryIdentity(existing) != plan.MoveDirectoryId)
                         throw new IOException("Папка назначения уже занята. В этой попытке ничего не перемещалось, не объединялось и не перезаписывалось. Освободите путь с администратором и повторите перенос.");
-                    using var marker = await OpenMoveOwner(target, plan);
+                    using var marker = await OpenOwner(target, plan);
                     await CompleteMove(plan, actor, recovered: true);
                     return null;
                 }
@@ -94,7 +94,7 @@ internal sealed partial class RegisteredMailStore
             using var original = DirectoryDestination(sourcePath);
             using var directory = original.OpenDirectoryForMove()
                 ?? throw MissingMoveSource();
-            using var owner = await OpenMoveOwner(original, plan);
+            using var owner = await OpenOwner(original, plan);
             var identity = SaveDestination.DirectoryIdentity(directory);
             if (plan.MoveDirectoryId is not null && plan.MoveDirectoryId != identity)
                 throw new IOException("Прежний путь занят другим каталогом. Его маркера недостаточно: идентификатор не совпадает с планом. Ничего не перемещалось; восстановите исходный каталог.");
@@ -104,7 +104,7 @@ internal sealed partial class RegisteredMailStore
             destination.Validate();
             owner.Dispose(); // Windows requires closing the child; the DELETE directory lease still excludes app copiers/movers.
             destination.Commit(directory, replaceIfExists: false);
-            using var movedOwner = await OpenMoveOwner(destination, plan);
+            using var movedOwner = await OpenOwner(destination, plan);
             // Never roll a rename back on a SQLite/SMB acknowledgement error. The durable plan identifies either location.
             await CompleteMove(plan, actor, recovered: false);
             return null;
@@ -131,7 +131,7 @@ internal sealed partial class RegisteredMailStore
     private static bool ValidFolderCode(string code) => code == "" || Registration.Codes.Contains(code);
     private static IOException MissingMoveSource() => new("Прежняя папка не найдена, а завершённый перенос не подтверждён. Нельзя доказать, что папка никогда не создавалась. Ничего не создано и не удалено. Восстановите прежнюю папку/подключение и повторите перенос; локальные вложения доступны.");
 
-    private static async Task<FileStream> OpenMoveOwner(SaveDestination directory, RegisteredMailFolder plan)
+    private static async Task<FileStream> OpenOwner(SaveDestination directory, RegisteredMailFolder plan)
     {
         var marker = directory.OpenChildRead(OwnerFile) ?? throw ForeignFolder();
         try

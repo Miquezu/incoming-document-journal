@@ -543,6 +543,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var project = Assert.Single((await journal.SearchCustomerOrders()).Items);
         var input = Path.Combine(data.Root, "project-scalar.bin");
         await File.WriteAllBytesAsync(input, [1]);
+        await journal.SetRegisteredMailRoot(Path.Combine(data.Root, "project-copy-offline"));
         await journal.UploadProjectAttachment(project.Id, input);
         var original = Path.Combine(data.Root, "all-columns.journalbackup"); await journal.CreateBackup(original);
         var path = Path.Combine(data.Root, "all-columns.db"); MutateValues(ReadZip(original), path, "");
@@ -559,6 +560,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                 var type = Nullable.GetUnderlyingType(column.PropertyMappings.Single().Property.ClrType) ?? column.PropertyMappings.Single().Property.ClrType;
                 var bad = type == typeof(DateTimeOffset) ? "-1" : type == typeof(DateOnly) ? "'2026-99-99'" :
                     type == typeof(Guid) ? "printf('invalid-guid-%d',rowid)" : type == typeof(bool) ? "2" :
+                    type == typeof(NetworkDeletionState) ? "3" :
                     type == typeof(int) ? "2147483648" : type == typeof(long) ? "'not-integer'" : "X'0001'";
                 using var command = connection.CreateCommand();
                 command.CommandText = "PRAGMA query_only=OFF; PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; SAVEPOINT corrupt_value;";

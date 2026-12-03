@@ -210,8 +210,15 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
             }
             using var clear = restored.CreateCommand();
             clear.Transaction = tx;
-            clear.CommandText = "DELETE FROM file_deletions WHERE storage_key GLOB 'projects/*';";
-            clear.ExecuteNonQuery(); // No queued project blob was included in the archive; its source ID cannot authorize a restore-side delete.
+            clear.CommandText = """
+                DELETE FROM file_deletions WHERE storage_key GLOB 'projects/*';
+                DELETE FROM project_network_files WHERE network_deletion = 0;
+                DELETE FROM project_network_folders WHERE order_id NOT IN (SELECT order_id FROM project_network_files);
+                UPDATE project_network_files SET token = file_id, copied = 0, network_identity = NULL;
+                UPDATE project_network_folders SET parent = '', leaf = '', canonical_category = NULL, ready = 0, error = NULL;
+                UPDATE attachments SET network_identity = NULL;
+                """;
+            clear.ExecuteNonQuery(); // Keep deletion suppression, not authority over old external files.
             ct.ThrowIfCancellationRequested();
             tx.Commit();
         }
@@ -231,7 +238,7 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
     private SaveDestination RestoreDirectory(string path, string stage)
     {
         var directory = new SaveDestination(path, source.DatabasePath, storageRoot, canonical: true, directoryTarget: true, restoreStage: stage);
-        try { directory.CreatePinnedRestoreDirectory(); return directory; }
+        try { directory.CreatePinnedDirectory(); return directory; }
         catch { directory.Dispose(); throw; }
     }
 

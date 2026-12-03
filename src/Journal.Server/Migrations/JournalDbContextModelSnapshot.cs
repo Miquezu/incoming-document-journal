@@ -86,6 +86,14 @@ namespace Journal.Data.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("file_name");
 
+                    b.Property<int>("NetworkDeletion")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("network_deletion");
+
+                    b.Property<string>("NetworkIdentity")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("network_identity");
+
                     b.Property<long>("Size")
                         .HasColumnType("INTEGER")
                         .HasColumnName("size");
@@ -875,6 +883,78 @@ namespace Journal.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Journal.Data.ProjectNetworkFile", b =>
+                {
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("order_id");
+
+                    b.Property<bool>("FromDocument")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("from_document");
+
+                    b.Property<Guid>("FileId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("file_id");
+
+                    b.Property<bool>("Copied")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("copied");
+
+                    b.Property<string>("Hash")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("hash");
+
+                    b.Property<int>("NetworkDeletion")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("network_deletion");
+
+                    b.Property<string>("NetworkIdentity")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("network_identity");
+
+                    b.Property<Guid>("Token")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("token");
+
+                    b.HasKey("OrderId", "FromDocument", "FileId");
+
+                    b.ToTable("project_network_files", (string)null);
+                });
+
+            modelBuilder.Entity("Journal.Data.ProjectNetworkFolder", b =>
+                {
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("order_id");
+
+                    b.Property<string>("CanonicalCategory")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("canonical_category");
+
+                    b.Property<string>("Error")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("error");
+
+                    b.Property<string>("Leaf")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("leaf");
+
+                    b.Property<string>("Parent")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("parent");
+
+                    b.Property<bool>("Ready")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("ready");
+
+                    b.HasKey("OrderId");
+
+                    b.ToTable("project_network_folders", (string)null);
+                });
+
             modelBuilder.Entity("Journal.Data.RegisteredMailFolder", b =>
                 {
                     b.Property<Guid>("DocumentId")
@@ -1274,6 +1354,24 @@ namespace Journal.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Journal.Data.ProjectNetworkFile", b =>
+                {
+                    b.HasOne("Journal.Data.ProjectNetworkFolder", null)
+                        .WithMany()
+                        .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Journal.Data.ProjectNetworkFolder", b =>
+                {
+                    b.HasOne("Journal.Data.CustomerOrder", null)
+                        .WithOne()
+                        .HasForeignKey("Journal.Data.ProjectNetworkFolder", "OrderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Journal.Data.RegisteredMailFolder", b =>

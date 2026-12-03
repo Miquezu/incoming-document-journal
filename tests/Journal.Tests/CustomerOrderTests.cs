@@ -111,7 +111,7 @@ public sealed class CustomerOrderTests(SqliteFixture f)
         }
     }
 
-    [Fact] public async Task Shared_documents_unlink_and_cascade_only_the_relationships_without_copying_files()
+    [Fact] public async Task Shared_documents_unlink_and_cascade_relationships_without_removing_project_copies()
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var root = Path.Combine(data.Root, "registered"); Directory.CreateDirectory(root);
@@ -151,7 +151,9 @@ public sealed class CustomerOrderTests(SqliteFixture f)
         Assert.Equal(attachment.Id.ToString("N"), Path.GetFileName(storage));
         Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(storage));
         Assert.Empty(await db.FileDeletions.ToListAsync());
-        Assert.Empty(Directory.GetFileSystemEntries(root)); Assert.Equal(history, (await journal.History(new())).Total);
+        var projectCopies = Directory.GetFiles(Path.Combine(root, "Проекты"), "*-document.bin", SearchOption.AllDirectories);
+        Assert.Equal(2, projectCopies.Length);
+        Assert.Equal(history, (await journal.History(new())).Total);
         Assert.Equal(0, await db.RegisteredMailFolders.CountAsync());
 
         await journal.Archive(incoming.Id, incoming.Version, true);
@@ -162,6 +164,7 @@ public sealed class CustomerOrderTests(SqliteFixture f)
         await new FileStore(data.Source, data.Config).Purge(default);
         Assert.False(File.Exists(storage));
         Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(path));
+        Assert.All(projectCopies, copy => Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(copy)));
         Assert.Empty(await journal.CustomerOrderDocuments(b.Id));
         Assert.Equal(outgoing.Id, Assert.Single(await journal.CustomerOrderDocuments(a.Id)).Id);
         Assert.Equal(2, (await journal.SearchCustomerOrders()).Total);

@@ -243,6 +243,7 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
         });
         model.Entity<Attachment>(e =>
         {
+            e.Property(a => a.NetworkDeletion).HasColumnName("network_deletion");
             e.ToTable("attachments", t => t.HasCheckConstraint("attachment_size", "size >= 0"));
             e.HasOne(x => x.Document).WithMany(x => x.Attachments).HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Cascade);
             e.Property(x => x.FileName).HasMaxLength(255);
@@ -318,6 +319,18 @@ public sealed class JournalDbContext(DbContextOptions<JournalDbContext> options)
             e.HasOne<CustomerOrder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => x.StorageKey).IsUnique();
             e.Property(x => x.Revision).IsConcurrencyToken();
+        });
+        model.Entity<ProjectNetworkFolder>(e =>
+        {
+            e.ToTable("project_network_folders");
+            e.HasKey(x => x.OrderId);
+            e.HasOne<CustomerOrder>().WithOne().HasForeignKey<ProjectNetworkFolder>(x => x.OrderId).OnDelete(DeleteBehavior.Cascade);
+        });
+        model.Entity<ProjectNetworkFile>(e =>
+        {
+            e.ToTable("project_network_files");
+            e.HasKey(x => new { x.OrderId, x.FromDocument, x.FileId });
+            e.HasOne<ProjectNetworkFolder>().WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 
@@ -507,6 +520,8 @@ public sealed class Attachment
     [Column("copy_hash")] public string? CopyHash { get; set; }
     [Column("copied_at")] public DateTimeOffset? CopiedAt { get; set; }
     [Column("copy_error")] public string? CopyError { get; set; }
+    [Column("network_identity")] public string? NetworkIdentity { get; set; }
+    [Column("network_deletion")] internal NetworkDeletionState NetworkDeletion { get; set; }
     public Document Document { get; set; } = null!;
 }
 

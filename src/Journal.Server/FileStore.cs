@@ -98,6 +98,11 @@ public sealed class FileStore
             db.Attachments.Add(new Attachment { Id = fileId, DocumentId = documentId, FileName = name, StorageKey = key, Size = total });
             var document = await db.Documents.SingleAsync(d => d.Id == documentId, ct);
             document.Version++; document.UpdatedAt = DateTimeOffset.UtcNow;
+            if ((await RegisteredMailStore.ReadParent(db)).Length > 0)
+            {
+                var projects = await db.CustomerOrderDocuments.Where(l => l.DocumentId == documentId).Select(l => l.OrderId).ToListAsync(ct);
+                foreach (var project in projects) await ProjectNetworkCopy.Enqueue(db, project, fromDocument: true, [fileId]);
+            }
             await db.SaveChangesAsync(ct);
             var after = await DocumentStore.Read(db, documentId);
             db.AddAudit(actor, "Добавление файла", new { Before = before, After = after, FileId = fileId, FileName = name, Size = total }, after);
@@ -124,20 +129,29 @@ public sealed class FileStore
         return (path, file.FileName);
     }
 
-    public async Task Delete(Guid documentId, Guid fileId, int version, AuditActor actor)
+    public Task Delete(Guid documentId, Guid fileId, int version, AuditActor actor) =>
+        SharedFolderOperation.Run(source, documentId, () => DeleteLocked(documentId, fileId, version, actor));
+
+    internal static async Task<(DocumentDetail Before, Attachment File)> CheckDeletion(JournalDbContext db, Guid documentId, Guid fileId, int version)
     {
-        await using var db = source.CreateDbContext();
-        await using var tx = await db.Database.BeginTransactionAsync();
         var before = await DocumentStore.Read(db, documentId);
         DocumentStore.CheckVersion(before, version);
         var file = await db.Attachments.SingleOrDefaultAsync(a => a.Id == fileId && a.DocumentId == documentId) ?? throw new ApiError(404, "Файл не найден.");
+        return (before, file);
+    }
+
+    internal async Task DeleteLocked(Guid documentId, Guid fileId, int version, AuditActor actor, bool deleteNetworkCopies = false)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var (before, file) = await CheckDeletion(db, documentId, fileId, version);
         db.FileDeletions.Add(new FileDeletion { StorageKey = file.StorageKey });
         db.Attachments.Remove(file);
         var document = await db.Documents.SingleAsync(d => d.Id == documentId);
         document.Version++; document.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
         var after = await DocumentStore.Read(db, documentId);
-        db.AddAudit(actor, "Удаление файла", new { Before = before, After = after, FileId = fileId }, after);
+        db.AddAudit(actor, "Удаление файла", new { Before = before, After = after, FileId = fileId, DeleteNetworkCopies = deleteNetworkCopies }, after);
         await db.SaveChangesAsync();
         await tx.CommitAsync();
     }

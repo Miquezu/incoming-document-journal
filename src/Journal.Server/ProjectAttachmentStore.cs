@@ -59,11 +59,12 @@ internal sealed class ProjectAttachmentStore(Db source, FileStore files, string 
         return file.Info();
     }
 
-    internal async Task<(FileStream Stream, string Name)> Read(Guid orderId, Guid fileId)
+    internal async Task<(FileStream Stream, string Name)> Read(Guid orderId, Guid fileId, CancellationToken ct = default)
     {
         await using var db = source.CreateDbContext();
         var file = await Find(db, orderId, fileId);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(15));
         return (await OpenLocal(file, deadline.Token), file.FileName);
     }
 
@@ -166,7 +167,10 @@ internal sealed class ProjectAttachmentStore(Db source, FileStore files, string 
         });
 
     internal Task Delete(Guid orderId, Guid fileId, Guid expectedRevision, AuditActor actor) =>
-        SharedFolderOperation.Run(source, fileId, async () =>
+        SharedFolderOperation.Run(source, fileId, () => DeleteLocked(orderId, fileId, expectedRevision, actor));
+
+    internal async Task<bool> DeleteLocked(Guid orderId, Guid fileId, Guid expectedRevision, AuditActor actor,
+        Func<Task>? deleteNetwork = null)
         {
             await using var db = source.CreateDbContext();
             var file = await CheckConfirmation(db, orderId, fileId, expectedRevision);
@@ -176,6 +180,7 @@ internal sealed class ProjectAttachmentStore(Db source, FileStore files, string 
                 throw new ApiError(409, "Удаление недоступно, пока не подтверждена публикация общей копии проекта.");
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
             using var local = await OpenLocal(file, deadline.Token);
+            if (deleteNetwork is not null) await deleteNetwork();
             if (file.State != ProjectAttachmentState.Local)
             {
                 var savingIntent = false;
@@ -223,11 +228,11 @@ internal sealed class ProjectAttachmentStore(Db source, FileStore files, string 
                 StorageKey = file.StorageKey, LocalIdentity = file.LocalIdentity, LocalSize = file.Size, LocalHash = file.Hash
             });
             db.CustomerOrderAttachments.Remove(file);
-            db.AddAudit(actor, "Удаление файла проекта", new { OrderId = orderId, FileId = file.Id, file.FileName });
+            db.AddAudit(actor, "Удаление файла проекта", new { OrderId = orderId, FileId = file.Id, file.FileName, DeleteNetworkCopies = deleteNetwork is not null });
             await db.SaveChangesAsync();
             await tx.CommitAsync();
             return true;
-        });
+        }
 
     private async Task PersistStage(JournalDbContext db, CustomerOrderAttachment file, FileStream stage, CancellationToken ct, Action? publishLocal = null)
     {
@@ -239,7 +244,11 @@ internal sealed class ProjectAttachmentStore(Db source, FileStore files, string 
             canDiscard = false;
             try
             {
-                publishLocal?.Invoke();
+                if (publishLocal is not null)
+                {
+                    await ProjectNetworkCopy.Enqueue(db, file.OrderId, fromDocument: false, [file.Id]);
+                    publishLocal();
+                }
                 await db.SaveChangesAsync(ct);
             }
             catch

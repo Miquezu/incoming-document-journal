@@ -28,7 +28,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
     private static string Category(bool outgoing, bool memo, bool order, bool tripOrder) =>
         tripOrder ? TripOrder.Folder : order ? OrganizationOrder.Folder : memo ? Memo.Folder : outgoing ? OutgoingFolder : IncomingFolder;
 
-    private static async Task<string> ReadParent(JournalDbContext db)
+    internal static async Task<string> ReadParent(JournalDbContext db)
     {
         var root = await db.RegisteredMailSettings.Where(s => s.Id == 1).Select(s => s.Root).SingleOrDefaultAsync();
         return ConfiguredParent(root);
@@ -183,6 +183,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             folder.FolderReady = true;
             await db.SaveChangesAsync();
             var attachments = await db.Attachments.AsNoTracking().Where(a => a.DocumentId == id &&
+                a.NetworkDeletion == NetworkDeletionState.None &&
                 (verifyCompleted || a.CopiedAt == null || a.CopyError != null))
                 .OrderBy(a => a.CopiedAt != null && a.CopyError == null).ThenBy(a => a.CopiedAt != null)
                 .ThenBy(a => a.AddedAt).ThenBy(a => a.Id).ToListAsync();
@@ -213,6 +214,66 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
         }
         await db.SaveChangesAsync();
         return folder.LastError;
+    }
+
+    internal async Task<bool> RevealFile(Guid documentId, Guid fileId, Func<string, Task<bool>> reveal, CancellationToken ct)
+    {
+        await using var db = source.CreateDbContext();
+        var copy = await (from folder in db.RegisteredMailFolders.AsNoTracking()
+                          join file in db.Attachments on folder.DocumentId equals file.DocumentId
+                           where folder.DocumentId == documentId && folder.FolderReady && folder.MoveYear == null &&
+                               folder.ResolvedRoot != null && file.Id == fileId && file.CopiedAt != null &&
+                               file.CopyError == null && file.CopyName != null && file.CopyHash != null &&
+                               file.NetworkDeletion == NetworkDeletionState.None
+                          select new { Folder = folder, file.CopyName, file.CopyHash, file.Size }).SingleOrDefaultAsync(ct);
+        if (copy is null) return false;
+        try
+        {
+            var folder = copy.Folder;
+            var path = folder.Path;
+            var expectedDirectory = Path.Combine(folder.ResolvedRoot!, Path.GetRelativePath(folder.Root, path));
+            using var directory = new SaveDestination(path, source.DatabasePath, storageRoot, allowNetwork: true, directoryTarget: true);
+            if (!directory.Path.Equals(expectedDirectory, StringComparison.OrdinalIgnoreCase) || !directory.PinExistingDirectory(directory.Path)) return false;
+            using var owner = await OpenOwner(directory, folder);
+            var name = FileStore.ValidateName(copy.CopyName);
+            var expected = Path.Combine(directory.Path, name);
+            using var target = Safe(expected, canonical: true);
+            if (!target.Path.Equals(expected, StringComparison.OrdinalIgnoreCase)) return false;
+            return await target.WithVerifiedExplorerPath(copy.Size, copy.CopyHash!, reveal, ct);
+        }
+        catch (Exception ex) when (CopyFailure(ex)) { return false; }
+    }
+
+    internal async Task DeleteCopies(Guid documentId, Guid? fileId, NetworkCopyDeletion deletion, CancellationToken ct)
+    {
+        await using var db = source.CreateDbContext();
+        var folder = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == documentId, ct);
+        if (folder?.MoveYear is not null)
+            throw new IOException("Сначала завершите перенос общей папки на вкладке «Файлы».");
+        var copies = await db.Attachments.Where(a => a.DocumentId == documentId && (!fileId.HasValue || a.Id == fileId) &&
+            a.CopyName != null && a.NetworkDeletion != NetworkDeletionState.Confirmed).OrderBy(a => a.Id).ToListAsync(ct);
+        if (copies.Count == 0) return;
+        if (folder?.ResolvedRoot is null) throw ForeignFolder();
+        ct.ThrowIfCancellationRequested();
+        var expectedDirectory = Path.Combine(folder.ResolvedRoot, Path.GetRelativePath(folder.Root, folder.Path));
+        using var directory = new SaveDestination(folder.Path, source.DatabasePath, storageRoot, allowNetwork: true, directoryTarget: true);
+        if (!directory.Path.Equals(expectedDirectory, StringComparison.OrdinalIgnoreCase) || !directory.PinExistingDirectory(directory.Path))
+            throw ForeignFolder();
+        using var owner = await OpenOwner(directory, folder);
+        foreach (var copy in copies)
+        {
+            ct.ThrowIfCancellationRequested();
+            var path = Path.Combine(directory.Path, FileStore.ValidateName(copy.CopyName!));
+            using var target = Safe(path, canonical: true);
+            if (!target.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) throw ForeignFolder();
+            await deletion.Remove(target, copy.NetworkIdentity, copy.CopyHash, copy.Size, async state =>
+            {
+                copy.NetworkDeletion = state;
+                copy.CopiedAt = null;
+                copy.CopyError = state == NetworkDeletionState.Confirmed ? "Копия удалена." : "Удаление копии не подтверждено.";
+                await db.SaveChangesAsync();
+            }, ct);
+        }
     }
 
     private SaveDestination Safe(string path, bool canonical = false) => new(path, source.DatabasePath, storageRoot, allowNetwork: true, canonical: canonical);
@@ -364,7 +425,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             catch (ApiError)
             {
                 // A directory/link at this leaf is also a name collision, never permission to follow or replace it.
-                attachment.CopyName = null; attachment.CopiedAt = null;
+                attachment.CopyName = null; attachment.CopiedAt = null; attachment.NetworkIdentity = null;
                 await db.SaveChangesAsync(); continue;
             }
             using var targetLease = target;
@@ -383,7 +444,7 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
             }
             if (exists)
             {
-                attachment.CopyName = null; attachment.CopiedAt = null;
+                attachment.CopyName = null; attachment.CopiedAt = null; attachment.NetworkIdentity = null;
                 await db.SaveChangesAsync(); continue; // Preserve even a changed/partial external file; pick a suffix instead.
             }
             if (attachment.CopiedAt.HasValue)
@@ -392,12 +453,14 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
                 await db.SaveChangesAsync();
             }
             ct.ThrowIfCancellationRequested();
-            await using (var output = target.CreateTemporary())
+            await using (var output = target.CreateTemporary(readWrite: true))
             {
                 var committed = false;
                 try
                 {
                     input.Position = 0; await input.CopyToAsync(output, ct); output.Flush(flushToDisk: true); ct.ThrowIfCancellationRequested();
+                    attachment.NetworkIdentity = NetworkCopyDeletion.PublicationIdentity(output.SafeFileHandle);
+                    await db.SaveChangesAsync(ct);
                     target.Validate(); target.Commit(output.SafeFileHandle, replaceIfExists: false); committed = true;
                 }
                 finally { if (!committed) SaveDestination.Discard(output.SafeFileHandle); }

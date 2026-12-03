@@ -133,6 +133,36 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         Assert.Equal(version, copied.Version); Assert.Equal(2, copied.Attachments.Count);
     }
 
+    [Fact] public async Task File_location_requires_a_published_file_in_its_owned_shared_folder()
+    {
+        var data = await NewJournal(); using var journal = data.Journal;
+        var document = await journal.Save(null, new());
+        await journal.Upload(document.Id, document.Version, await Original(data.Root, "source", "файл, 1.txt", [1, 2]));
+        document = await journal.GetDocument(document.Id);
+        var file = Assert.Single(document.Attachments);
+        Assert.False(await journal.RevealDocumentSharedFile(document.Id, file.Id, AcceptPath));
+        Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, data.Share));
+        var folder = Folder(data.Share, document);
+        var path = Path.Combine(folder, file.FileName);
+        Assert.True(await journal.RevealDocumentSharedFile(document.Id, file.Id, async actual =>
+        {
+            Assert.Equal(path, actual);
+            await Task.Yield();
+            Assert.Throws<IOException>(() => File.OpenWrite(actual).Dispose());
+            return true;
+        }));
+        Assert.False(await journal.RevealDocumentSharedFile(Guid.NewGuid(), file.Id, AcceptPath));
+        await File.WriteAllBytesAsync(path, [3, 4]);
+        Assert.False(await journal.RevealDocumentSharedFile(document.Id, file.Id, AcceptPath));
+        File.Move(path, Path.Combine(folder, "moved.txt"));
+        Assert.False(await journal.RevealDocumentSharedFile(document.Id, file.Id, AcceptPath));
+        Assert.Null(await journal.RetrySharedCopy(document.Id));
+        File.WriteAllText(Path.Combine(folder, RegisteredMailStore.OwnerFile), "чужая папка");
+        Assert.False(await journal.RevealDocumentSharedFile(document.Id, file.Id, AcceptPath));
+
+        static Task<bool> AcceptPath(string _) => Task.FromResult(true);
+    }
+
     [Theory][InlineData(false)][InlineData(true)]
     public async Task Recreated_directory_restores_old_copies_or_keeps_missing_files_pending_across_restart(bool unreadableOldBlob)
     {
@@ -688,6 +718,11 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, root));
         var folder = Folder(root, document);
         Assert.Equal(new byte[] { 1, 2 }, await File.ReadAllBytesAsync(Path.Combine(folder, "test.bin")));
+        Assert.True(await journal.RevealDocumentSharedFile(document.Id, Assert.Single(document.Attachments).Id, path =>
+        {
+            Assert.Equal(Path.Combine(folder, "test.bin"), path);
+            return Task.FromResult(true);
+        }));
 
         var foreign = Path.Combine(folder, "next.bin");
         await File.WriteAllBytesAsync(foreign, [9]);

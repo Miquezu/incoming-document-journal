@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -87,6 +88,18 @@ internal sealed class SaveDestination : IDisposable
 
     internal FileStream? OpenRead(bool exclusive = false, bool shareWrite = false) => Read(Path, allowNetwork, exclusive, shareWrite: shareWrite);
 
+    internal async Task<bool> WithVerifiedExplorerPath(long size, string hash, Func<string, Task<bool>> reveal, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var file = OpenRead();
+        if (file is null || file.Length != size || Convert.ToHexString(await SHA256.HashDataAsync(file, ct)) != hash) return false;
+        var path = Canonical(file.SafeFileHandle, dos: true);
+        // Use the resolved UNC or physical drive path, not the configured drive mapping.
+        path = path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + path[8..] : path[4..];
+        ct.ThrowIfCancellationRequested();
+        return await reveal(path); // Keep the verified file and its parent directories pinned through Shell lookup.
+    }
+
     internal FileStream? OpenChildRead(string name) => Read(System.IO.Path.Combine(Path, FileStore.ValidateName(name)), allowNetwork, exclusive: true);
 
     internal FileStream? OpenProjectCopy(bool delete = false, bool exclusive = true)
@@ -94,6 +107,11 @@ internal sealed class SaveDestination : IDisposable
         CheckMoveFileSystem();
         return Read(Path, allowNetwork, exclusive, delete: delete);
     }
+
+    internal FileStream? OpenNetworkCopyForDeletion() =>
+        allowNetwork && !readOnly && !directoryTarget
+            ? Read(Path, allowNetwork: true, exclusive: true, delete: true)
+            : throw new InvalidOperationException("Not a writable shared file.");
 
     private static FileStream? Read(string path, bool allowNetwork, bool exclusive, bool delete = false, bool shareWrite = false)
     {
@@ -267,7 +285,15 @@ internal sealed class SaveDestination : IDisposable
         return CreateDirectoryHandle(forMove: true);
     }
 
-    internal void CreatePinnedRestoreDirectory() => directories.Add(CreateDirectoryHandle(forMove: false));
+    internal void CreatePinnedDirectory()
+    {
+        Validate();
+        var handle = CreateDirectoryHandle(forMove: false);
+        directories.Add(handle);
+        var attributes = Information(handle).Attributes;
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory ||
+            !Canonical(handle, allowNetwork).Equals(Path, StringComparison.OrdinalIgnoreCase)) throw UnsafeDestination();
+    }
 
     private SafeFileHandle CreateDirectoryHandle(bool forMove)
     {
@@ -286,10 +312,10 @@ internal sealed class SaveDestination : IDisposable
             const uint synchronize = 0x00100000, readAttributes = 0x80, listDirectory = 1, fileCreate = 2, directoryFile = 1, synchronousNonAlert = 0x20;
             // No close/reopen between creation and rename.
             var status = NtCreateFile(out var handle, synchronize | readAttributes | (forMove ? DeleteAccess : listDirectory), ref attributes, out _, IntPtr.Zero,
-                (uint)FileAttributes.Normal, FileShare.ReadWrite, fileCreate, directoryFile | synchronousNonAlert, IntPtr.Zero, 0);
+                (uint)FileAttributes.Normal, FileShare.ReadWrite, fileCreate, directoryFile | synchronousNonAlert | OpenReparsePoint, IntPtr.Zero, 0);
             if (status == 0 && !handle.IsInvalid) return handle;
             handle.Dispose();
-            throw new IOException("Не удалось создать служебную папку восстановления.", new Win32Exception((int)RtlNtStatusToDosError(status)));
+            throw new IOException("Не удалось безопасно создать новую папку без замены.", new Win32Exception((int)RtlNtStatusToDosError(status)));
         }
         finally
         {
@@ -403,12 +429,12 @@ internal sealed class SaveDestination : IDisposable
         return info;
     }
 
-    private static string Canonical(SafeFileHandle handle, bool allowNetwork = false)
+    private static string Canonical(SafeFileHandle handle, bool allowNetwork = false, bool dos = false)
     {
         var buffer = new StringBuilder(32768);
         // Volume GUID names do not change when a drive letter/SUBST mapping changes during the copy.
-        var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 1);
-        if (length == 0 && allowNetwork) length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0); // SMB has no local volume GUID.
+        var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, dos ? 0u : 1u);
+        if (length == 0 && allowNetwork && !dos) length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0); // SMB has no local volume GUID.
         if (length == 0 || length >= buffer.Capacity) throw new IOException("Не удалось определить канонический локальный путь.", new Win32Exception(Marshal.GetLastWin32Error()));
         return buffer.ToString();
     }

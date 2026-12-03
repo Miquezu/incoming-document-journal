@@ -138,6 +138,8 @@ internal sealed class BackupDatabaseGuard : IDisposable
                 converter.ConvertFromProvider(value) is DateTimeOffset;
         if (type == typeof(ProjectAttachmentState) && storeType == "INTEGER")
             return value => value is long number && number is >= (int)ProjectAttachmentState.Local and <= (int)ProjectAttachmentState.Detached;
+        if (type == typeof(NetworkDeletionState) && storeType == "INTEGER")
+            return value => value is long number && number is >= (int)NetworkDeletionState.None and <= (int)NetworkDeletionState.Confirmed;
         if (converter is null)
         {
             if (storeType == "INTEGER")
@@ -156,6 +158,7 @@ internal sealed class BackupDatabaseGuard : IDisposable
                             value => value is string text && (text == "" || Registration.Codes.Contains(text)),
                         "token" => value => value is string text && text.Length == 32 && Guid.TryParseExact(text, "N", out _),
                         "copy_hash" => value => value is string text && text.Length == 64 && UpperHex(text),
+                        "network_identity" => value => value is string text && text.Length == 80 && UpperHex(text),
                         "move_directory_id" => value => value is string text && text.Length == 25 && text[8] == ':' &&
                             UpperHex(text[..8]) && UpperHex(text[9..]),
                         _ => value => value is string

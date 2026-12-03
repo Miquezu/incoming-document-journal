@@ -1,5 +1,7 @@
 namespace Journal.Contracts;
 
+public sealed record ProjectNetworkCopyInfo(string? Folder, int Pending, string? Error);
+
 public sealed record CustomerOrderWrite(string Title, string Customer, string Number, string Description)
 {
     public const int TitleLimit = 500, CustomerLimit = 500, NumberLimit = 100, DescriptionLimit = 4000;

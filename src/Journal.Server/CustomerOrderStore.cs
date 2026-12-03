@@ -83,6 +83,8 @@ internal sealed class CustomerOrderStore(IDbContextFactory<JournalDbContext> sou
         if (await db.CustomerOrderDocuments.FindAsync(orderId, documentId) is null)
         {
             db.CustomerOrderDocuments.Add(new CustomerOrderDocument { OrderId = orderId, DocumentId = documentId });
+            var attachments = await db.Attachments.Where(a => a.DocumentId == documentId).Select(a => a.Id).ToListAsync();
+            await ProjectNetworkCopy.Enqueue(db, orderId, fromDocument: true, attachments);
             await db.SaveChangesAsync();
         }
         await tx.CommitAsync();
@@ -92,6 +94,35 @@ internal sealed class CustomerOrderStore(IDbContextFactory<JournalDbContext> sou
     {
         await using var db = source.CreateDbContext();
         await db.CustomerOrderDocuments.Where(l => l.OrderId == orderId && l.DocumentId == documentId).ExecuteDeleteAsync();
+    }
+
+    internal static async Task<CustomerOrder> CheckDeletion(JournalDbContext db, Guid orderId, int version)
+    {
+        var order = await db.CustomerOrders.FindAsync(orderId) ?? throw NotFound();
+        if (order.Version != version) throw new ApiError(409, "Проект уже изменён. Откройте его заново.");
+        return order;
+    }
+
+    internal async Task DeleteLocked(Guid orderId, int version, AuditActor actor, bool deleteNetworkCopies)
+    {
+        await using var db = source.CreateDbContext();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var order = await CheckDeletion(db, orderId, version);
+        var files = await db.CustomerOrderAttachments.Where(f => f.OrderId == orderId).ToListAsync();
+        foreach (var file in files)
+        {
+            if (file.StorageKey != $"{FileStore.ProjectPrefix}{orderId:N}/{file.Id:N}")
+                throw new ApiError(409, "Не удалось подтвердить ключ локального файла проекта. Проект сохранён.");
+            db.FileDeletions.Add(new FileDeletion
+            {
+                StorageKey = file.StorageKey, LocalIdentity = file.LocalIdentity, LocalSize = file.Size, LocalHash = file.Hash
+            });
+        }
+        db.CustomerOrderAttachments.RemoveRange(files);
+        db.AddAudit(actor, "Удаление проекта", new { Project = order.Info(), DeleteNetworkCopies = deleteNetworkCopies });
+        await db.SaveChangesAsync();
+        await db.CustomerOrders.Where(o => o.Id == orderId).ExecuteDeleteAsync();
+        await tx.CommitAsync();
     }
 
     private static ApiError NotFound() => new(404, "Проект не найден.");

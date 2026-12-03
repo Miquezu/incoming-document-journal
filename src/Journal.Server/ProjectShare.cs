@@ -7,7 +7,7 @@ namespace Journal.Data;
 
 internal static class ProjectShare
 {
-    internal const string Unsupported = "Общие копии проектов по SMB и сетевым дискам отключены: безопасная проверка и удаление не подтверждены.";
+    internal const string Unsupported = "Ручные копии файлов проекта поддерживаются только на локальной NTFS.";
     private const string StagePrefix = ".documentjournal-";
 
     internal static string LocalFolder(string path)
