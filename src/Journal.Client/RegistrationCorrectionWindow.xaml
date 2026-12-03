@@ -2,10 +2,10 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Исправить регистрацию" Style="{StaticResource AppWindow}"
  Width="680" Height="650" MinWidth="400" MinHeight="360" WindowStartupLocation="CenterOwner" Closing="OnClosing">
  <DockPanel Margin="16">
-  <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,12,0,0">
+   <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><WrapPanel HorizontalAlignment="Right">
    <Button Content="Отмена" Tag="Close" IsCancel="True"/>
-   <Button x:Name="Save" Content="Исправить с записью в историю" Tag="Check" Click="OnSave" Style="{StaticResource PrimaryButton}"/>
-  </WrapPanel>
+    <Button x:Name="Save" Content="Исправить с записью в историю" Tag="Check" Click="OnSave" Style="{StaticResource PrimaryButton}"/>
+   </WrapPanel></Border>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Fields">
    <TextBlock x:Name="Original" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
    <TextBlock x:Name="Deadline" Style="{StaticResource HelpText}"/>
@@ -14,10 +14,10 @@
      <StackPanel x:Name="CodeFields" Width="184"><Label Content="Код номенклатуры *" Target="{Binding ElementName=Code}"/><ComboBox x:Name="Code" AutomationProperties.Name="Новый код номенклатуры 01–07"/></StackPanel>
     <StackPanel Width="184"><Label Content="Дата регистрации *" Target="{Binding ElementName=RegistrationDate}"/><DatePicker x:Name="RegistrationDate" AutomationProperties.Name="Новая дата регистрации"/></StackPanel>
     <StackPanel Width="130"><Label Content="Год *" Target="{Binding ElementName=Year}"/><TextBox x:Name="Year" MaxLength="4" AutomationProperties.Name="Новый год регистрации"/></StackPanel>
-    <StackPanel Width="220"><Label Content="Номер *" Target="{Binding ElementName=Number}"/><TextBox x:Name="Number" MaxLength="19" AutomationProperties.Name="Новый регистрационный номер"/></StackPanel>
-   </WrapPanel>
+     <StackPanel Width="220"><Label Content="Номер *" Target="{Binding ElementName=Number}"/><TextBox x:Name="Number" MaxLength="19" AutomationProperties.Name="Новый регистрационный номер"/></StackPanel>
+    </WrapPanel>
    <TextBlock Text="Год должен совпадать с датой. Прежние номера нельзя использовать повторно, даже для этой карточки; счётчик не уменьшается." Style="{StaticResource HelpText}"/>
-   <Label Content="Причина исправления *" Target="{Binding ElementName=Reason}"/>
+    <Label Content="Причина исправления *" Target="{Binding ElementName=Reason}" FontWeight="SemiBold" Margin="0,8,0,0"/>
    <TextBox x:Name="Reason" MaxLength="2000" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="72" MaxHeight="140" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Обязательная причина исправления"/>
    <TextBlock Text="Другие поля и локальные вложения не изменяются." Style="{StaticResource HelpText}"/>
    <Border Style="{StaticResource Warning}"><TextBlock x:Name="FolderNotice" TextWrapping="Wrap" Foreground="#763D00"/></Border>

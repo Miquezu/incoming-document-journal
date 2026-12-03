@@ -30,13 +30,27 @@
      <Setter Property="SnapsToDevicePixels" Value="True"/>
      <EventSetter Event="Loaded" Handler="OnWindowLoaded"/>
     </Style>
-    <Style x:Key="Surface" TargetType="Border">
+     <Style x:Key="Surface" TargetType="Border">
      <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
      <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
      <Setter Property="BorderThickness" Value="1"/>
      <Setter Property="CornerRadius" Value="8"/>
-     <Setter Property="Padding" Value="12"/>
-    </Style>
+      <Setter Property="Padding" Value="12"/>
+     </Style>
+     <Style x:Key="FooterBar" TargetType="Border">
+      <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+      <Setter Property="BorderThickness" Value="0,1,0,0"/>
+      <Setter Property="Padding" Value="0,4,0,0"/>
+      <Setter Property="Margin" Value="0,4,0,0"/>
+     </Style>
+     <Style x:Key="TableStatus" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Margin" Value="4"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+     </Style>
      <Style x:Key="SectionTitle" TargetType="TextBlock">
       <Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
@@ -72,9 +86,10 @@
      <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
     </Style>
      <Style TargetType="Button" BasedOn="{StaticResource AppButton}"/>
-     <Style x:Key="MoreButton" TargetType="Button" BasedOn="{StaticResource AppButton}">
-      <EventSetter Event="Click" Handler="OnOpenActions"/>
-     </Style>
+      <Style x:Key="MoreButton" TargetType="Button" BasedOn="{StaticResource AppButton}">
+       <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+       <EventSetter Event="Click" Handler="OnOpenActions"/>
+      </Style>
      <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
       <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="36"/>
       <Setter Property="Height" Value="Auto"/>

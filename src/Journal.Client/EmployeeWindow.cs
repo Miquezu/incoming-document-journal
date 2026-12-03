@@ -24,9 +24,11 @@ public sealed class EmployeeWindow : Window
         var active = new CheckBox { Content = "Доступен для новых назначений", IsChecked = employee?.IsActive ?? true };
         var save = new Button { Content = "Сохранить", Tag = "ContentSaveOutline", IsDefault = true };
         save.SetResourceReference(StyleProperty, "PrimaryButton");
-        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(new Button { Content = "Отмена", Tag = "Close", IsCancel = true }); actions.Children.Add(save);
-        DockPanel.SetDock(actions, Dock.Bottom); panel.Children.Add(actions);
+        var footer = new Border { Child = actions };
+        footer.SetResourceReference(StyleProperty, "FooterBar");
+        DockPanel.SetDock(footer, Dock.Bottom); panel.Children.Add(footer);
         var fields = new StackPanel(); fields.Children.Add(name); fields.Children.Add(active);
         var note = new TextBlock { Text = "Отключение не удаляет сотрудника из ранее созданных документов.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 12, 4, 4), FontSize = 12 };
         note.SetResourceReference(ForegroundProperty, "MutedBrush"); fields.Children.Add(note);

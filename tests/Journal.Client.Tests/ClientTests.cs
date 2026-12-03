@@ -476,7 +476,7 @@ public class ClientTests(ITestOutputHelper output)
         var buttons = Descendants<Button>(actions).Where(b => b.TemplatedParent is null).ToArray();
         Assert.Equal(new[] { "Найти", "Фильтры", "Создать", "Ещё" }, buttons.Select(b => b.Content));
         Assert.Equal("Создать", Assert.Single(buttons, b => b.Style == main.FindResource("PrimaryButton")).Content);
-        Assert.Equal(new[] { "№", "Регистрация", "Название", "Отправитель", "Общая копия" },
+        Assert.Equal(new[] { "№", "Регистрация", "Название", "Отправитель", "Дата входящего" },
             grid.Columns.Where(c => c.Visibility == Visibility.Visible).Take(5).Select(c => c.Header));
         Assert.True(grid.Columns[0].IsFrozen);
         Assert.Same(vm.SearchCommand, Assert.Single(search.InputBindings.OfType<KeyBinding>()).Command);
@@ -516,23 +516,24 @@ public class ClientTests(ITestOutputHelper output)
         Assert.True(menu.IsOpen); Assert.Same(vm, menu.DataContext);
         var items = menu.Items.OfType<MenuItem>().ToArray();
         Assert.Equal(11, items.Length);
-        Assert.Equal("Создать на основе…", items[5].Header);
+         Assert.Equal("Создать на основе…", items[1].Header);
         Assert.Equal("Резервная копия…", items[^1].Header);
         Assert.All(items, item => Assert.True(item.IsVisible && item.Focusable));
-        Assert.Same(ApplicationCommands.Open, items[1].Command); Assert.Same(more, items[1].CommandTarget);
-        Assert.Same(vm.ArchiveCommand, items[2].Command); Assert.Same(vm.RestoreCommand, items[3].Command); Assert.Same(vm.DeleteCommand, items[4].Command);
+         Assert.Same(ApplicationCommands.Open, items[0].Command); Assert.Same(more, items[0].CommandTarget);
+         Assert.Same(vm.ArchiveCommand, items[3].Command); Assert.Same(vm.RestoreCommand, items[4].Command); Assert.Same(vm.DeleteCommand, items[5].Command);
         Assert.Same(vm.RefreshCommand, items[6].Command);
         vm.SelectedDocument = null;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         Assert.All(items.Take(6), item => Assert.False(item.IsEnabled));
         vm.SelectedDocument = vm.Documents[0];
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.True(items[0].IsEnabled); Assert.True(items[1].IsEnabled); Assert.True(items[5].IsEnabled); Assert.False(items[4].IsEnabled);
-        Assert.Contains("только из архива", items[4].Header.ToString());
+         Assert.All(items.Take(3), item => Assert.True(item.IsEnabled));
+         Assert.False(items[5].IsEnabled);
+         Assert.Contains("только из архива", items[5].Header.ToString());
         var archived = vm.Documents[0] with { Id = Guid.NewGuid(), IsArchived = true };
         vm.Documents.Add(archived); vm.SelectedDocument = archived;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.True(items[4].IsEnabled);
+         Assert.True(items[5].IsEnabled);
         vm.Documents.Remove(archived); menu.IsOpen = false;
 
         var originalFilter = vm.AppliedFilter;
@@ -638,10 +639,12 @@ public class ClientTests(ITestOutputHelper output)
         search.BringIntoView();
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         AssertInViewport(search, outer);
-        var pagination = workspace.Children.OfType<DockPanel>().Single();
-        outer.ScrollToBottom();
-        main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.All(Descendants<Button>(pagination), button => AssertInViewport(button, outer));
+         var pagination = (Border)main.FindName("JournalPagination");
+         outer.ScrollToBottom();
+         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+         var pageButtons = Descendants<Button>(pagination).ToArray();
+         Assert.Equal(2, pageButtons.Length);
+         Assert.All(pageButtons, button => AssertInViewport(button, outer));
         Assert.InRange(grid.ActualHeight, 142, 420);
         Capture(main, "Main-640x343-large-font");
         main.MinWidth = previousMinimum.Width; main.MinHeight = previousMinimum.Height;
@@ -703,6 +706,7 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Equal(vm.Sorts.Keys.Order(), grid.Columns.Where(c => c.CanUserSort).Select(c => c.SortMemberPath).Order());
             var copy = Assert.Single(grid.Columns.OfType<DataGridTextColumn>(), c => Equals(c.Header, "Общая копия"));
             Assert.Equal(Visibility.Visible, copy.Visibility); Assert.False(copy.CanUserSort);
+            Assert.Equal(grid.Columns.Count - 1, copy.DisplayIndex);
             Assert.Equal(nameof(DocumentRow.SharedCopyStatus), ((Binding)copy.Binding).Path.Path);
             var number = grid.Columns.Single(c => c.SortMemberPath == "number");
             var title = grid.Columns.Single(c => c.SortMemberPath == "title");

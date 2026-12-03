@@ -33,9 +33,9 @@ public partial class PdfSuggestionsWindow : Window
         {
             // Incoming heuristics find the letterhead sender, not the recipient of our outgoing letter.
             SenderValue.Text = DateValue.Text = NumberValue.Text = "";
-            PartyLabel.Content = "Кому (выберите адресата на PDF)";
+            PartyLabel.Content = "Кому";
             SubjectLabel.Content = "Тема";
-            SelectSender.Content = "Выделить адресата на PDF";
+            SelectSender.ToolTip = "Выделить адресата на PDF";
             System.Windows.Automation.AutomationProperties.SetName(SenderValue, "Предложенный адресат");
             System.Windows.Automation.AutomationProperties.SetName(SelectSender, "Выделить адресата на PDF");
             IncomingFields.Visibility = Visibility.Collapsed;

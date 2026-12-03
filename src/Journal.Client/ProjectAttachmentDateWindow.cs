@@ -30,15 +30,20 @@ internal sealed class ProjectAttachmentDateWindow : Window
         var save = new Button { Content = "Сохранить", Tag = "ContentSaveOutline" };
         save.SetResourceReference(StyleProperty, "PrimaryButton");
         save.Click += (_, _) => DialogResult = true;
-        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(clear);
         actions.Children.Add(new Button { Content = "Отмена", Tag = "Close", IsCancel = true });
         actions.Children.Add(save);
+        var footer = new Border { Child = actions };
+        footer.SetResourceReference(StyleProperty, "FooterBar");
+        var heading = new TextBlock { Text = file.FileName, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = file.FileName, Margin = new Thickness(4, 4, 4, 8) };
+        heading.SetResourceReference(StyleProperty, "SectionTitle");
+        heading.TextWrapping = TextWrapping.NoWrap;
         Content = new StackPanel { Margin = new Thickness(12), Children =
         {
-            new TextBlock { Text = file.FileName, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) },
+            heading,
             calendar,
-            actions
+            footer
         } };
     }
 }

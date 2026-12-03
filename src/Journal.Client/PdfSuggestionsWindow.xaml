@@ -3,13 +3,13 @@
  Width="1200" Height="820" MinWidth="760" MinHeight="480" WindowStartupLocation="CenterOwner">
  <ScrollViewer x:Name="PdfScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="12">
  <DockPanel x:Name="PdfWorkspace" Height="{Binding ViewportHeight, ElementName=PdfScroll}" MinHeight="500">
-  <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+   <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><StackPanel>
    <TextBlock x:Name="ApplyNotice" Style="{StaticResource HelpText}"/>
    <WrapPanel HorizontalAlignment="Right">
     <Button Content="Не применять" Tag="Close" IsCancel="True"/>
     <Button x:Name="ApplySelection" Content="Применить" Tag="Check" Click="OnApply" Style="{StaticResource PrimaryButton}"/>
    </WrapPanel>
-  </StackPanel>
+   </StackPanel></Border>
   <StackPanel DockPanel.Dock="Top">
    <TextBlock x:Name="Source" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
    <TextBlock Text="Первая страница · локально, без отправки в сеть · сверьте значения с оригиналом" Style="{StaticResource HelpText}"/>
@@ -42,19 +42,27 @@
    <ScrollViewer Grid.Column="2" x:Name="FieldsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
     <TextBlock Text="Поля карточки" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
     <TextBlock Text="Применятся непустые значения; ненужные очистите. Замена заполненных полей потребует согласия." Style="{StaticResource HelpText}"/>
-      <Label x:Name="PartyLabel" Content="Отправитель" Target="{Binding ElementName=SenderValue}" Padding="4,0"/>
-    <TextBox x:Name="SenderValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенный отправитель"/>
-     <Button x:Name="SelectSender" Content="Выделить отправителя на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить отправителя на PDF" Margin="4,0,4,12"/>
-      <Label x:Name="SubjectLabel" Content="Тема → название карточки" Target="{Binding ElementName=TitleValue}" Padding="4,0"/>
-    <TextBox x:Name="TitleValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенная тема"/>
-     <Button x:Name="SelectTitle" Content="Выделить тему на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить тему на PDF" Margin="4,0,4,12"/>
-      <StackPanel x:Name="IncomingFields">
-      <Label Content="Дата входящего (дд.мм.гггг)" Target="{Binding ElementName=DateValue}" Padding="4,0"/>
-     <TextBox x:Name="DateValue" MaxLength="10" TextChanged="OnDateChanged" AutomationProperties.Name="Предложенная дата входящего"/>
-     <Button x:Name="SelectDate" Content="Выделить дату на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить дату на PDF" Margin="4,0,4,12"/>
-     <Label Content="№ входящего отправителя" Target="{Binding ElementName=NumberValue}" Padding="4,0"/>
-    <TextBox x:Name="NumberValue" MaxLength="100" AutomationProperties.Name="Предложенный номер отправителя"/>
-     <Button x:Name="SelectNumber" Content="Выделить номер на PDF" HorizontalAlignment="Left" Click="OnChooseField" AutomationProperties.Name="Выделить номер на PDF" Margin="4,0,4,12"/>
+     <WrapPanel>
+      <Label x:Name="PartyLabel" Content="Отправитель" Target="{Binding ElementName=SenderValue}" Padding="4,0" VerticalAlignment="Center"/>
+      <Button x:Name="SelectSender" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить отправителя на PDF" AutomationProperties.Name="Выделить отправителя на PDF"/>
+     </WrapPanel>
+     <TextBox x:Name="SenderValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенный отправитель"/>
+     <WrapPanel>
+      <Label x:Name="SubjectLabel" Content="Тема → название карточки" Target="{Binding ElementName=TitleValue}" Padding="4,0" VerticalAlignment="Center"/>
+      <Button x:Name="SelectTitle" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить тему на PDF" AutomationProperties.Name="Выделить тему на PDF"/>
+     </WrapPanel>
+     <TextBox x:Name="TitleValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенная тема"/>
+       <StackPanel x:Name="IncomingFields">
+      <WrapPanel>
+       <Label Content="Дата входящего (дд.мм.гггг)" Target="{Binding ElementName=DateValue}" Padding="4,0" VerticalAlignment="Center"/>
+       <Button x:Name="SelectDate" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить дату на PDF" AutomationProperties.Name="Выделить дату на PDF"/>
+      </WrapPanel>
+      <TextBox x:Name="DateValue" MaxLength="10" TextChanged="OnDateChanged" AutomationProperties.Name="Предложенная дата входящего"/>
+      <WrapPanel>
+       <Label Content="№ входящего отправителя" Target="{Binding ElementName=NumberValue}" Padding="4,0" VerticalAlignment="Center"/>
+       <Button x:Name="SelectNumber" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить номер на PDF" AutomationProperties.Name="Выделить номер на PDF"/>
+      </WrapPanel>
+      <TextBox x:Name="NumberValue" MaxLength="100" AutomationProperties.Name="Предложенный номер отправителя"/>
        <TextBlock Text="В сканах дату и номер выберите на странице или введите вручную. Почерк надёжно не определяется." Style="{StaticResource HelpText}"/>
       </StackPanel>
      <Expander Header="Как работают подсказки" Margin="4,8">

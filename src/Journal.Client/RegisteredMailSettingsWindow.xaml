@@ -2,20 +2,27 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Настройки общей папки" Style="{StaticResource AppWindow}"
  Width="720" Height="490" MinWidth="400" MinHeight="320" WindowStartupLocation="CenterOwner" Closing="OnClosing">
  <DockPanel Margin="16">
-  <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,12,0,0">
+   <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><WrapPanel HorizontalAlignment="Right">
    <Button Content="Отмена" Tag="Close" IsCancel="True"/>
    <Button x:Name="Save" Content="Сохранить" Tag="ContentSaveOutline" Click="OnSave" Style="{StaticResource PrimaryButton}" IsDefault="True"/>
-  </WrapPanel>
+   </WrapPanel></Border>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Fields">
    <TextBlock Text="Общая папка для копий" Style="{StaticResource SectionTitle}" Margin="4,0"/>
-    <TextBlock Text="Выберите общую родительскую папку, например \\server\почта. В ней будут папки «Зарегистрированная почта», «Исходящая почта», «Служебные и докладные записки», «Приказы организации» и «Приказы о командировках». Внутри каждой — год регистрации и номер карточки." Style="{StaticResource HelpText}"/>
-    <Label Content="Родительская папка (UNC или диск)" Target="{Binding ElementName=Root}" Margin="0,8,0,0"/>
-    <TextBox x:Name="Root" AutomationProperties.Name="Общая родительская папка"/>
-   <Button Content="Выбрать папку…" Tag="FolderOpenOutline" Click="OnBrowse" HorizontalAlignment="Left"/>
-   <Border Style="{StaticResource Warning}"><TextBlock Text="Новый путь — только для ещё не подтверждённых карточек. Привязанные папки не переносятся. Пустой путь отключает новые подтверждения, но не повтор прежних копий." TextWrapping="Wrap"/></Border>
+     <TextBlock Text="Укажите существующую папку. Например: \\server\почта." Style="{StaticResource HelpText}"/>
+     <Label Content="Родительская папка (UNC или диск)" Target="{Binding ElementName=Root}" Margin="0,8,0,0"/>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBox x:Name="Root" AutomationProperties.Name="Общая родительская папка"/>
+      <Button Grid.Column="1" Content="Выбрать папку…" Tag="FolderOpenOutline" Click="OnBrowse" VerticalAlignment="Center"/>
+     </Grid>
+    <Border Style="{StaticResource Warning}"><TextBlock Text="Существующие папки не переносятся. Пустой путь отключает новые подтверждения журналов и приостанавливает сетевое копирование проектов." TextWrapping="Wrap"/></Border>
    <TextBlock Text="Не резервная копия БД. SQLite и основное хранилище должны оставаться локальными. Доступ к общим копиям определяется правами Windows, а не карточкой." TextWrapping="Wrap" Margin="4,8"/>
    <Expander Header="Выбор пути и проверка сети" Margin="4,8">
-     <TextBlock Text="Родительская папка должна уже существовать. Программа создаёт папки раздела и года только после явного подтверждения копирования, если есть права на создание. При сохранении проверяется формат пути, при копировании — доступ к родительской папке. Исходники и локальные вложения остаются на месте." Style="{StaticResource HelpText}"/>
+       <StackPanel>
+        <TextBlock Text="В общей папке создаются папки разделов журнала. Внутри каждого раздела — год регистрации и номер карточки." Style="{StaticResource HelpText}"/>
+       <TextBlock Text="Родительская папка должна уже существовать. В журналах папки создаются после явного подтверждения копирования. Исходники и локальные вложения остаются на месте." Style="{StaticResource HelpText}"/>
+       <TextBlock Text="В папку «Проекты» автоматически копируются новые файлы проектов и вложения связанных документов. Удаление и отвязка не затрагивают сетевые копии." Style="{StaticResource HelpText}"/>
+      </StackPanel>
    </Expander>
   </StackPanel></ScrollViewer>
  </DockPanel>
