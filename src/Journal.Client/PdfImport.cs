@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -15,18 +16,86 @@ internal static class PdfImport
 {
     internal const long MaxBytes = 50 * 1024 * 1024;
     private const string RequisiteNotice = "Дата и номер предлагаются только из однозначной строки текстового PDF без крупного растрового изображения. Для сканов выберите строку или введите значения вручную: OCR не позволяет надёжно отличить печатное от рукописного.";
+    private static readonly SemaphoreSlim recognition = new(1);
+    // Only the worker holding recognition may initialize or use the process-wide engine.
+    private static RapidOcr? engine;
 
-    internal static Task<PdfImportResult> ReadFirstPageAsync(string path, Func<byte[], Task<byte[]>>? render = null) => Task.Run(async () =>
+    internal static async Task<PdfImportResult> ReadFirstPageAsync(string path, Func<byte[], Task<byte[]>>? render = null) =>
+        (await RecognizeFile(path, render, Stopwatch.GetTimestamp())).Result;
+
+    internal static async Task<(PdfSuggestions Suggestions, FileStream Input)> ReadAutomaticAsync(
+        string path, TimeSpan timeout, Func<byte[], Task<byte[]>>? render = null, bool needSender = true, bool needTitle = true)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var operation = RecognizeFile(path, render, started, timeout, needSender, needTitle);
+        try
+        {
+            var remaining = timeout - Stopwatch.GetElapsedTime(started);
+            var (result, input) = await operation.WaitAsync(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+            return (result.Suggestions, input!);
+        }
+        catch (TimeoutException)
+        {
+            // Only the worker can release its slot; close any source it returns after the editor has moved on.
+            _ = operation.ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully) t.Result.Input?.Dispose();
+                else _ = t.Exception;
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    private static Task<(PdfImportResult Result, FileStream? Input)> RecognizeFile(
+        string path, Func<byte[], Task<byte[]>>? render, long started, TimeSpan? budget = null,
+        bool needSender = true, bool needTitle = true) => Task.Run(async () =>
     {
         if (!Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Для подсказок выберите PDF.");
-        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length is <= 0 or > MaxBytes) throw new ArgumentException("Локальные подсказки поддерживают PDF размером до 50 МБ. Вложение можно добавить без распознавания.");
-        using var buffer = new MemoryStream((int)input.Length);
-        await input.CopyToAsync(buffer);
-        var bytes = buffer.ToArray();
+        if (!recognition.Wait(0)) throw new InvalidOperationException("Распознавание другого PDF ещё не завершилось. Повторите позже.");
+        FileStream? input = null;
         try
         {
+            TimeSpan Remaining() => budget is { } limit ? limit - Stopwatch.GetElapsedTime(started) : TimeSpan.MaxValue;
+            CheckDeadline(Remaining());
+            input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+            var length = input.Length;
+            if (length is <= 0 or > MaxBytes) throw new ArgumentException("Локальные подсказки поддерживают PDF размером до 50 МБ. Вложение можно добавить без распознавания.");
+            CheckDeadline(Remaining());
+            var bytes = new byte[(int)length];
+            await input.ReadExactlyAsync(bytes);
+            var result = await Recognize(bytes, render, budget.HasValue, Remaining, needSender, needTitle);
+            CheckDeadline(Remaining());
+            if (!budget.HasValue) return (result, (FileStream?)null);
+            var recognizedSource = input;
+            input = null;
+            return (result, recognizedSource);
+        }
+        catch (IOException ex) when (ex.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
+        {
+            throw new InvalidOperationException("PDF занят другой программой. Дождитесь окончания сканирования или закройте файл в другой программе, затем повторите.");
+        }
+        finally
+        {
+            try { input?.Dispose(); }
+            finally { recognition.Release(); }
+        }
+    });
+
+    private static void CheckDeadline(TimeSpan remaining)
+    {
+        if (remaining <= TimeSpan.Zero) throw new TimeoutException();
+    }
+
+    private static async Task<PdfImportResult> Recognize(byte[] bytes, Func<byte[], Task<byte[]>>? render, bool autoFill,
+        Func<TimeSpan> remaining, bool needSender, bool needTitle)
+    {
+        var stage = "чтение структуры PDF";
+        var advice = "Проверьте, открывается ли оригинал в просмотрщике PDF и не запрашивает ли пароль.";
+        try
+        {
+            // Automatic fields must come from the visible page, not from text hidden by an overlay.
+            if (!autoFill)
             using (var pdf = PdfDocument.Open(bytes))
             {
                 if (pdf.NumberOfPages < 1) throw new InvalidDataException();
@@ -44,7 +113,7 @@ internal static class PdfImport
                     var reliableCoordinates = page.Rotation.Value == 0 && page.MediaBox.Bounds.Left == 0 && page.MediaBox.Bounds.Bottom == 0 &&
                         page.CropBox.Bounds.Equals(page.MediaBox.Bounds) && textLines.All(l => Math.Abs(l.BoundingBox.Rotation) < .01) &&
                         page.Letters.All(l => l.TextOrientation == UglyToad.PdfPig.Content.TextOrientation.Horizontal);
-                    var result = Result(lines, "Текстовый слой первой страницы PDF", reliableCoordinates);
+                    var result = Result(lines, "Текстовый слой первой страницы PDF", reliableCoordinates, autoFill: false);
                     try
                     {
                         var preview = PageImage(await (render ?? RenderFirstPageAsync)(bytes));
@@ -58,40 +127,89 @@ internal static class PdfImport
                 }
             }
 
+            stage = "отрисовка первой страницы";
+            CheckDeadline(remaining());
             var imageBytes = await (render ?? RenderFirstPageAsync)(bytes);
-            var pageImage = PageImage(imageBytes);
+            CheckDeadline(remaining());
+            stage = "подготовка изображения";
+            var pageImage = autoFill ? null : PageImage(imageBytes);
             using var image = SKBitmap.Decode(imageBytes) ?? throw new InvalidDataException();
-            var models = Path.Combine(AppContext.BaseDirectory, "Ocr", "rapid");
-            OrtEnv.Instance().DisableTelemetryEvents();
-            using var options = RapidOcr.GetDefaultSessionOptions(numThread: 2);
-            using var engine = new RapidOcr();
-            engine.InitModels(Path.Combine(models, "det.onnx"), Path.Combine(models, "cls.onnx"),
-                Path.Combine(models, "rec.onnx"), Path.Combine(models, "keys.txt"), options);
-            var recognized = engine.Detect(image, RapidOcrOptions.Default with { ImgResize = 2000 });
-            var ocrLines = new List<PdfTextLine>();
-            // OCR coordinates belong to this raster, independently of the PDF's CropBox/Rotate.
-            var reliableOcrCoordinates = pageImage.PixelWidth == image.Width && pageImage.PixelHeight == image.Height;
-            foreach (var line in recognized.TextBlocks)
+            stage = "загрузка компонентов OCR";
+            advice = "Проверьте, что установлен Microsoft Visual C++ 2022 x64 и в папке приложения есть Ocr\\rapid.";
+            CheckDeadline(remaining());
+            var ocr = engine ??= LoadModels();
+            stage = "распознавание текста";
+            advice = "Попробуйте другой PDF. Если ошибка повторяется, сообщите код ошибки.";
+            CheckDeadline(remaining());
+            const string source = "Локальный RapidOCR первой страницы (PP-OCRv5 Cyrillic)";
+            if (autoFill && image.Height >= 3)
             {
-                var confidence = line.CharScores is { Length: > 0 } scores ? scores.Average() : 0;
-                var block = new PdfTextLine(line.Text, 0, 0, 0, confidence);
-                if (line.BoxPoints.Count() == 4)
+                using var crop = new SKBitmap();
+                var cropHeight = (int)Math.Ceiling(image.Height * .68);
+                if (cropHeight < image.Height && image.ExtractSubset(crop, new(0, 0, image.Width, cropHeight)))
                 {
-                    var points = line.BoxPoints.Select(p => new Point((double)p.X / image.Width, (double)p.Y / image.Height)).ToArray();
-                    var bounds = new Rect(new Point(points.Min(p => p.X), points.Min(p => p.Y)), new Point(points.Max(p => p.X), points.Max(p => p.Y)));
-                    block = new(line.Text, bounds.Left, bounds.Top, bounds.Height, confidence, bounds.Width) { Outline = points };
+                    var started = Stopwatch.GetTimestamp();
+                    var completeThrough = (double)cropHeight / image.Height - .012;
+                    var lines = Detect(ocr, crop, image.Height, 1600).Where(line => line.Top + line.Height < completeThrough);
+                    var upper = Result(lines, source, allowTextRequisites: false, autoFill: true, completeThrough);
+                    var elapsed = Stopwatch.GetElapsedTime(started);
+                    // shortcut: a full pass is uninterruptible; only risk a retry with no usable result and a conservative reserve.
+                    if (needSender && upper.Suggestions.Sender is not null || needTitle && upper.Suggestions.Title is not null ||
+                        remaining() < FullPassReserve(elapsed))
+                        return upper;
                 }
-                reliableOcrCoordinates &= PdfTextSelection.HasBounds(block);
-                ocrLines.Add(block);
             }
-            return WithPreview(Result(ocrLines, "Локальный RapidOCR первой страницы (PP-OCRv5 Cyrillic)", false), pageImage, reliableOcrCoordinates);
+
+            CheckDeadline(remaining());
+            var ocrLines = Detect(ocr, image, image.Height, autoFill ? 1600 : 2000).ToArray();
+            var reliableOcrCoordinates = pageImage is null || pageImage.PixelWidth == image.Width && pageImage.PixelHeight == image.Height &&
+                ocrLines.All(PdfTextSelection.HasBounds);
+            var recognizedPage = Result(ocrLines, source, false, autoFill);
+            return pageImage is null ? recognizedPage : WithPreview(recognizedPage, pageImage, reliableOcrCoordinates);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex) when (ex is not (OutOfMemoryException or TimeoutException))
         {
             // Parser errors may contain document text: never expose them in the UI or logs.
-            throw new InvalidOperationException("Не удалось локально прочитать первую страницу PDF. Возможно, файл защищён/повреждён либо отсутствуют компоненты OCR (включая Visual C++ 2022 x64). Вложение не удалено; заполните реквизиты вручную.");
+            throw new InvalidOperationException($"Не удалось прочитать первую страницу PDF: {stage} (0x{ex.GetBaseException().HResult:X8}). " +
+                $"{advice} Уже добавленные вложения не изменены. Реквизиты можно заполнить вручную.");
         }
-    });
+    }
+
+    internal static TimeSpan FullPassReserve(TimeSpan upperPass) =>
+        TimeSpan.FromSeconds(Math.Max(6, upperPass.TotalSeconds * 2));
+
+    private static RapidOcr LoadModels()
+    {
+        OrtEnv.Instance().DisableTelemetryEvents();
+        using var options = RapidOcr.GetDefaultSessionOptions(numThread: 2);
+        var candidate = new RapidOcr();
+        try
+        {
+            var models = Path.Combine(AppContext.BaseDirectory, "Ocr", "rapid");
+            candidate.InitModels(Path.Combine(models, "det.onnx"), Path.Combine(models, "cls.onnx"),
+                Path.Combine(models, "rec.onnx"), Path.Combine(models, "keys.txt"), options);
+            return candidate;
+        }
+        catch { candidate.Dispose(); throw; }
+    }
+
+    private static IEnumerable<PdfTextLine> Detect(RapidOcr ocr, SKBitmap raster, int pageHeight, int resize)
+    {
+        var recognized = ocr.Detect(raster, RapidOcrOptions.Default with { ImgResize = resize });
+        foreach (var line in recognized.TextBlocks)
+        {
+            var confidence = line.CharScores is { Length: > 0 } scores ? scores.Average() : 0;
+            if (line.BoxPoints.Count() != 4)
+            {
+                yield return new(line.Text, 0, 0, 0, confidence);
+                continue;
+            }
+            // Upper crop starts at (0, 0); all positions stay in the full visible page's coordinate space.
+            var points = line.BoxPoints.Select(p => new Point((double)p.X / raster.Width, (double)p.Y / pageHeight)).ToArray();
+            var bounds = new Rect(new Point(points.Min(p => p.X), points.Min(p => p.Y)), new Point(points.Max(p => p.X), points.Max(p => p.Y)));
+            yield return new PdfTextLine(line.Text, bounds.Left, bounds.Top, bounds.Height, confidence, bounds.Width) { Outline = points };
+        }
+    }
 
     internal static async Task<byte[]> RenderFirstPageAsync(byte[] bytes)
     {
@@ -137,12 +255,13 @@ internal static class PdfImport
         PreviewNotice = reliable ? "" : "Выделение отключено: координаты строк нельзя надёжно сопоставить с изображением. Сверьте страницу и заполните поля вручную."
     };
 
-    private static PdfImportResult Result(IEnumerable<PdfTextLine> input, string source, bool allowTextRequisites)
+    private static PdfImportResult Result(IEnumerable<PdfTextLine> input, string source, bool allowTextRequisites, bool autoFill,
+        double completeThrough = 1)
     {
         var lines = input.OrderBy(l => l.Top).ThenBy(l => l.Left).Take(1000).ToArray();
         var text = string.Join(Environment.NewLine, lines.Select(l => l.Text.Trim()));
         if (text.Length > 30_000) text = text[..30_000];
-        return new(text, source, PdfSuggestionParser.Suggest(lines, allowTextRequisites),
+        return new(text, source, PdfSuggestionParser.Suggest(lines, allowTextRequisites, autoFill, completeThrough),
             "Это подсказки, а не проверенные реквизиты. Сверьте их с оригиналом; ненужные поля очистите. Отправитель может оказаться адресатом; тему программа не пересказывает. " + RequisiteNotice) { Lines = lines };
     }
 }

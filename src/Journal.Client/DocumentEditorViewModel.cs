@@ -79,7 +79,8 @@ public partial class DocumentEditorViewModel : ObservableObject
         : $"Общая папка · {(copy.NeedsRetry ? "копия не завершена" : "копирование завершено")} · {copy.Copied}/{copy.Total}";
     public string AttachmentHelp => ViewOnly ? "Здесь показаны вложения оригинала. Для изменения документа откройте его в журнале."
         : Current is null
-        ? "Файлы сохранятся вместе с карточкой. До сохранения не перемещайте и не удаляйте исходники."
+        ? "Файлы сохранятся вместе с карточкой. До сохранения не перемещайте и не удаляйте исходники." +
+            (PdfAutoFillNotice.Length > 0 ? "\n" + PdfAutoFillNotice : "")
         : IsDirty ? "Сначала сохраните изменения карточки, затем добавляйте или удаляйте файлы."
         : "Исходники остаются на месте. Удаление локального вложения не удаляет общую копию.";
     public bool CanReadAttachment => !IsBusy && Current is not null && SelectedAttachment is { } file && !pendingFiles.ContainsKey(file.Id);
@@ -105,6 +106,7 @@ public partial class DocumentEditorViewModel : ObservableObject
     public ObservableCollection<EmployeeInfo> DeveloperOptions { get; } = [];
     public ObservableCollection<AttachmentInfo> Attachments { get; } = [];
     private readonly Dictionary<Guid, string> pendingFiles = [];
+    private readonly Dictionary<Guid, FileStream> recognizedPdfs = [];
     private bool settingRegistrationNumber;
     private bool registrationNumberEdited;
     private bool findingNumber;
@@ -122,6 +124,7 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty] private string incomingNumber = "";
     [ObservableProperty] private string sender = "";
     [ObservableProperty] private string title = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(AttachmentHelp))] private string pdfAutoFillNotice = "";
     [ObservableProperty] private string content = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity)), NotifyPropertyChangedFor(nameof(RegistrationNumberHelp))] private string nomenclatureCode = "";
     [ObservableProperty] private string recipient = "";
@@ -317,6 +320,53 @@ public partial class DocumentEditorViewModel : ObservableObject
         finally { IsBusy = false; }
     }
 
+    internal Task AddNewCardFiles(string[] paths) => Work(async () =>
+    {
+        if (!IsNew || ViewOnly) return;
+        PdfAutoFillNotice = "";
+        foreach (var path in paths) StageFile(path);
+        if (!IsIncoming || (!string.IsNullOrWhiteSpace(Sender) && !string.IsNullOrWhiteSpace(Title))) return;
+        // shortcut: only one PDF per selection; for batches, choose the source explicitly in the PDF dialog.
+        if (paths.Where(path => Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray() is not [var pdf]) return;
+
+        // Staging deduplicates case-insensitively; never recognize a differently spelled source for that entry.
+        var id = pendingFiles.FirstOrDefault(file => StringComparer.Ordinal.Equals(file.Value, pdf)).Key;
+        // Re-selecting the path must not replace fields from the already pinned bytes.
+        if (id == Guid.Empty || recognizedPdfs.ContainsKey(id)) return;
+        FileStream? opened = null;
+        PdfAutoFillNotice = "Распознаём первую страницу PDF…";
+        try
+        {
+            var (suggestions, input) = await PdfImport.ReadAutomaticAsync(pdf, TimeSpan.FromSeconds(15),
+                needSender: string.IsNullOrWhiteSpace(Sender), needTitle: string.IsNullOrWhiteSpace(Title));
+            opened = input;
+            var sender = string.IsNullOrWhiteSpace(Sender) ? suggestions.Sender : null;
+            var title = string.IsNullOrWhiteSpace(Title) ? suggestions.Title : null;
+            if (sender is null && title is null)
+            {
+                PdfAutoFillNotice = "Не удалось заполнить пустые поля из PDF. Укажите значения вручную или через «Реквизиты из PDF…».";
+                return;
+            }
+
+            // Save the bytes we recognized, not whatever is at the source path later.
+            recognizedPdfs.Add(id, input);
+            opened = null;
+            Sender = sender ?? Sender;
+            Title = title ?? Title;
+            PdfAutoFillNotice = "Из PDF заполнены реквизиты. Проверьте отправителя и название на вкладке «Реквизиты».";
+        }
+        catch (TimeoutException)
+        {
+            PdfAutoFillNotice = "Распознавание не завершилось за 15 секунд. Файл добавлен; заполните реквизиты вручную.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            PdfAutoFillNotice = "Не удалось распознать PDF. Файл добавлен; заполните реквизиты вручную.";
+        }
+        finally { opened?.Dispose(); }
+    });
+
     internal void StageFile(string path)
     {
         if (pendingFiles.Values.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
@@ -330,8 +380,20 @@ public partial class DocumentEditorViewModel : ObservableObject
     internal bool RemoveStagedFile(AttachmentInfo file)
     {
         if (!pendingFiles.Remove(file.Id)) return false;
+        ReleaseRecognizedPdf(file.Id);
         Attachments.Remove(file);
         return true;
+    }
+
+    private void ReleaseRecognizedPdf(Guid id)
+    {
+        if (recognizedPdfs.Remove(id, out var input)) input.Dispose();
+    }
+
+    internal void ReleaseRecognizedPdfs()
+    {
+        foreach (var input in recognizedPdfs.Values) input.Dispose();
+        recognizedPdfs.Clear();
     }
 
     internal void ApplyPdfSuggestions(PdfSuggestions suggestions, bool replaceFilled = false)
@@ -402,12 +464,21 @@ public partial class DocumentEditorViewModel : ObservableObject
         IsDirty = pendingFiles.Count > 0;
         foreach (var (id, path) in pendingFiles.ToArray())
         {
-            try { await Journal.Upload(Current!.Id, Current.Version, path); }
+            try
+            {
+                if (recognizedPdfs.TryGetValue(id, out var input))
+                {
+                    input.Position = 0;
+                    await Journal.Upload(Current!.Id, Current.Version, Path.GetFileName(path), input);
+                }
+                else await Journal.Upload(Current!.Id, Current.Version, path);
+            }
             catch (Exception uploadError)
             {
                 throw new InvalidOperationException($"Карточка уже сохранена, но не удалось прикрепить «{Path.GetFileName(path)}». Не закрывайте окно: проверьте исходный файл и снова нажмите «Сохранить карточку». {uploadError.Message}", uploadError);
             }
             pendingFiles.Remove(id);
+            ReleaseRecognizedPdf(id);
             Apply(await Journal.GetDocument(Current.Id));
         }
         IsDirty = false;

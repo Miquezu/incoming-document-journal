@@ -53,6 +53,98 @@ public class PdfImportTests
         Assert.Equal(2, editor.Attachments.Count);
     }
 
+    [Theory]
+    [InlineData(false)] [InlineData(true)]
+    public async Task Attaching_one_pdf_fills_only_sender_and_title_from_the_first_page(bool scan)
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        var pdf = scan ? await RasterPdf() : TypedPdf();
+        try
+        {
+            await editor.AddNewCardFiles([pdf]);
+
+            var attachment = Assert.Single(editor.Attachments);
+            Assert.Equal(Path.GetFileName(pdf), attachment.FileName);
+            Assert.Contains("ПРИМЕР", editor.Sender, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(scan ? "О согласовании проекта договора" : "О согласовании проекта", editor.Title);
+            Assert.Null(editor.IncomingDate);
+            Assert.Empty(editor.IncomingNumber);
+            Assert.Null(editor.Current);
+            Assert.Throws<IOException>(() => File.OpenWrite(pdf).Dispose());
+
+            if (scan) Assert.True(editor.RemoveStagedFile(attachment));
+            else
+            {
+                editor.Title = "";
+                await editor.AddNewCardFiles([pdf]);
+                Assert.Empty(editor.Title);
+                Assert.Equal(attachment, Assert.Single(editor.Attachments));
+                editor.Title = "О согласовании проекта";
+                await editor.SaveCommand.ExecuteAsync(null);
+                var saved = Assert.Single(editor.Current!.Attachments);
+                var downloaded = NewPath();
+                await data.Journal.Download(editor.Current.Id, saved.Id, downloaded);
+                Assert.Equal(await File.ReadAllBytesAsync(pdf), await File.ReadAllBytesAsync(downloaded));
+            }
+            using var writable = File.OpenWrite(pdf);
+        }
+        finally { editor.ReleaseRecognizedPdfs(); }
+    }
+
+    [Fact]
+    public async Task Attaching_pdfs_preserves_manual_fields_and_keeps_unrecognized_or_batched_files()
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []) { Sender = "Вручную" };
+        var first = TypedPdf();
+        var second = TypedPdf();
+        await editor.AddNewCardFiles([first, second]);
+        Assert.Equal(2, editor.Attachments.Count);
+        Assert.Empty(editor.Title);
+
+        var broken = NewPath();
+        await File.WriteAllTextAsync(broken, "Synthetic invalid PDF");
+        await editor.AddNewCardFiles([broken]);
+        Assert.Equal(3, editor.Attachments.Count);
+        Assert.Empty(editor.Title);
+        Assert.Contains("Не удалось распознать PDF", editor.PdfAutoFillNotice);
+
+        try
+        {
+            await editor.AddNewCardFiles([first]);
+            Assert.Equal(3, editor.Attachments.Count);
+            Assert.Equal("Вручную", editor.Sender);
+            Assert.Equal("О согласовании проекта", editor.Title);
+        }
+        finally { editor.ReleaseRecognizedPdfs(); }
+
+        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true);
+        await outgoing.AddNewCardFiles([first]);
+        Assert.Single(outgoing.Attachments);
+        Assert.Empty(outgoing.Recipient);
+        Assert.Empty(outgoing.Title);
+    }
+
+    [Fact]
+    public async Task A_differently_spelled_path_cannot_supply_metadata_for_a_staged_pdf()
+    {
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        var source = TypedPdf();
+        editor.StageFile(source);
+        var alias = Path.Combine(Path.GetDirectoryName(source)!, Path.GetFileName(source).ToUpperInvariant());
+        try
+        {
+            await editor.AddNewCardFiles([alias]);
+            Assert.Equal(Path.GetFileName(source), Assert.Single(editor.Attachments).FileName);
+            Assert.Empty(editor.Sender);
+            Assert.Empty(editor.Title);
+            Assert.Empty(editor.PdfAutoFillNotice);
+        }
+        finally { editor.ReleaseRecognizedPdfs(); }
+    }
+
     private static PdfTextLine Line(string text, double top, double left = .1, double confidence = 1) => new(text, left, top, .02, confidence, .3);
 
     internal const string FourLineSubjectText = "О состоянии работы по рассмотрению обращений граждан за первый квартал текущего года";
@@ -201,6 +293,97 @@ public class PdfImportTests
             Line("«ПЕРШЫ»", .1, .2), Line("«ПЕРВЫЙ»", .1, .7),
             Line("«ДРУГІ»", .13, .2), Line("«ВТОРОЙ»", .13, .7)], false);
         Assert.Null(result.Sender);
+    }
+
+    [Fact]
+    public void Automatic_fill_skips_competing_candidates_but_not_independent_fields()
+    {
+        PdfTextLine[] lines = [Line("ООО «ПРИМЕР»", .06), Line("ОАО «ДРУГОЙ»", .1),
+            Line("О согласовании", .35), Line("О предоставлении информации", .55)];
+        Assert.Equal(new PdfSuggestions(), PdfSuggestionParser.Suggest(lines, false, autoFill: true));
+        Assert.Equal("О согласовании", PdfSuggestionParser.Suggest(lines[..3], false, autoFill: true).Title);
+        Assert.Equal("ООО «ПРИМЕР»", PdfSuggestionParser.Suggest([lines[0], lines[2], lines[3]], false, autoFill: true).Sender);
+        Assert.Equal("ООО «ПРИМЕР»", PdfSuggestionParser.Suggest(lines, false).Sender);
+    }
+
+    [Fact]
+    public void Automatic_fill_does_not_prefer_a_paired_heading_over_another_sender()
+    {
+        PdfTextLine[] headings = [Line("«ПЕРШЫ»", .1, .2), Line("«ПЕРВЫЙ»", .1, .65),
+            Line("ООО «ДРУГОЙ»", .22)];
+        Assert.Equal("«ПЕРВЫЙ»", PdfSuggestionParser.Suggest(headings[..2], false, autoFill: true).Sender);
+        Assert.Null(PdfSuggestionParser.Suggest(headings, false, autoFill: true).Sender);
+        Assert.Equal("«ПЕРВЫЙ»", PdfSuggestionParser.Suggest(headings, false).Sender);
+        PdfTextLine[] twoPairs = [headings[0], headings[1], Line("«ДРУГІ»", .109, .25)];
+        Assert.Null(PdfSuggestionParser.Suggest(twoPairs, false, autoFill: true).Sender);
+        Assert.Equal("«ПЕРВЫЙ»", PdfSuggestionParser.Suggest(twoPairs, false).Sender);
+    }
+
+    [Fact]
+    public void Automatic_fill_requires_a_complete_bilingual_agency_and_excludes_a_parent_agency()
+    {
+        PdfTextLine[] heading = [
+            Line("МІНІСТЭРСТВА", .05, .18), Line("МИНИСТЕРСТВО", .051, .63),
+            Line("АРХІТЭКТУРЫ І БУДАЎНІЦТВА", .07, .12), Line("АРХИТЕКТУРЫ И СТРОИТЕЛЬСТВА", .071, .57),
+            Line("РЭСПУБЛІКІ БЕЛАРУСЬ", .09, .16), Line("РЕСПУБЛИКИ БЕЛАРУСЬ", .09, .60)
+        ];
+        Assert.Equal("МИНИСТЕРСТВО АРХИТЕКТУРЫ И СТРОИТЕЛЬСТВА РЕСПУБЛИКИ БЕЛАРУСЬ",
+            PdfSuggestionParser.Suggest(heading, false, autoFill: true).Sender);
+        Assert.Null(PdfSuggestionParser.Suggest(heading.Where(l => l.Left > .5), false, autoFill: true).Sender);
+        Assert.Null(PdfSuggestionParser.Suggest(heading[..^1], false, autoFill: true).Sender);
+        Assert.Null(PdfSuggestionParser.Suggest(heading.Where((_, i) => i != 2), false, autoFill: true).Sender);
+
+        PdfTextLine[] subordinate = [.. heading, Line("ДЗЯРЖАЎНАЯ ЎСТАНОВА", .12, .14),
+            Line("ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ", .12, .60), Line("«ПРЫКЛАД»", .15, .20), Line("«ПРИМЕР»", .15, .65)];
+        Assert.Equal("«ПРИМЕР»", PdfSuggestionParser.Suggest(subordinate, false, autoFill: true).Sender);
+    }
+
+    [Fact]
+    public void Automatic_fill_reads_a_centered_heading_but_leaves_approval_and_body_out()
+    {
+        PdfTextLine[] lines = [Line("УТВЕРЖДАЮ", .08, .62), Line("ОАО «ПРИМЕР»", .1, .59),
+            Line("ТЕХНИЧЕСКОЕ ЗАДАНИЕ", .30, .35), Line("на закупку оборудования", .322, .32),
+            Line("1. Наименование предмета закупки", .347, .2) with { Width = .60 }];
+        var automatic = PdfSuggestionParser.Suggest(lines, false, autoFill: true);
+        Assert.Equal("ТЕХНИЧЕСКОЕ ЗАДАНИЕ на закупку оборудования", automatic.Title);
+        Assert.Null(automatic.Sender);
+        Assert.Null(PdfSuggestionParser.Suggest(lines, false).Title);
+        Assert.Null(PdfSuggestionParser.Suggest([lines[2] with { Left = .05 }], false, autoFill: true).Title);
+        Assert.Null(PdfSuggestionParser.Suggest([.. lines, Line("О закупке", .42)], false, autoFill: true).Title);
+    }
+
+    [Fact]
+    public void Automatic_subject_skips_an_unrelated_column_but_not_a_gap_or_body_start()
+    {
+        PdfTextLine[] lines = [Line("О согласовании", .30), Line("Начальнику отдела", .31, .60),
+            Line("проекта договора", .32), Line("На основании решения комиссии", .34), Line("другие сведения", .40)];
+        Assert.Equal("О согласовании проекта договора", PdfSuggestionParser.Suggest(lines, false, autoFill: true).Title);
+        Assert.Equal("О согласовании", PdfSuggestionParser.Suggest([lines[0], lines[^1]], false, autoFill: true).Title);
+    }
+
+    [Fact]
+    public void Automatic_subject_near_the_crop_edge_requires_the_full_page()
+    {
+        PdfTextLine[] lines = [Line("О согласовании", .64), Line("проекта договора", .67)];
+        Assert.Null(PdfSuggestionParser.Suggest(lines[..1], false, autoFill: true, completeThrough: .668).Title);
+        Assert.Equal("О согласовании проекта договора", PdfSuggestionParser.Suggest(lines, false, autoFill: true).Title);
+        Assert.Equal("О согласовании", PdfSuggestionParser.Suggest([lines[0] with { Top = .40 }],
+            false, autoFill: true, completeThrough: .668).Title);
+    }
+
+    [Fact]
+    public void Automatic_subject_cannot_join_visible_lines_across_a_cut_off_middle_line()
+    {
+        const double cutoff = .668;
+        PdfTextLine[] lines = [Line("О согласовании", .60), Line("условий", .620) with { Height = .018 },
+            Line("проекта договора", .635) with { Height = .04 }, Line("для подрядчика", .650) with { Height = .015 }];
+        var visible = lines.Where(l => l.Top + l.Height < cutoff);
+        Assert.Equal(3, visible.Count());
+        Assert.Null(PdfSuggestionParser.Suggest(visible, false, autoFill: true, completeThrough: cutoff).Title);
+        const string full = "О согласовании условий проекта договора";
+        Assert.Equal(full, PdfSuggestionParser.Suggest(lines, false, autoFill: true).Title);
+        Assert.Equal(full, PdfSuggestionParser.Suggest(lines.Select(l => l with { Top = l.Top - .1 }),
+            false, autoFill: true, completeThrough: cutoff).Title);
     }
 
     [Fact]
@@ -464,13 +647,102 @@ public class PdfImportTests
         var path = NewPath();
         await File.WriteAllTextAsync(path, "PRIVATE SENTINEL - not a PDF");
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PdfImport.ReadFirstPageAsync(path));
+        Assert.Contains("чтение структуры PDF", error.Message);
         Assert.DoesNotContain("PRIVATE SENTINEL", error.ToString());
         var large = NewPath();
         using (var stream = File.Create(large)) stream.SetLength(PdfImport.MaxBytes + 1);
         await Assert.ThrowsAsync<ArgumentException>(() => PdfImport.ReadFirstPageAsync(large));
     }
 
-    private static string TypedPdf(bool headerOnly = false, double requisiteX = 50, double requisiteY = 650, int rotation = 0)
+    [Fact]
+    public async Task Locked_pdf_reports_the_lock_and_can_be_retried_after_the_writer_closes()
+    {
+        var path = TypedPdf();
+        using (var scanner = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read))
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PdfImport.ReadFirstPageAsync(path));
+            Assert.Contains("PDF занят другой программой", error.Message);
+        }
+
+        Assert.Contains("О согласовании проекта", (await PdfImport.ReadFirstPageAsync(path)).Text);
+    }
+
+    [Fact]
+    public async Task Scan_render_failure_reports_the_stage_and_code_without_exposing_content()
+    {
+        var path = await RasterPdf();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PdfImport.ReadFirstPageAsync(path,
+            _ => throw new System.Runtime.InteropServices.COMException("PRIVATE SENTINEL", unchecked((int)0x80004005))));
+        Assert.Contains("отрисовка первой страницы (0x80004005)", error.Message);
+        Assert.DoesNotContain("PRIVATE SENTINEL", error.ToString());
+    }
+
+    [Fact]
+    public async Task Outgoing_shared_pdf_has_the_original_bytes_and_opens_after_copy()
+    {
+        using var data = new ClientDatabase();
+        var journal = data.Journal;
+        var parent = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Общие копии");
+        Directory.CreateDirectory(parent);
+        await journal.SetRegisteredMailRoot(parent);
+        var document = await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", RegistrationDate = new(2026, 11, 29) });
+        var source = TypedPdf();
+        Assert.Null(await journal.Upload(document.Id, document.Version, source));
+        document = await journal.GetDocument(document.Id);
+        Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, await journal.RegisteredMailRoot(outgoing: true)));
+
+        document = await journal.GetDocument(document.Id);
+        Assert.Equal(1, document.SharedCopy!.Copied);
+        var copy = Path.Combine(document.SharedCopy.Folder, Path.GetFileName(source));
+        Assert.Equal(await File.ReadAllBytesAsync(source), await File.ReadAllBytesAsync(copy));
+        Assert.Contains("О согласовании проекта", (await PdfImport.ReadFirstPageAsync(copy)).Text);
+    }
+
+    [Fact]
+    public async Task Automatic_fill_uses_the_visible_page_instead_of_text_covered_by_a_rectangle()
+    {
+        var path = TypedPdf(coverSender: true);
+        var preview = await PdfImport.ReadFirstPageAsync(path);
+        Assert.Contains("ПРИМЕР", preview.Text);
+
+        using var data = new ClientDatabase();
+        var editor = new DocumentEditorViewModel(data.Journal, null, []);
+        try
+        {
+            await editor.AddNewCardFiles([path]);
+            Assert.Empty(editor.Sender);
+            Assert.Equal("О согласовании проекта", editor.Title);
+            Assert.Single(editor.Attachments);
+        }
+        finally { editor.ReleaseRecognizedPdfs(); }
+        using var writable = File.OpenWrite(path);
+    }
+
+    [Fact]
+    public async Task Automatic_recognition_times_out_without_starting_a_second_worker()
+    {
+        var release = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var path = TypedPdf();
+        try
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() =>
+                PdfImport.ReadAutomaticAsync(path, TimeSpan.FromSeconds(1), _ => release.Task));
+            var busy = await Assert.ThrowsAsync<InvalidOperationException>(() => PdfImport.ReadFirstPageAsync(path));
+            Assert.Contains("ещё не завершилось", busy.Message);
+        }
+        finally { release.SetResult([]); }
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            try { Assert.NotNull(await PdfImport.ReadFirstPageAsync(path).WaitAsync(deadline.Token)); break; }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("ещё не завершилось", StringComparison.Ordinal))
+            { await Task.Delay(20, deadline.Token); }
+        }
+        using var writable = File.OpenWrite(path);
+    }
+
+    private static string TypedPdf(bool headerOnly = false, double requisiteX = 50, double requisiteY = 650, int rotation = 0, bool coverSender = false)
     {
         using var builder = new PdfDocumentBuilder();
         var font = builder.AddTrueTypeFont(File.ReadAllBytes(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf")));
@@ -480,6 +752,7 @@ public class PdfImportTests
         if (!headerOnly)
         {
             page.AddText("ООО «ПРИМЕР»", 16, new PdfPoint(50, 780), font);
+            if (coverSender) page.DrawRectangle(new PdfPoint(44, 775), 210, 32, 1, fill: true);
             page.AddText("О согласовании проекта", 12, new PdfPoint(50, 570), font);
             page.AddText("Просим рассмотреть направленные материалы.", 12, new PdfPoint(50, 500), font);
         }

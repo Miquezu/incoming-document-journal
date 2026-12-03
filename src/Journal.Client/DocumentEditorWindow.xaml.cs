@@ -45,18 +45,24 @@ public partial class DocumentEditorWindow : Window
         if (vm.IsDirty && !Ui.Confirm("Закрыть карточку без сохранения изменений? Ещё не сохранённые вложения не будут прикреплены.")) e.Cancel = true;
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        vm.ReleaseRecognizedPdfs();
+        base.OnClosed(e);
+    }
+
     private async void OnAddFiles(object sender, RoutedEventArgs e)
     {
         if (!vm.CanAddFiles) return;
         var dialog = new OpenFileDialog { Multiselect = true, Title = "Добавить файлы", Filter = "Все файлы|*.*" };
         if (dialog.ShowDialog(this) != true) return;
+        if (vm.Current is null)
+        {
+            await vm.AddNewCardFiles(dialog.FileNames);
+            return;
+        }
         await vm.Work(async () =>
         {
-            if (vm.Current is null)
-            {
-                foreach (var path in dialog.FileNames) vm.StageFile(path);
-                return;
-            }
             var warnings = new HashSet<string>();
             foreach (var path in dialog.FileNames)
             {
