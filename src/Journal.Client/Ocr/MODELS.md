@@ -38,10 +38,9 @@ https://github.com/UglyToad/PdfPig/tree/a7bb35662bbbf405efddad50aedc9bcdcf515afc
 
 TesseractOCR 5.5.2 was evaluated externally but is NOT a project dependency or
 part of the publish output: its bundled Leptonica binary contains old image
-codecs (libtiff 4.3.0, libjpeg-turbo 2.0.6). The public `tessdata/*.traineddata`
-and related license texts left in this source directory are comparison leftovers,
-not used or copied by the project; files were not deleted under the user's instruction.
-Their origin is tessdata_fast commit 87416418657359cb625c412a48b6e1d6d41c29bd;
+codecs (libtiff 4.3.0, libjpeg-turbo 2.0.6). The comparison models and their
+licenses are no longer in the current branch.
+The comparison used tessdata_fast commit 87416418657359cb625c412a48b6e1d6d41c29bd;
 SHA-256 eng: 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2;
 rus: e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225.
 
