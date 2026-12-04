@@ -2,6 +2,7 @@
 **/obj/
 .vs/
 .local/
+/AGENTS.md
 artifacts/
 TestResults/
 **/appsettings.Local.json
