@@ -20,7 +20,7 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
     private const long GiB = 1024L * 1024 * 1024, MaxTotalBytes = 1024 * GiB;
     private static readonly JsonSerializerOptions Json = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
-    internal BackupResult Create(string destination, CancellationToken ct)
+    internal BackupResult Create(string destination, CancellationToken ct, bool temporaryInMemory = false)
     {
         using var target = new SaveDestination(destination, source.DatabasePath, storageRoot);
         using (var existing = target.OpenRead())
@@ -46,7 +46,7 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
                 input.BackupDatabase(output);
                 Execute(output, "PRAGMA journal_mode=DELETE;"); // A standalone DB, not a raw copy missing its WAL.
             }
-            var attachments = ValidateDatabase(snapshot, ct);
+            var attachments = ValidateDatabase(snapshot, ct, temporaryInMemory);
             var entries = new List<BackupEntry>();
             using var archive = target.CreateTemporary(readWrite: true);
             var committed = false;
@@ -242,7 +242,8 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
         catch { directory.Dispose(); throw; }
     }
 
-    private List<(string Key, long Size, string? Hash, string? LocalIdentity)> ValidateDatabase(string path, CancellationToken ct)
+    private List<(string Key, long Size, string? Hash, string? LocalIdentity)> ValidateDatabase(string path, CancellationToken ct,
+        bool temporaryInMemory = false)
     {
         using (var header = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
@@ -254,7 +255,7 @@ internal sealed class BackupStore(Db source, FileStore files, string storageRoot
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = false, DefaultTimeout = 1 }.ToString());
         connection.Open();
-        using var guard = new BackupDatabaseGuard(connection, ct);
+        using var guard = new BackupDatabaseGuard(connection, ct, temporaryInMemory);
         UnicodeSqliteInterceptor.Configure(connection);
         guard.RequireSchema(); // Check object types and trusted definitions before reading ANY application table, including migration history.
         using var model = source.CreateDbContext();

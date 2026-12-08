@@ -133,6 +133,60 @@ public sealed class LocalJournalTests(SqliteFixture f)
         Assert.Contains("Прежняя скрытая строка", sheet.ToString());
     }
 
+    [Fact] public async Task Incoming_duplicate_check_compares_bytes_including_archive_but_not_other_journals()
+    {
+        using var journal = new LocalJournal(NewConfiguration());
+        await journal.OpenLocal();
+        var root = Path.GetDirectoryName(journal.DatabasePath)!;
+        var original = Path.Combine(root, "first.bin");
+        var renamed = Path.Combine(root, "second.bin");
+        File.WriteAllBytes(original, [1, 0, 7]); File.WriteAllBytes(renamed, [1, 0, 7]);
+        var outgoing = await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", RegistrationDate = new(2026, 1, 1) });
+        await journal.Upload(outgoing.Id, outgoing.Version, original);
+        Assert.Null(await journal.FindIncomingDuplicate(renamed, 3, default));
+        var document = await journal.Save(null, new() { RegistrationDate = new(2026, 1, 1) });
+        await journal.Upload(document.Id, document.Version, original);
+        await journal.Archive(document.Id, (await journal.GetDocument(document.Id)).Version, true);
+        Assert.Equal(document.Id, await journal.FindIncomingDuplicate(renamed, 3, default));
+        File.WriteAllBytes(renamed, [1, 0, 8]);
+        Assert.Null(await journal.FindIncomingDuplicate(renamed, 3, default));
+    }
+
+    [Fact] public async Task Queue_lists_only_recorded_work_and_retries_only_the_selected_document()
+    {
+        var config = NewConfiguration();
+        using var journal = new LocalJournal(config);
+        await journal.OpenLocal();
+        var root = Path.GetDirectoryName(journal.DatabasePath)!;
+        var share = Directory.CreateDirectory(Path.Combine(root, "common")).FullName;
+        await journal.SetRegisteredMailRoot(share);
+        var file = Path.Combine(root, "sample.txt");
+        await File.WriteAllTextAsync(file, "Тест");
+        var pending = new List<Guid>();
+        for (var i = 0; i < 2; i++)
+        {
+            var card = await journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), Title = $"Тест {i}" });
+            pending.Add(card.Id);
+            await journal.Upload(card.Id, card.Version, file);
+            card = await journal.GetDocument(card.Id);
+            Assert.Null(await journal.ConfirmSharedCopy(card.Id, card.Version, await journal.RegisteredMailRoot()));
+        }
+        Assert.Empty(await journal.ReadNetworkQueue());
+        await using (var db = new Db(config.GetConnectionString("Database")!).CreateDbContext())
+            foreach (var id in pending)
+                await db.Attachments.Where(a => a.DocumentId == id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(a => a.CopiedAt, (DateTimeOffset?)null));
+
+        var before = await journal.History(new());
+        var queue = await journal.ReadNetworkQueue();
+        Assert.Equal(2, queue.Length);
+        Assert.All(queue, row => { Assert.True(row.CanRetry); Assert.Single(row.Files); });
+        Assert.Equal(before.Total, (await journal.History(new())).Total);
+        Assert.Null(await journal.RetryNetworkQueue(queue[0]));
+        var remaining = Assert.Single(await journal.ReadNetworkQueue());
+        Assert.Equal(queue[1].Id, remaining.Id);
+    }
+
     [Fact] public void Data_library_has_no_authentication_API_executable_entry_point_or_ASPNET_dependency()
     {
         var assembly = typeof(LocalJournal).Assembly;

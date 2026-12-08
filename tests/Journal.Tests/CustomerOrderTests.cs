@@ -170,28 +170,48 @@ public sealed class CustomerOrderTests(SqliteFixture f)
         Assert.Equal(2, (await journal.SearchCustomerOrders()).Total);
     }
 
-    [Fact] public async Task Additive_migration_preserves_existing_registered_rows_history_and_attachment_keys_and_rejects_downgrade()
+    [Fact] public async Task Additive_migration_preserves_existing_registered_rows_history_and_attachment_keys()
     {
         var data = NewData();
-        await using (var db = data.Source.CreateDbContext()) await db.GetService<IMigrator>().MigrateAsync(PreviousMigration);
-        var documents = new DocumentStore(data.Source);
-        var original = await documents.Save(null, new() { Title = "До обновления" }, f.Admin);
-        var files = new FileStore(data.Source, data.Config);
-        await files.Upload(original.Id, original.Version, "before.bin", new MemoryStream([0, 255]), 2, f.Admin, default);
-        var before = await documents.Get(original.Id);
-        var beforeAudit = (await documents.History(new())).Items;
-        var attachment = Assert.Single(before.Attachments);
-        var beforePath = (await files.Download(original.Id, attachment.Id)).Path;
+        var document = Guid.NewGuid(); var attachment = Guid.NewGuid();
+        var key = $"{document:N}/{attachment:N}";
+        var date = new DateOnly(2024, 3, 4);
+        const string title = "До обновления", action = "Прежняя история", fileName = "before.bin";
+        await using (var db = data.Source.CreateDbContext())
+        {
+            await db.GetService<IMigrator>().MigrateAsync(PreviousMigration);
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO documents(id,registration_year,registration_number,registration_date,title,version) VALUES({document},2024,12,{date},{title},2)");
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO attachments(id,document_id,file_name,storage_key,size) VALUES({attachment},{document},{fileName},{key},2)");
+            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO audit(actor_id,actor,action,data,document_id,registration_year,registration_number) VALUES({f.Admin.Id},{f.Admin.FullName},{action},{"{}"},{document},2024,12)");
+        }
+        var beforePath = Path.Combine(data.Root, "files", document.ToString("N"), attachment.ToString("N"));
+        Directory.CreateDirectory(Path.GetDirectoryName(beforePath)!);
+        await File.WriteAllBytesAsync(beforePath, [0, 255]);
 
         using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
-        Assert.Equal(before.Version, (await journal.GetDocument(original.Id)).Version);
-        Assert.Equal(beforeAudit, (await journal.History(new())).Items);
-        Assert.Equal(beforePath, (await files.Download(original.Id, attachment.Id)).Path);
-        Assert.Equal(new byte[] { 0, 255 }, await File.ReadAllBytesAsync(beforePath));
-        Assert.Equal(original.Number + 1, await journal.NextRegistrationNumber(original.Year));
+        var loaded = await journal.GetDocument(document);
+        Assert.Equal((2024, 12L, date, title, 2), (loaded.Year, loaded.Number, loaded.RegistrationDate, loaded.Title, loaded.Version));
+        Assert.Equal(attachment, Assert.Single(loaded.Attachments).Id);
+        var history = Assert.Single((await journal.History(new() { DocumentId = document })).Items);
+        Assert.Equal(action, history.Action);
+        Assert.Equal(f.Admin.FullName, history.Actor);
+        Assert.Equal("{}", history.Data);
+        var file = await new FileStore(data.Source, data.Config).Download(document, attachment);
+        Assert.Equal((beforePath, fileName), file);
+        Assert.Equal(new byte[] { 0, 255 }, await File.ReadAllBytesAsync(file.Path));
+        Assert.Equal(13, await journal.NextRegistrationNumber(2024));
         Assert.Empty((await journal.SearchCustomerOrders()).Items);
         await using var verify = data.Source.CreateDbContext();
         Assert.False(verify.Database.HasPendingModelChanges());
-        await Assert.ThrowsAsync<NotSupportedException>(() => verify.GetService<IMigrator>().MigrateAsync(PreviousMigration));
+    }
+
+    [Fact] public async Task Customer_orders_migration_rejects_downgrade()
+    {
+        var data = NewData();
+        await using var db = data.Source.CreateDbContext();
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261119125247_CustomerOrders");
+        var refusal = await Assert.ThrowsAsync<NotSupportedException>(() => migrator.MigrateAsync(PreviousMigration));
+        Assert.Contains("Откат потеряет заказы и связи с документами.", refusal.Message);
     }
 }

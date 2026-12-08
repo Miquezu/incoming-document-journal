@@ -1,0 +1,20 @@
+<Window x:Class="Journal.Client.DeletionWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:ClassModifier="internal" Title="Подтверждение удаления" Style="{StaticResource AppWindow}"
+  Width="510" Height="410" MinWidth="360" MinHeight="330" WindowStartupLocation="CenterOwner"
+ FocusManager.FocusedElement="{Binding ElementName=Cancel}">
+ <DockPanel Margin="16">
+  <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
+   <StackPanel>
+     <Button x:Name="LocalOnly" Content="Удалить, оставив сетевые копии" Tag="DeleteOutline" Foreground="{StaticResource DangerBrush}" Click="OnDelete"/>
+    <Button x:Name="WithCopies" Content="Удалить также сетевые копии" Tag="FolderRemoveOutline" Foreground="{StaticResource DangerBrush}" Click="OnDelete"/>
+    <Button x:Name="Cancel" Content="Отмена" Tag="Close" IsCancel="True" IsDefault="True" Style="{StaticResource PrimaryButton}"/>
+   </StackPanel>
+  </Border>
+  <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+   <StackPanel>
+    <TextBlock x:Name="Question" Style="{StaticResource SectionTitle}" Margin="4,0,4,8"/>
+     <TextBlock Style="{StaticResource HelpText}" Text="Если выбрать удаление сетевых копий, журнал удалит только подтверждённые копии, созданные им. Папки и посторонние файлы останутся. Если сетевое удаление не подтверждено, данные в журнале сохранятся."/>
+   </StackPanel>
+  </ScrollViewer>
+ </DockPanel>
+</Window>

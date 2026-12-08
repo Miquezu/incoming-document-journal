@@ -23,12 +23,14 @@ public partial class RegisteredMailSettingsWindow : Window
     private async void OnSave(object sender, RoutedEventArgs e) => await Ui.Run(async () =>
     {
         if (saving) return;
-        saving = true; Fields.IsEnabled = Save.IsEnabled = false;
+        saving = true; Fields.IsEnabled = Actions.IsEnabled = false;
+        SaveStatus.Visibility = Visibility.Visible;
+        Ui.Announce(SaveStatus);
         try
         {
             await journal.SetRegisteredMailRoot(Root.Text);
             saving = false; DialogResult = true;
         }
-        finally { saving = false; Fields.IsEnabled = Save.IsEnabled = true; }
+        finally { saving = false; Fields.IsEnabled = Actions.IsEnabled = true; SaveStatus.Visibility = Visibility.Collapsed; }
     });
 }

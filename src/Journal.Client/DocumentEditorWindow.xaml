@@ -5,7 +5,8 @@
  <DockPanel Margin="12">
   <StackPanel DockPanel.Dock="Top" Margin="4,0,4,0">
    <DockPanel><md:PackIcon Kind="FileDocumentEditOutline" Width="28" Height="28" Foreground="{DynamicResource MaterialDesign.Brush.Primary}" Margin="0,0,12,0"/><TextBlock Text="{Binding RegistrationIdentity}" Style="{StaticResource SectionTitle}"/></DockPanel>
-    <TextBlock x:Name="LocalSaveStatus" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/><ProgressBar Height="3" IsIndeterminate="{Binding IsBusy}" Margin="0,8"/>
+     <TextBlock x:Name="LocalSaveStatus" Text="{Binding State}" Foreground="{StaticResource MutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Polite"/><ProgressBar Height="3" IsIndeterminate="{Binding IsBusy}" Margin="0,8"/>
+     <TextBlock x:Name="DraftNotice" Style="{StaticResource HelpText}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
   </StackPanel>
    <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
     <WrapPanel HorizontalAlignment="Right">
@@ -16,7 +17,10 @@
   <TabControl x:Name="DocumentTabs" Background="{StaticResource SurfaceBrush}">
    <TabItem Header="Реквизиты" Tag="TextBoxOutline">
     <ScrollViewer x:Name="RequisitesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,8,4,0"><StackPanel>
-     <TextBlock x:Name="BasedOnWarning" Text="{Binding BasedOnWarning}" Foreground="#763D00" Margin="4,4,4,8" TextWrapping="Wrap" Visibility="{Binding HasBasedOnWarning, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Assertive"/>
+      <TextBlock x:Name="BasedOnWarning" Text="{Binding BasedOnWarning}" Foreground="#763D00" Margin="4,4,4,8" TextWrapping="Wrap" Visibility="{Binding HasBasedOnWarning, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}" AutomationProperties.LiveSetting="Assertive"/>
+      <Expander x:Name="RecoveredSources" Header="Исходники черновика не прикреплены" Visibility="Collapsed" Margin="4,0,4,8">
+       <TextBlock x:Name="RecoveredPaths" Style="{StaticResource HelpText}"/>
+      </Expander>
      <TextBlock Text="Регистрация" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
       <WrapPanel x:Name="DocumentDates">
         <StackPanel Width="220" Margin="4">
@@ -79,7 +83,10 @@
        <TextBox x:Name="IncomingNumberBox" Text="{Binding IncomingNumber, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" MaxLength="100" Margin="0" AutomationProperties.Name="№ входящего отправителя"/>
       </StackPanel>
      </WrapPanel>
-       <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}" ToolTip="Первая страница, локально. Проверка и выбор значений — перед применением." AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+       <WrapPanel>
+        <Button x:Name="PdfSuggestionsAction" Content="Реквизиты из PDF…" Tag="FileSearchOutline" Click="OnSuggestPdf" IsEnabled="{Binding CanEdit}" HorizontalAlignment="Left" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}" ToolTip="Первая страница, локально. Проверка и выбор значений — перед применением." AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+        <Button x:Name="WordSuggestionsAction" Content="Реквизиты из Word…" Tag="FileSearchOutline" Click="OnSuggestWord" IsEnabled="{Binding CanEdit}" Visibility="{Binding ShowWordImport, Converter={StaticResource VisibleWhenTrue}}" ToolTip="Выбрать отправителя и название из файла DOC или DOCX и при необходимости прикрепить исходник." AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+       </WrapPanel>
       <TextBlock Text="Содержание" Style="{StaticResource GroupTitle}" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
       <TextBox Text="{Binding Content, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsReadOnly}" md:HintAssist.Hint="Содержание (необязательно)" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="100000" Visibility="{Binding IsMail, Converter={StaticResource VisibleWhenTrue}}"/>
     </StackPanel></ScrollViewer>
@@ -125,14 +132,9 @@
       </ScrollViewer>
      </DockPanel>
     </TabItem>
-    <TabItem x:Name="FilesTab" Header="Файлы" Tag="Paperclip">
-    <ScrollViewer x:Name="FilesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,12,4,0">
-       <Grid Height="{Binding ViewportHeight, ElementName=FilesScroll}">
-       <Grid.Style><Style TargetType="Grid">
-        <Setter Property="MinHeight" Value="500"/>
-        <Style.Triggers><DataTrigger Binding="{Binding SelectedAttachment}" Value="{x:Null}"><Setter Property="MinHeight" Value="420"/></DataTrigger></Style.Triggers>
-       </Style></Grid.Style>
-       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto" MaxHeight="160"/><RowDefinition Height="*" MinHeight="142"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <TabItem x:Name="FilesTab" Header="Файлы" Tag="Paperclip" VerticalContentAlignment="Stretch">
+        <Grid x:Name="FilesPane" Margin="4,8,4,0">
+         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*" MaxHeight="104"/><RowDefinition Height="*" MinHeight="92"/></Grid.RowDefinitions>
        <WrapPanel x:Name="FileActions" AutomationProperties.Name="Действия с файлами" Margin="0,0,0,4">
         <Button Content="Добавить файлы…" Tag="PaperclipPlus" Click="OnAddFiles" IsEnabled="{Binding CanAddFiles}" Style="{StaticResource PrimaryButton}"/>
        <Button Content="Открыть" Tag="OpenInNew" Click="OnOpenFile" IsEnabled="{Binding CanReadAttachment}"/>
@@ -145,12 +147,16 @@
         </Style></Button.Style>
         <Button.ContextMenu><ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
          <MenuItem x:Name="DownloadFileAction" Header="Скачать…" Click="OnDownloadFile" IsEnabled="{Binding CanReadAttachment}"/>
-         <MenuItem x:Name="DeleteFileAction" Header="Удалить локальное вложение…" Click="OnDeleteFile" IsEnabled="{Binding CanDeleteAttachment}" Foreground="{StaticResource DangerBrush}"/>
+          <MenuItem x:Name="DeleteFileAction" Header="Удалить вложение…" Click="OnDeleteFile" IsEnabled="{Binding CanDeleteAttachment}" Foreground="{StaticResource DangerBrush}"/>
        </ContextMenu></Button.ContextMenu>
       </Button>
       </WrapPanel>
-      <ScrollViewer x:Name="FileDetailsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="4,0,4,8">
-       <TextBlock Text="{Binding AttachmentHelp}" Style="{StaticResource HelpText}"/>
+       <ScrollViewer x:Name="FileDetailsScroll" Grid.Row="1" MaxHeight="104" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel Margin="4,0,4,8">
+        <TextBlock Text="{Binding AttachmentHelp}" Style="{StaticResource HelpText}"/>
+        <StackPanel x:Name="DuplicatePanel" Visibility="Collapsed">
+         <TextBlock x:Name="DuplicateNotice" Style="{StaticResource HelpText}" AutomationProperties.LiveSetting="Polite"/>
+         <Button Content="Открыть найденную карточку" HorizontalAlignment="Left" Click="OnOpenDuplicate" IsEnabled="{Binding CanEdit}"/>
+        </StackPanel>
          <Expander x:Name="SharedCopyDetails" Header="{Binding CopyStatus}" IsExpanded="{Binding CopyNeedsAttention, Mode=OneWay}" Visibility="{Binding ShowSharedCopy, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="{Binding CopyStatus}" AutomationProperties.LiveSetting="Polite">
          <Expander.HeaderTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" FontWeight="SemiBold">
           <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding DataContext.CopyNeedsAttention, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True"><Setter Property="Foreground" Value="{StaticResource DangerBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
@@ -164,12 +170,20 @@
          <TextBlock Text="Перенос папки — только локальная NTFS, не SMB. Оба пути и последствия показываются до подтверждения. Копирование выполняется отдельно." Style="{StaticResource HelpText}"/>
         </StackPanel>
        </Expander>
-      </StackPanel></ScrollViewer>
-       <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" MinHeight="142" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}"
+        <TextBox x:Name="SelectedAttachmentDetails" Text="{Binding SelectedAttachmentDetails, Mode=OneWay}" IsReadOnly="True"
+                 AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxHeight="88"
+                 md:HintAssist.Hint="Сведения о выбранном файле">
+         <TextBox.Style><Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+          <Style.Triggers><DataTrigger Binding="{Binding SelectedAttachment}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+         </Style></TextBox.Style>
+        </TextBox>
+       </StackPanel></ScrollViewer>
+        <DataGrid x:Name="AttachmentsGrid" Grid.Row="2" ItemsSource="{Binding Attachments}" SelectedItem="{Binding SelectedAttachment}"
                    MouseDoubleClick="OnAttachmentDoubleClick" AutomationProperties.Name="Вложения документа">
         <DataGrid.Resources>
          <ContextMenu x:Key="RowFileLocationMenu" DataContext="{Binding PlacementTarget.Item, RelativeSource={RelativeSource Self}}">
-          <MenuItem Header="Открыть расположение файла" Click="OnOpenFileLocation"/>
+           <MenuItem Header="Открыть расположение файла" Click="OnOpenFileLocation"/>
+           <MenuItem Header="Реквизиты из Word…" Click="OnSuggestWordFromAttachment"/>
          </ContextMenu>
         </DataGrid.Resources>
         <DataGrid.RowStyle>
@@ -180,18 +194,21 @@
         </DataGrid.RowStyle>
         <DataGrid.Columns>
          <DataGridTextColumn Header="Имя файла" Binding="{Binding FileName}" Width="*" MinWidth="130" ElementStyle="{StaticResource TableText}"/>
-         <DataGridTextColumn Header="Размер, байт" Binding="{Binding Size, StringFormat=N0}" Width="132" ElementStyle="{StaticResource TableText}"/>
+          <DataGridTextColumn Header="Размер, байт" Binding="{Binding Size, StringFormat=N0}" Width="132" ElementStyle="{StaticResource TableNumber}"/>
          <DataGridTextColumn Header="Общая копия" Binding="{Binding CopyStatus}" Width="238" ElementStyle="{StaticResource TableText}"/>
       </DataGrid.Columns></DataGrid>
-      <TextBox x:Name="SelectedAttachmentDetails" Grid.Row="3" Text="{Binding SelectedAttachmentDetails, Mode=OneWay}" IsReadOnly="True"
-               AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxHeight="104"
-               md:HintAssist.Hint="Сведения о выбранном файле">
-       <TextBox.Style><Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-        <Style.Triggers><DataTrigger Binding="{Binding SelectedAttachment}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-       </Style></TextBox.Style>
-      </TextBox>
-     </Grid>
-    </ScrollViewer>
+       <TextBlock x:Name="EmptyAttachments" Grid.Row="2" IsHitTestVisible="False"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite">
+        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource HelpText}">
+         <Setter Property="Text" Value="Вложений нет."/>
+         <Style.Triggers><DataTrigger Binding="{Binding HasItems, ElementName=AttachmentsGrid}" Value="True">
+          <Setter Property="Visibility" Value="Collapsed"/>
+         </DataTrigger><DataTrigger Binding="{Binding CanAddFiles}" Value="True">
+          <Setter Property="Text" Value="Вложений нет. Нажмите «Добавить файлы…»."/>
+         </DataTrigger></Style.Triggers>
+        </Style></TextBlock.Style>
+       </TextBlock>
+      </Grid>
    </TabItem>
   </TabControl>
  </DockPanel>

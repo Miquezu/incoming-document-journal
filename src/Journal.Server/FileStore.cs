@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Journal.Contracts;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,39 @@ public sealed class FileStore
     private readonly Db source;
     private readonly string root;
     public long MaxFileBytes { get; }
+    internal const long DuplicateReadBudget = 64 * 1024 * 1024;
+
+    internal async Task<Guid?> FindIncomingDuplicate(string path, long size, CancellationToken ct)
+    {
+        if (size <= 0 || size > DuplicateReadBudget) return null;
+        await using var db = source.CreateDbContext();
+        // shortcut: bounded advisory scan; a complete search for large journals needs an upload-time hash index.
+        var candidates = await db.Attachments.AsNoTracking().Where(a => a.Size == size && !a.Document.IsOutgoing &&
+                !a.Document.IsMemo && !a.Document.IsOrder && !a.Document.IsTripOrder)
+            .OrderBy(a => a.Id).Take((int)Math.Min(32, DuplicateReadBudget / size))
+            .Select(a => new { a.DocumentId, a.StorageKey }).ToListAsync(ct);
+        if (candidates.Count == 0) return null;
+        path = Db.LocalPath(path, Environment.CurrentDirectory);
+        await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
+        if (input.Length != size) return null;
+        var hash = await SHA256.HashDataAsync(input, ct);
+        foreach (var candidate in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                ValidateKey(candidate.StorageKey);
+                using var safe = new SaveDestination(Resolve(candidate.StorageKey), source.DatabasePath, root, readOnly: true);
+                using var existing = safe.OpenRead();
+                if (existing?.Length != size) continue;
+                var existingHash = await SHA256.HashDataAsync(existing, ct);
+                if (hash.AsSpan().SequenceEqual(existingHash))
+                    return candidate.DocumentId;
+            }
+            catch (Exception ex) when (ex is IOException or ApiError or UnauthorizedAccessException or InvalidOperationException) { }
+        }
+        return null;
+    }
 
     public FileStore(Db source, IConfiguration config)
     {

@@ -23,9 +23,12 @@ public partial class BackupWindow : Window
         }
     }
 
-    private void UpdateLastBackup() => LastBackup.Text = journal.LastBackup is { } last
-        ? $"Последняя успешная копия в этом запуске: {last.VerifiedAtUtc.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz}\n{last.Location}\nНаличие и сохранность архива после создания не отслеживаются."
-        : "В этом запуске успешных копий ещё нет. Дата прежних копий неизвестна.";
+    private void UpdateLastBackup() => LastBackup.Text = journal.LastVerifiedBackupUtc is { } date
+        ? $"Последняя успешная проверка: {date.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz}\n" +
+          (journal.LastBackup is { } last && last.VerifiedAtUtc == date ? $"{last.Location}\n" : "") +
+          "Наличие и сохранность архива после создания не отслеживаются." +
+          (journal.BackupDateWriteFailed ? "\nНе удалось записать дату проверки для следующего запуска." : "")
+        : "Дата последней успешной проверки неизвестна.";
 
     private void OnClosing(object? sender, CancelEventArgs e) { if (working) e.Cancel = true; }
 

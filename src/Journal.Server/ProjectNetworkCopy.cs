@@ -131,6 +131,16 @@ internal sealed class ProjectNetworkCopy(Db source, FileStore files, ProjectAtta
         }
     }
 
+    internal async Task<string?> RetryPending(Guid orderId)
+    {
+        try
+        {
+            await SharedFolderOperation.Run(source, orderId, () => CopyLocked(orderId), project: true, cancellationToken: stopping);
+            return null;
+        }
+        catch (ApiError ex) when (ex.Status == 409) { return ex.Message; }
+    }
+
     private async Task<bool> CopyLocked(Guid orderId)
     {
         await using var db = source.CreateDbContext();
@@ -325,8 +335,8 @@ internal sealed class ProjectNetworkCopy(Db source, FileStore files, ProjectAtta
         throw ForeignFolder();
     }
 
-    private static IQueryable<ProjectNetworkFile> ActiveJobs(JournalDbContext db, Guid orderId) =>
-        db.Set<ProjectNetworkFile>().Where(f => f.OrderId == orderId && !f.Copied && f.NetworkDeletion == NetworkDeletionState.None &&
+    internal static IQueryable<ProjectNetworkFile> ActiveJobs(JournalDbContext db, Guid? orderId = null) =>
+        db.Set<ProjectNetworkFile>().Where(f => (orderId == null || f.OrderId == orderId) && !f.Copied && f.NetworkDeletion == NetworkDeletionState.None &&
             (f.FromDocument ? db.Attachments.Any(a => a.Id == f.FileId &&
                 db.CustomerOrderDocuments.Any(l => l.OrderId == f.OrderId && l.DocumentId == a.DocumentId))
                 : db.CustomerOrderAttachments.Any(a => a.Id == f.FileId && a.OrderId == f.OrderId)));

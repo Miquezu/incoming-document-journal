@@ -44,6 +44,7 @@ public partial class DocumentEditorViewModel : ObservableObject
         : "Остальные реквизиты необязательны.");
     public IReadOnlyList<string> NomenclatureCodes => Registration.Codes;
     public bool IsNew => Current is null;
+    public bool ShowWordImport => IsIncoming && IsNew;
     public bool HasRegistration => Current is not null;
     public string BasedOnWarning { get; } = "";
     public bool HasBasedOnWarning => BasedOnWarning.Length > 0;
@@ -80,9 +81,9 @@ public partial class DocumentEditorViewModel : ObservableObject
     public string AttachmentHelp => ViewOnly ? "Здесь показаны вложения оригинала. Для изменения документа откройте его в журнале."
         : Current is null
         ? "Файлы сохранятся вместе с карточкой. До сохранения не перемещайте и не удаляйте исходники." +
-            (PdfAutoFillNotice.Length > 0 ? "\n" + PdfAutoFillNotice : "")
+            (AutoFillNotice.Length > 0 ? "\n" + AutoFillNotice : "")
         : IsDirty ? "Сначала сохраните изменения карточки, затем добавляйте или удаляйте файлы."
-        : "Исходники остаются на месте. Удаление локального вложения не удаляет общую копию.";
+         : "Исходники остаются на месте. Сетевая копия удаляется только по отдельному выбору в окне подтверждения.";
     public bool CanReadAttachment => !IsBusy && Current is not null && SelectedAttachment is { } file && !pendingFiles.ContainsKey(file.Id);
     public bool CanDeleteAttachment => CanEdit && SelectedAttachment is { } file && (pendingFiles.ContainsKey(file.Id) || CanManageFiles);
     public string SelectedAttachmentDetails => SelectedAttachment is { } file
@@ -105,8 +106,14 @@ public partial class DocumentEditorViewModel : ObservableObject
     public ObservableCollection<EmployeeInfo> TransferOptions { get; } = [];
     public ObservableCollection<EmployeeInfo> DeveloperOptions { get; } = [];
     public ObservableCollection<AttachmentInfo> Attachments { get; } = [];
-    private readonly Dictionary<Guid, string> pendingFiles = [];
-    private readonly Dictionary<Guid, FileStream> recognizedPdfs = [];
+    private readonly Dictionary<Guid, (string Path, AttachmentInfo Info)> pendingFiles = [];
+    private readonly Dictionary<Guid, FileStream> recognizedFiles = [];
+    private readonly Dictionary<Guid, Task> wordPreviewReads = [];
+    internal event Action? DraftChanged;
+    internal event Action? BeforeNewSave;
+    internal event Action? RegistrationRejected;
+    internal event Action<Guid, string, long>? IncomingFileStaged;
+    private string[] recoveredPaths = [];
     private bool settingRegistrationNumber;
     private bool registrationNumberEdited;
     private bool findingNumber;
@@ -124,7 +131,7 @@ public partial class DocumentEditorViewModel : ObservableObject
     [ObservableProperty] private string incomingNumber = "";
     [ObservableProperty] private string sender = "";
     [ObservableProperty] private string title = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(AttachmentHelp))] private string pdfAutoFillNotice = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(AttachmentHelp))] private string autoFillNotice = "";
     [ObservableProperty] private string content = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(RegistrationIdentity)), NotifyPropertyChangedFor(nameof(RegistrationNumberHelp))] private string nomenclatureCode = "";
     [ObservableProperty] private string recipient = "";
@@ -200,7 +207,7 @@ public partial class DocumentEditorViewModel : ObservableObject
             var assignment = document?.Employees.SingleOrDefault(a => a.EmployeeId == employee.Id);
             var choice = new AssignmentChoice { Employee = employee, IsSelected = assignment is not null,
                 TransferDate = assignment is null ? DateTime.Today : assignment.TransferDate?.ToDateTime(TimeOnly.MinValue) };
-            choice.PropertyChanged += (_, _) => IsDirty = true;
+            choice.PropertyChanged += (_, _) => MarkDraftChanged();
             Employees.Add(choice);
         }
         if (skipped.Count > 0)
@@ -212,7 +219,7 @@ public partial class DocumentEditorViewModel : ObservableObject
             if (e.PropertyName is nameof(RegistrationDate) or nameof(IncomingDate) or nameof(IncomingNumber) or nameof(Sender) or nameof(Title) or nameof(Content)
                 or nameof(NomenclatureCode) or nameof(Recipient) or nameof(Executor) or nameof(MemoType) or nameof(Author)
                 or nameof(TransferredToEmployee) or nameof(TransferredToText) or nameof(PaymentRecipient) or nameof(AmountText)
-                or nameof(DeveloperEmployee) or nameof(DeveloperText)) IsDirty = true;
+                or nameof(DeveloperEmployee) or nameof(DeveloperText)) MarkDraftChanged();
         };
         IsDirty = createBasedOn;
         if (Current is null) RegistrationSuggestionTask = RefreshRegistrationSuggestion();
@@ -221,7 +228,7 @@ public partial class DocumentEditorViewModel : ObservableObject
     private void AddTripChoice(BusinessTrip trip)
     {
         var choice = new TripChoice(tripStaff, trip);
-        choice.PropertyChanged += (_, _) => IsDirty = true;
+        choice.PropertyChanged += (_, _) => MarkDraftChanged();
         Trips.Add(choice);
     }
 
@@ -229,13 +236,13 @@ public partial class DocumentEditorViewModel : ObservableObject
     private void AddTrip()
     {
         if (!IsTripOrder) return;
-        AddTripChoice(new()); IsDirty = true;
+        AddTripChoice(new()); MarkDraftChanged();
     }
 
     [RelayCommand(CanExecute = nameof(CanEdit))]
     private void RemoveTrip(TripChoice? trip)
     {
-        if (trip is not null && Trips.Remove(trip)) IsDirty = true;
+        if (trip is not null && Trips.Remove(trip)) MarkDraftChanged();
     }
 
     partial void OnRegistrationNumberTextChanged(string value)
@@ -244,7 +251,7 @@ public partial class DocumentEditorViewModel : ObservableObject
         registrationNumberEdited = true;
         numberEdits++;
         RegistrationNumberError = null;
-        IsDirty = true;
+        MarkDraftChanged();
         OnPropertyChanged(nameof(RegistrationNumberHelp));
     }
 
@@ -323,77 +330,138 @@ public partial class DocumentEditorViewModel : ObservableObject
     internal Task AddNewCardFiles(string[] paths) => Work(async () =>
     {
         if (!IsNew || ViewOnly) return;
-        PdfAutoFillNotice = "";
+        AutoFillNotice = "";
         foreach (var path in paths) StageFile(path);
         if (!IsIncoming || (!string.IsNullOrWhiteSpace(Sender) && !string.IsNullOrWhiteSpace(Title))) return;
-        // shortcut: only one PDF per selection; for batches, choose the source explicitly in the PDF dialog.
-        if (paths.Where(path => Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-            .Take(2).ToArray() is not [var pdf]) return;
+        // shortcut: one supported source per selection, so a batch cannot pick an arbitrary document.
+        if (paths.Where(path => Path.GetExtension(path).ToLowerInvariant() is ".pdf" or ".doc" or ".docx")
+            .Take(2).ToArray() is not [var source]) return;
 
         // Staging deduplicates case-insensitively; never recognize a differently spelled source for that entry.
-        var id = pendingFiles.FirstOrDefault(file => StringComparer.Ordinal.Equals(file.Value, pdf)).Key;
+        var id = pendingFiles.FirstOrDefault(file => StringComparer.Ordinal.Equals(file.Value.Path, source)).Key;
         // Re-selecting the path must not replace fields from the already pinned bytes.
-        if (id == Guid.Empty || recognizedPdfs.ContainsKey(id)) return;
+        if (id == Guid.Empty || recognizedFiles.ContainsKey(id)) return;
+        var isPdf = Path.GetExtension(source).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+        var format = isPdf ? "PDF" : "Word";
+        var timeout = TimeSpan.FromSeconds(15);
         FileStream? opened = null;
-        PdfAutoFillNotice = "Распознаём первую страницу PDF…";
+        AutoFillNotice = isPdf ? "Распознаём первую страницу PDF…" : "Читаем начало файла Word…";
         try
         {
-            var (suggestions, input) = await PdfImport.ReadAutomaticAsync(pdf, TimeSpan.FromSeconds(15),
-                needSender: string.IsNullOrWhiteSpace(Sender), needTitle: string.IsNullOrWhiteSpace(Title));
+            var (foundSender, foundTitle, input) = isPdf ? await ReadPdf() : await WordImport.ReadAutomaticAsync(source, timeout);
             opened = input;
-            var sender = string.IsNullOrWhiteSpace(Sender) ? suggestions.Sender : null;
-            var title = string.IsNullOrWhiteSpace(Title) ? suggestions.Title : null;
+            var sender = string.IsNullOrWhiteSpace(Sender) ? foundSender : null;
+            var title = string.IsNullOrWhiteSpace(Title) ? foundTitle : null;
             if (sender is null && title is null)
             {
-                PdfAutoFillNotice = "Не удалось заполнить пустые поля из PDF. Укажите значения вручную или через «Реквизиты из PDF…».";
+                AutoFillNotice = isPdf
+                    ? "Не удалось заполнить пустые поля из PDF. Укажите значения вручную или через «Реквизиты из PDF…»."
+                    : "В начале файла Word не найдено однозначных реквизитов. Укажите значения вручную.";
                 return;
             }
 
             // Save the bytes we recognized, not whatever is at the source path later.
-            recognizedPdfs.Add(id, input);
+            recognizedFiles.Add(id, input);
             opened = null;
             Sender = sender ?? Sender;
             Title = title ?? Title;
-            PdfAutoFillNotice = "Из PDF заполнены реквизиты. Проверьте отправителя и название на вкладке «Реквизиты».";
+            AutoFillNotice = $"Из {format} заполнены реквизиты. Проверьте отправителя и название на вкладке «Реквизиты».";
         }
         catch (TimeoutException)
         {
-            PdfAutoFillNotice = "Распознавание не завершилось за 15 секунд. Файл добавлен; заполните реквизиты вручную.";
+            AutoFillNotice = "Обработка не завершилась за 15 секунд. Файл добавлен; заполните реквизиты вручную.";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
-            PdfAutoFillNotice = "Не удалось распознать PDF. Файл добавлен; заполните реквизиты вручную.";
+            AutoFillNotice = $"Не удалось {(isPdf ? "распознать PDF" : "прочитать файл Word")}. Файл добавлен; заполните реквизиты вручную.";
         }
         finally { opened?.Dispose(); }
+
+        async Task<(string? Sender, string? Title, FileStream Input)> ReadPdf()
+        {
+            var (suggestions, input) = await PdfImport.ReadAutomaticAsync(source, timeout,
+                needSender: string.IsNullOrWhiteSpace(Sender), needTitle: string.IsNullOrWhiteSpace(Title));
+            return (suggestions.Sender, suggestions.Title, input);
+        }
     });
 
     internal void StageFile(string path)
     {
-        if (pendingFiles.Values.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
-        var info = new FileInfo(path);
+        if (HasStagedFile(path)) return;
+        StageFile(path, new FileInfo(path).Length);
+    }
+
+    private Guid StageFile(string path, long length)
+    {
         var id = Guid.NewGuid();
-        pendingFiles.Add(id, path);
-        Attachments.Add(new AttachmentInfo(id, info.Name, info.Length, DateTimeOffset.Now));
-        IsDirty = true;
+        var info = new AttachmentInfo(id, Path.GetFileName(path), length, DateTimeOffset.Now);
+        pendingFiles.Add(id, (path, info));
+        Attachments.Add(info);
+        recoveredPaths = recoveredPaths.Where(previous => !StringComparer.Ordinal.Equals(path, previous)).ToArray();
+        MarkDraftChanged();
+        if (IsNew && IsIncoming) IncomingFileStaged?.Invoke(id, path, length);
+        return id;
+    }
+
+    internal bool IsStaged(Guid id) => pendingFiles.ContainsKey(id);
+
+    internal bool HasStagedFile(string path) => pendingFiles.Values.Any(file => StringComparer.OrdinalIgnoreCase.Equals(file.Path, path));
+
+    internal string? StagedWordPath(AttachmentInfo file) =>
+        CanEdit && ShowWordImport && Path.GetExtension(file.FileName).ToLowerInvariant() is ".doc" or ".docx"
+            ? pendingFiles.GetValueOrDefault(file.Id).Path : null;
+
+    internal Task<(string Text, FileStream? Input)> ReadWordPreview(string path)
+    {
+        var (id, (staged, _)) = pendingFiles.FirstOrDefault(file => StringComparer.OrdinalIgnoreCase.Equals(file.Value.Path, path));
+        if (staged is not null && !StringComparer.Ordinal.Equals(path, staged))
+            throw new InvalidOperationException("Этот путь совпадает с путём вложения без учёта регистра. Откройте реквизиты из строки вложения.");
+        if (wordPreviewReads.TryGetValue(id, out var previous) && !previous.IsCompleted)
+            throw new InvalidOperationException("Чтение этого вложения ещё не завершилось.");
+        recognizedFiles.TryGetValue(id, out var pinned);
+        var (result, worker) = WordImport.OpenPreview(path, TimeSpan.FromSeconds(15), pinned?.SafeFileHandle);
+        if (pinned is not null) wordPreviewReads[id] = worker;
+        return result;
+    }
+
+    internal bool KeepWordPreviewFile(string path, FileStream input, bool attach)
+    {
+        if (!CanEdit || !ShowWordImport) return false;
+        var (id, (staged, _)) = pendingFiles.FirstOrDefault(file => StringComparer.OrdinalIgnoreCase.Equals(file.Value.Path, path));
+        if (staged is not null)
+        {
+            if (!StringComparer.Ordinal.Equals(path, staged) || recognizedFiles.ContainsKey(id)) return false;
+        }
+        else
+        {
+            if (!attach) return false;
+            id = StageFile(path, input.Length);
+        }
+        recognizedFiles.Add(id, input);
+        return true;
     }
 
     internal bool RemoveStagedFile(AttachmentInfo file)
     {
         if (!pendingFiles.Remove(file.Id)) return false;
-        ReleaseRecognizedPdf(file.Id);
+        ReleaseRecognizedFile(file.Id);
         Attachments.Remove(file);
+        if (IsNew) MarkDraftChanged();
         return true;
     }
 
-    private void ReleaseRecognizedPdf(Guid id)
+    private void ReleaseRecognizedFile(Guid id)
     {
-        if (recognizedPdfs.Remove(id, out var input)) input.Dispose();
+        wordPreviewReads.Remove(id, out var reading);
+        if (!recognizedFiles.Remove(id, out var input)) return;
+        if (reading is null || reading.IsCompleted) input.Dispose();
+        else _ = reading.ContinueWith(_ => input.Dispose(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    internal void ReleaseRecognizedPdfs()
+    internal void ReleaseRecognizedFiles()
     {
-        foreach (var input in recognizedPdfs.Values) input.Dispose();
-        recognizedPdfs.Clear();
+        foreach (var id in recognizedFiles.Keys.ToArray()) ReleaseRecognizedFile(id);
     }
 
     internal void ApplyPdfSuggestions(PdfSuggestions suggestions, bool replaceFilled = false)
@@ -416,6 +484,13 @@ public partial class DocumentEditorViewModel : ObservableObject
         if (!CanEdit || !IsMail || selection is null) return;
         if (Current is null) StageFile(path);
         ApplyPdfSuggestions(selection, replaceFilled);
+    }
+
+    internal void ApplyWordSuggestions(string sender, string title, bool replaceFilled)
+    {
+        if (!CanEdit || !ShowWordImport) return;
+        if (sender.Length is > 0 and <= 500 && (replaceFilled || string.IsNullOrWhiteSpace(Sender))) Sender = sender;
+        if (title.Length is > 0 and <= 500 && (replaceFilled || string.IsNullOrWhiteSpace(Title))) Title = title;
     }
 
     internal DocumentWrite ReadForm()
@@ -449,36 +524,89 @@ public partial class DocumentEditorViewModel : ObservableObject
         return value;
     }
 
+    private void MarkDraftChanged()
+    {
+        IsDirty = true;
+        if (IsNew) DraftChanged?.Invoke();
+    }
+
+    internal DraftState CaptureDraft(bool interrupted) => new(IsOutgoing, IsMemo, IsOrder, IsTripOrder,
+        RegistrationNumberText, RegistrationDate, IncomingDate, IncomingNumber, Sender, Title, Content,
+        NomenclatureCode, Recipient, Executor, DeveloperEmployee?.Id, DeveloperText, MemoType, Author?.Id,
+        TransferredToEmployee?.Id, TransferredToText, PaymentRecipient, AmountText,
+        Employees.Where(e => e.IsSelected).Select(e => new DraftAssignment(e.Employee.Id, e.TransferDate)).ToArray(),
+        Trips.Select(t => t.Read()).ToArray(), pendingFiles.Values.Select(f => f.Path).Concat(recoveredPaths).ToArray(), interrupted);
+
+    internal void RestoreDraft(DraftState draft)
+    {
+        if (!IsNew || draft.SaveInterrupted != ViewOnly ||
+            (IsOutgoing, IsMemo, IsOrder, IsTripOrder) != (draft.Outgoing, draft.Memo, draft.Order, draft.TripOrder))
+            throw new InvalidOperationException("Этот черновик нельзя открыть для регистрации.");
+        RegistrationDate = draft.RegistrationDate;
+        numberRequest++;
+        RegistrationSuggestionTask = Task.CompletedTask;
+        findingNumber = false;
+        suggestedNumber = null; suggestionError = null;
+        registrationNumberEdited = true;
+        SetRegistrationNumber(draft.Number);
+        OnPropertyChanged(nameof(RegistrationNumberHelp));
+        IncomingDate = draft.IncomingDate; IncomingNumber = draft.IncomingNumber ?? "";
+        Sender = draft.Sender ?? ""; Title = draft.Title ?? ""; Content = draft.Content ?? "";
+        NomenclatureCode = draft.Nomenclature ?? ""; Recipient = draft.Recipient ?? ""; Executor = draft.Executor ?? "";
+        DeveloperEmployee = DeveloperOptions.FirstOrDefault(e => e.Id == draft.DeveloperId);
+        DeveloperText = draft.Developer ?? "";
+        MemoType = draft.MemoType ?? "payment";
+        Author = AuthorOptions.FirstOrDefault(e => e.Id == draft.AuthorId);
+        TransferredToEmployee = TransferOptions.FirstOrDefault(e => e.Id == draft.TransferredToId);
+        TransferredToText = draft.TransferredTo ?? "";
+        PaymentRecipient = draft.PaymentRecipient ?? ""; AmountText = draft.Amount ?? "";
+        foreach (var choice in Employees)
+            if (draft.Assignments.FirstOrDefault(e => e?.EmployeeId == choice.Employee.Id) is { } assignment)
+            {
+                choice.IsSelected = true;
+                choice.TransferDate = assignment.Date;
+            }
+        Trips.Clear();
+        foreach (var trip in draft.Trips)
+            if (trip is not null) AddTripChoice(trip);
+        recoveredPaths = draft.Paths.Where(path => !string.IsNullOrWhiteSpace(path)).ToArray();
+        if (ViewOnly) IsDirty = false;
+        else MarkDraftChanged();
+    }
+
     [RelayCommand(CanExecute = nameof(CanSave))]
-    private Task SaveAsync() => Work(async () =>
+    private Task SaveAsync() => !CanSave ? Task.CompletedTask : Work(async () =>
     {
         await RegistrationSuggestionTask;
         RegistrationNumberError = null;
         var value = ReadForm();
+        if (IsNew) BeforeNewSave?.Invoke();
         try { Apply(await Journal.Save(Current?.Id, value)); }
-        catch (ApiError ex) when (Current is null && ex.Status == 409)
+        catch (ApiError ex) when (Current is null && ex.Status is 400 or 409)
         {
+            RegistrationRejected?.Invoke();
+            if (ex.Status != 409) throw;
             RegistrationNumberError = ex.Message;
             return; // Keep the exact draft, including staged files, until an explicit retry/change.
         }
         IsDirty = pendingFiles.Count > 0;
-        foreach (var (id, path) in pendingFiles.ToArray())
+        foreach (var (id, (path, info)) in pendingFiles.ToArray())
         {
             try
             {
-                if (recognizedPdfs.TryGetValue(id, out var input))
+                if (recognizedFiles.TryGetValue(id, out var input))
                 {
                     input.Position = 0;
-                    await Journal.Upload(Current!.Id, Current.Version, Path.GetFileName(path), input);
+                    await Journal.Upload(Current!.Id, Current.Version, info.FileName, input);
                 }
                 else await Journal.Upload(Current!.Id, Current.Version, path);
             }
             catch (Exception uploadError)
             {
-                throw new InvalidOperationException($"Карточка уже сохранена, но не удалось прикрепить «{Path.GetFileName(path)}». Не закрывайте окно: проверьте исходный файл и снова нажмите «Сохранить карточку». {uploadError.Message}", uploadError);
+                throw new InvalidOperationException($"Карточка уже сохранена, но не удалось прикрепить «{info.FileName}». Не закрывайте окно: проверьте исходный файл и снова нажмите «Сохранить карточку». {uploadError.Message}", uploadError);
             }
             pendingFiles.Remove(id);
-            ReleaseRecognizedPdf(id);
+            ReleaseRecognizedFile(id);
             Apply(await Journal.GetDocument(Current.Id));
         }
         IsDirty = false;
@@ -516,15 +644,14 @@ public partial class DocumentEditorViewModel : ObservableObject
         IsDirty = dirty;
         Attachments.Clear();
         foreach (var file in document.Attachments) Attachments.Add(file);
-        foreach (var (id, path) in pendingFiles)
-            Attachments.Add(new AttachmentInfo(id, Path.GetFileName(path), File.Exists(path) ? new FileInfo(path).Length : 0, DateTimeOffset.Now));
+        foreach (var (_, info) in pendingFiles.Values) Attachments.Add(info);
         OnPropertyChanged(nameof(RegistrationIdentity)); OnPropertyChanged(nameof(State)); OnPropertyChanged(nameof(CanEdit)); OnPropertyChanged(nameof(IsReadOnly));
         OnPropertyChanged(nameof(CanManageFiles)); OnPropertyChanged(nameof(CanSave)); SaveCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanAddFiles));
         OnPropertyChanged(nameof(CanCopy)); OnPropertyChanged(nameof(CopySummary)); OnPropertyChanged(nameof(CopyAction));
         OnPropertyChanged(nameof(CanMoveFolder)); OnPropertyChanged(nameof(MoveAction));
         OnPropertyChanged(nameof(CanEditRegistrationDate)); OnPropertyChanged(nameof(CanCorrectRegistration));
-        OnPropertyChanged(nameof(IsNew)); OnPropertyChanged(nameof(HasRegistration)); OnPropertyChanged(nameof(RegistrationNumberHelp)); SuggestRegistrationNumberCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(IsNew)); OnPropertyChanged(nameof(ShowWordImport)); OnPropertyChanged(nameof(HasRegistration)); OnPropertyChanged(nameof(RegistrationNumberHelp)); SuggestRegistrationNumberCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CopyNeedsAttention)); OnPropertyChanged(nameof(CopyStatus)); OnPropertyChanged(nameof(AttachmentHelp));
         OnPropertyChanged(nameof(CanReadAttachment)); OnPropertyChanged(nameof(CanDeleteAttachment));
     }
@@ -536,7 +663,8 @@ public partial class DocumentEditorViewModel : ObservableObject
         var selectedId = SelectedAttachment?.Id;
         Current.SharedCopy = document.SharedCopy; Current.Attachments = document.Attachments;
         Attachments.Clear(); foreach (var file in document.Attachments) Attachments.Add(file);
-        SelectedAttachment = document.Attachments.FirstOrDefault(file => file.Id == selectedId);
+        foreach (var (_, info) in pendingFiles.Values) Attachments.Add(info);
+        SelectedAttachment = Attachments.FirstOrDefault(file => file.Id == selectedId);
         OnPropertyChanged(nameof(SelectedAttachmentDetails));
         OnPropertyChanged(nameof(CopySummary)); OnPropertyChanged(nameof(CopyAction)); OnPropertyChanged(nameof(CanCopy));
         OnPropertyChanged(nameof(CanMoveFolder)); OnPropertyChanged(nameof(MoveAction)); OnPropertyChanged(nameof(CanCorrectRegistration));

@@ -10,6 +10,15 @@ internal sealed class ClientDatabase : IDisposable
     public LocalJournal Journal { get; }
     public IConfiguration Configuration { get; }
 
+    internal static string CreatePrivateTestProfile()
+    {
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Journal-Privacy-Tests-" + Guid.NewGuid().ToString("N"));
+        if (Directory.Exists(path)) throw new IOException("Test profile already exists.");
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
     public ClientDatabase()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

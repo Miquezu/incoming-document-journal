@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Journal.Client;
 using Journal.Contracts;
+using SkiaSharp;
 using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Writer;
@@ -89,7 +90,7 @@ public class PdfImportTests
             }
             using var writable = File.OpenWrite(pdf);
         }
-        finally { editor.ReleaseRecognizedPdfs(); }
+        finally { editor.ReleaseRecognizedFiles(); }
     }
 
     [Fact]
@@ -108,7 +109,7 @@ public class PdfImportTests
         await editor.AddNewCardFiles([broken]);
         Assert.Equal(3, editor.Attachments.Count);
         Assert.Empty(editor.Title);
-        Assert.Contains("Не удалось распознать PDF", editor.PdfAutoFillNotice);
+        Assert.Contains("Не удалось распознать PDF", editor.AutoFillNotice);
 
         try
         {
@@ -117,7 +118,7 @@ public class PdfImportTests
             Assert.Equal("Вручную", editor.Sender);
             Assert.Equal("О согласовании проекта", editor.Title);
         }
-        finally { editor.ReleaseRecognizedPdfs(); }
+        finally { editor.ReleaseRecognizedFiles(); }
 
         var outgoing = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true);
         await outgoing.AddNewCardFiles([first]);
@@ -140,9 +141,9 @@ public class PdfImportTests
             Assert.Equal(Path.GetFileName(source), Assert.Single(editor.Attachments).FileName);
             Assert.Empty(editor.Sender);
             Assert.Empty(editor.Title);
-            Assert.Empty(editor.PdfAutoFillNotice);
+            Assert.Empty(editor.AutoFillNotice);
         }
-        finally { editor.ReleaseRecognizedPdfs(); }
+        finally { editor.ReleaseRecognizedFiles(); }
     }
 
     private static PdfTextLine Line(string text, double top, double left = .1, double confidence = 1) => new(text, left, top, .02, confidence, .3);
@@ -332,10 +333,62 @@ public class PdfImportTests
         Assert.Null(PdfSuggestionParser.Suggest(heading.Where(l => l.Left > .5), false, autoFill: true).Sender);
         Assert.Null(PdfSuggestionParser.Suggest(heading[..^1], false, autoFill: true).Sender);
         Assert.Null(PdfSuggestionParser.Suggest(heading.Where((_, i) => i != 2), false, autoFill: true).Sender);
+        Assert.Equal("МИНИСТЕРСТВО АРХИТЕКТУРЫ И СТРОИТЕЛЬСТВА РЕСПУБЛИКИ БЕЛАРУСЬ",
+            PdfSuggestionParser.Suggest([.. heading, Line("«ДИРЕКЦИЯ «ПРИМЕР»", .15, .65)], false, autoFill: true).Sender);
 
         PdfTextLine[] subordinate = [.. heading, Line("ДЗЯРЖАЎНАЯ ЎСТАНОВА", .12, .14),
             Line("ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ", .12, .60), Line("«ПРЫКЛАД»", .15, .20), Line("«ПРИМЕР»", .15, .65)];
         Assert.Equal("«ПРИМЕР»", PdfSuggestionParser.Suggest(subordinate, false, autoFill: true).Sender);
+    }
+
+    [Fact]
+    public void Automatic_sender_uses_matching_contacts_to_confirm_a_partial_bilingual_heading()
+    {
+        PdfTextLine[] rows = [
+            Line("КІРАЎНІЦТВА СПРАВАМІ", .05, .16), Line("УПРАВЛЕНИЕ ДЕЛАМИ", .052, .65),
+            Line("ПРЕЗИДЕНТА", .072, .70),
+            Line("РЭСПУБЛІКІ БЕЛАРУСЬ", .088, .17), Line("РЕСПУБЛИКИ БЕЛАРУСЬ", .09, .64),
+            Line("E-mail: office@example.org", .145, .22), Line("office@EXAMPLE.ORG", .146, .70)
+        ];
+        string? Sender(IEnumerable<PdfTextLine> input) => PdfSuggestionParser.Suggest(input, false, autoFill: true).Sender;
+        Assert.Equal("УПРАВЛЕНИЕ ДЕЛАМИ ПРЕЗИДЕНТА РЕСПУБЛИКИ БЕЛАРУСЬ", Sender(rows));
+        Assert.Null(Sender(rows[..^1]));
+        Assert.Null(Sender([.. rows[..^1], rows[^1] with { Text = "other@example.org" }]));
+        Assert.Null(Sender([.. rows[..^1], rows[^1] with { Confidence = .79 }]));
+        Assert.Null(Sender([.. rows[..^2], rows[^2] with { Top = .130 }, rows[^1], Line("other@example.org", .146, .22)]));
+        Assert.Null(Sender([.. rows, Line("office@example.org", .15, .65)]));
+        Assert.Null(Sender([.. rows[..^1], rows[^1] with { Text = "office@example.org; other@example.org" }]));
+        Assert.Null(Sender([.. rows[..^1], rows[^1] with { Top = .17 }]));
+        Assert.Null(Sender(rows.Where(l => l.Left >= .5)));
+        Assert.Null(Sender([.. rows, Line("ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ", .107, .62)]));
+        Assert.Null(Sender([.. rows, Line("«ДИРЕКЦИЯ «ПРИМЕР»", .13, .65)]));
+        Assert.Null(Sender([.. rows, Line("ООО «ДРУГОЙ»", .22)]));
+        Assert.Null(PdfSuggestionParser.Suggest(rows, false).Sender);
+    }
+
+    [Fact]
+    public void Automatic_sender_reads_nested_name_only_in_a_corroborated_subordinate_block()
+    {
+        const string name = "«ДИРЕКЦИЯ КОМПЛЕКСА «ПРИМЕР»";
+        PdfTextLine[] rows = [
+            Line("КІРАЎНІЦТВА СПРАВАМІ ПРЭЗІДЭНТА", .055, .13),
+            Line("УПРАВЛЕНИЕ ДЕЛАМИ ПРЕЗИДЕНТА", .06, .63),
+            Line("РЭСПУБЛІКІ БЕЛАРУСЬ", .071, .18), Line("РЕСПУБЛИКИ БЕЛАРУСЬ", .073, .67),
+            Line("ДЗЯРЖАЎНАЯ ЎСТАНОВА", .095, .125), Line("ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ", .099, .60),
+            Line("«ДЫРЭКЦЫЯ КОМПЛЕКСУ«ПРЫКЛАД»", .112, .14), Line(name, .115, .65) with { Width = .24 }
+        ];
+        string? Sender(IEnumerable<PdfTextLine> input) => PdfSuggestionParser.Suggest(input, false, autoFill: true).Sender;
+        Assert.Equal(name, Sender(rows));
+        Assert.Null(Sender(rows[4..])); // A nested name alone is not evidence that the block is a letterhead.
+        Assert.Null(Sender(rows.Where((_, i) => i != 4)));
+        Assert.Null(Sender([.. rows[..^1], rows[^1] with { Text = name[..^1] }]));
+        Assert.Null(Sender([.. rows[..^1], rows[^1] with { Width = 0 }]));
+        Assert.Null(Sender([.. rows, Line("Кому:", .087, .66)]));
+        Assert.Null(Sender([.. rows, Line("Кому :", .108, .66)]));
+        Assert.Null(Sender([.. rows, Line("УТВЕРЖДАЮ", .087, .66)]));
+        Assert.Null(Sender([.. rows, rows[^1] with { Text = "«ДИРЕКЦИЯ КОМПЛЕКСА «ДРУГОЙ»", Top = .12 }]));
+        Assert.Null(Sender([.. rows, Line("ООО «ДРУГОЙ»", .22)]));
+        Assert.Null(PdfSuggestionParser.Suggest(rows, false).Sender);
     }
 
     [Fact]
@@ -359,6 +412,56 @@ public class PdfImportTests
             Line("проекта договора", .32), Line("На основании решения комиссии", .34), Line("другие сведения", .40)];
         Assert.Equal("О согласовании проекта договора", PdfSuggestionParser.Suggest(lines, false, autoFill: true).Title);
         Assert.Equal("О согласовании", PdfSuggestionParser.Suggest([lines[0], lines[^1]], false, autoFill: true).Title);
+    }
+
+    [Fact]
+    public void Automatic_subject_does_not_skip_an_uncertain_middle_line()
+    {
+        PdfTextLine[] lines = [Line("ООО «ПРИМЕР»", .10), Line("О согласовании", .436),
+            Line("условий нового", .453, confidence: .79), Line("договора поставки", .469)];
+        var automatic = PdfSuggestionParser.Suggest(lines, false, autoFill: true);
+        Assert.Null(automatic.Title);
+        Assert.True(automatic.TitleHasUnreadLine);
+        Assert.Equal("ООО «ПРИМЕР»", automatic.Sender);
+        Assert.False(PdfImport.NeedsFullPass(automatic, needSender: false, needTitle: true));
+        Assert.False(PdfImport.NeedsFullPass(automatic, needSender: true, needTitle: true));
+        Assert.True(PdfImport.NeedsFullPass(automatic with { Sender = null }, needSender: true, needTitle: true));
+        Assert.True(PdfImport.NeedsFullPass(new PdfSuggestions(), needSender: false, needTitle: true));
+        Assert.Equal("О согласовании договора поставки", PdfSuggestionParser.Suggest(lines, false).Title);
+        Assert.Equal("О согласовании договора поставки", PdfSuggestionParser.Suggest(
+            [lines[1], lines[2] with { Left = .55 }, lines[3]], false, autoFill: true).Title);
+        Assert.Equal("О согласовании договора поставки", PdfSuggestionParser.Suggest(
+            [lines[1], lines[2] with { Left = .066, Width = .022 }, lines[3]], false, autoFill: true).Title);
+        Assert.Null(PdfSuggestionParser.Suggest([lines[1], lines[2] with { Left = .10, Width = .03 },
+            lines[3] with { Left = .139 }], false, autoFill: true).Title);
+        Assert.Equal("О согласовании условий нового договора поставки", PdfSuggestionParser.Suggest(
+            [lines[1], lines[2] with { Confidence = .80 }, lines[3]], false, autoFill: true).Title);
+    }
+
+    [Fact]
+    public void Automatic_subject_does_not_join_across_unrecognized_ink_on_the_visible_page()
+    {
+        using var page = new SKBitmap(800, 1200);
+        using var canvas = new SKCanvas(page);
+        using var ink = new SKPaint { Color = SKColors.Black };
+        canvas.Clear(SKColors.White);
+        PdfTextLine[] lines = [Line("О согласовании", .4357, .1367) with { Height = .025, Width = .257 },
+            Line("договора поставки", .4700, .1381) with { Height = .023, Width = .2386 }];
+        string? AutoTitle(PdfTextLine[] subject) => PdfSuggestionParser.Suggest(subject, false, autoFill: true,
+            unreadBetween: (above, below) => PdfImport.HasInkBetween(page, above, below)).Title;
+        canvas.DrawRect(480, 556, 200, 8, ink); // Unrelated column.
+        canvas.DrawRect(112, 556, 192, 3, ink); // Isolated ruled line.
+        Assert.Equal("О согласовании договора поставки", AutoTitle(lines));
+        canvas.Clear(SKColors.White);
+        for (var x = 112; x < 280; x += 16) canvas.DrawRect(x, 556, 10, 3, ink);
+        Assert.Equal("О согласовании договора поставки", AutoTitle(lines));
+        canvas.Clear(SKColors.White);
+        for (var x = 112; x < 280; x += 16) canvas.DrawRect(x, 553, 6, 9, ink);
+        Assert.Null(AutoTitle(lines));
+        canvas.Clear(SKColors.White);
+        for (var x = 110; x < 136; x += 8) canvas.DrawRect(x, 553, 6, 9, ink);
+        Assert.Null(AutoTitle([lines[0], lines[1] with { Left = .175 }]));
+        Assert.Null(AutoTitle([lines[0] with { Text = "О ТЭО", Width = .065 }, lines[1] with { Left = .175 }]));
     }
 
     [Fact]
@@ -714,7 +817,7 @@ public class PdfImportTests
             Assert.Equal("О согласовании проекта", editor.Title);
             Assert.Single(editor.Attachments);
         }
-        finally { editor.ReleaseRecognizedPdfs(); }
+        finally { editor.ReleaseRecognizedFiles(); }
         using var writable = File.OpenWrite(path);
     }
 

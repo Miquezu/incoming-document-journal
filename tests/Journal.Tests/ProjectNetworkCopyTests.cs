@@ -47,6 +47,12 @@ public sealed class ProjectNetworkCopyTests(SqliteFixture fixture)
                 await interval.WaitForNextTickAsync(timeout.Token);
             await upload.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(1, (await journal.ProjectNetworkStatus(project.Id)).Pending);
+            var row = Assert.Single(await journal.ReadNetworkQueue());
+            Assert.True(row.IsProject && row.CanRetry);
+            Assert.Equal(project.Id, row.Id);
+            var warning = await journal.RetryNetworkQueue(row).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains("Другая операция", warning);
+            Assert.Equal(1, (await journal.ProjectNetworkStatus(project.Id)).Pending);
         }
         finally
         {

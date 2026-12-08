@@ -9,7 +9,10 @@ internal sealed record PdfTextLine(string Text, double Left, double Top, double 
 {
     internal Point[]? Outline { get; init; }
 }
-internal sealed record PdfSuggestions(string? Sender = null, string? Title = null, DateOnly? IncomingDate = null, string? IncomingNumber = null);
+internal sealed record PdfSuggestions(string? Sender = null, string? Title = null, DateOnly? IncomingDate = null, string? IncomingNumber = null)
+{
+    internal bool TitleHasUnreadLine { get; init; }
+}
 internal sealed record PdfImportResult(string Text, string Source, PdfSuggestions Suggestions, string Notice)
 {
     internal BitmapSource? PageImage { get; init; }
@@ -154,13 +157,14 @@ internal static class PdfTextSelection
 internal static partial class PdfSuggestionParser
 {
     internal static PdfSuggestions Suggest(IEnumerable<PdfTextLine> input, bool allowTextRequisites, bool autoFill = false,
-        double completeThrough = 1)
+        double completeThrough = 1, Func<PdfTextLine, PdfTextLine, bool>? unreadBetween = null)
     {
         PdfTextLine? Pick(IEnumerable<PdfTextLine> candidates) => !autoFill ? candidates.FirstOrDefault()
             : candidates.Take(2).ToArray() is [var only] ? only : null;
 
-        var lines = input.Select(l => l with { Text = Spaces().Replace(l.Text, " ").Trim() })
-            .Where(l => l.Text.Length is > 2 and <= 500 && l.Confidence >= .80 && (!autoFill || PdfTextSelection.HasBounds(l)))
+        var blocks = autoFill ? input.Where(PdfTextSelection.HasBounds).ToArray() : input;
+        var lines = blocks.Select(l => l with { Text = Spaces().Replace(l.Text, " ").Trim() })
+            .Where(l => l.Text.Length is > 2 and <= 500 && l.Confidence >= .80)
             .OrderBy(l => l.Top).ThenBy(l => l.Left).Take(300).ToArray();
         var quotedHeader = lines.Where(l => l.Top < .2 && l.Left >= .5 && QuotedName().IsMatch(l.Text) && !Addressee().IsMatch(l.Text))
             .Select(right => (Right: right, Pairs: lines.Count(left => left.Left < .5 && Math.Abs(left.Top - right.Top) < .012 && QuotedName().IsMatch(left.Text))))
@@ -175,6 +179,7 @@ internal static partial class PdfSuggestionParser
         var title = Pick(lines.Where(l => l.Top < .65 && l.Left < .5 && (Subject().IsMatch(l.Text) ||
             autoFill && l.Top < .5 && (DocumentHeading().IsMatch(l.Text) && IsCentered(l) || Invitation().IsMatch(l.Text)))));
         var titleText = title?.Text;
+        var titleHasUnreadLine = false;
         if (title is not null)
         {
             // shortcut: at most two aligned continuation lines; arbitrary layouts require manual correction in the preview.
@@ -194,6 +199,19 @@ internal static partial class PdfSuggestionParser
                 // An earlier, taller continuation might have been cut off even though this one is visible.
                 if (completeThrough < 1 && line.Top + maxContinuationHeight >= completeThrough)
                 {
+                    titleText = null;
+                    break;
+                }
+                if (autoFill && Subject().IsMatch(title.Text) &&
+                    (blocks.Any(weak => weak.Confidence < .80 && weak.Text.Trim().Length > 2 &&
+                        Math.Abs(weak.Left - title.Left) <= .04 &&
+                        Math.Min(weak.Left + weak.Width, Math.Min(previous.Left + previous.Width, line.Left + line.Width)) -
+                            Math.Max(weak.Left, Math.Min(previous.Left, line.Left)) >= weak.Width / 2 &&
+                        weak.Top + weak.Height / 2 > previous.Top + previous.Height * .75 &&
+                        weak.Top + weak.Height / 2 < line.Top + line.Height * .25) ||
+                    unreadBetween?.Invoke(previous, line) == true))
+                {
+                    titleHasUnreadLine = true;
                     titleText = null;
                     break;
                 }
@@ -219,41 +237,96 @@ internal static partial class PdfSuggestionParser
                 number = candidates[0].Groups[2].Value;
             }
         }
-        return new(sender?.Text, titleText, date, number);
+        return new(sender?.Text, titleText, date, number) { TitleHasUnreadLine = titleHasUnreadLine };
     }
 
     private static bool IsCentered(PdfTextLine line) => Math.Abs(line.Left + line.Width / 2 - .5) < .10;
 
     private static IEnumerable<PdfTextLine> AgencyHeadings(PdfTextLine[] lines)
     {
-        // shortcut: recognize only these complete bilingual letterheads; an isolated right-column name may be the addressee.
-        foreach (var first in lines.Where(l => l.Top < .14 && l.Left >= .5 && l.Text is "МИНИСТЕРСТВО" or "УПРАВЛЕНИЕ ДЕЛАМИ"))
+        // shortcut: recognize only these corroborated bilingual letterheads; an isolated right-column name may be the addressee.
+        const string administration = "УПРАВЛЕНИЕ ДЕЛАМИ";
+        const string president = "ПРЕЗИДЕНТА";
+        const string country = "РЕСПУБЛИКИ БЕЛАРУСЬ";
+        foreach (var first in lines.Where(l => l.Top < .14 && l.Left >= .5 &&
+            l.Text is "МИНИСТЕРСТВО" or administration or administration + " " + president))
         {
             var ministry = first.Text == "МИНИСТЕРСТВО";
-            var middle = ministry ? "АРХИТЕКТУРЫ И СТРОИТЕЛЬСТВА" : "ПРЕЗИДЕНТА";
+            var combined = first.Text == administration + " " + president;
+            var middle = ministry ? "АРХИТЕКТУРЫ И СТРОИТЕЛЬСТВА" : president;
+            static bool BelarusianPresident(string text) => text.StartsWith("ПРЭЗ", StringComparison.Ordinal) && text.EndsWith("НТА", StringComparison.Ordinal);
+            static bool BelarusianCountry(string text) => text.StartsWith("РЭСПУБЛ", StringComparison.Ordinal) && text.EndsWith(" БЕЛАРУСЬ", StringComparison.Ordinal);
             bool Paired(PdfTextLine right, Func<string, bool> matches) => lines.Any(l => l.Left < .5 &&
                 l.Left + l.Width <= .53 && Math.Abs(l.Top - right.Top) < .018 && matches(l.Text));
             if (!Paired(first, text => ministry
                     ? text.EndsWith("СТЭРСТВА", StringComparison.Ordinal) && text.StartsWith('М')
                     : text.StartsWith('К') && text.Contains("ЎН", StringComparison.Ordinal) &&
-                        text.Contains(" СПРАВАМ", StringComparison.Ordinal))) continue;
+                        text.Contains(" СПРАВАМ", StringComparison.Ordinal) &&
+                        (!combined || BelarusianPresident(text[(text.LastIndexOf(' ') + 1)..])))) continue;
             var right = lines.Where(l => l.Left >= .5 && l.Top > first.Top && l.Top < first.Top + .075).Take(2).ToArray();
-            if (right is not [var second, var third, ..] || second.Text != middle || third.Text != "РЕСПУБЛИКИ БЕЛАРУСЬ" ||
-                !Paired(second, text => ministry
-                    ? text.StartsWith("АРХ", StringComparison.Ordinal) && text.Contains(" БУДА", StringComparison.Ordinal)
-                    : text.StartsWith("ПРЭЗ", StringComparison.Ordinal) && text.EndsWith("НТА", StringComparison.Ordinal)) ||
-                !Paired(third, text => text.StartsWith("РЭСПУБЛ", StringComparison.Ordinal) && text.EndsWith(" БЕЛАРУСЬ", StringComparison.Ordinal))) continue;
-            // A subordinate institution below the agency is the actual sender, not the agency.
-            if (lines.Any(l => l.Top > third.Top && l.Top < .23 && (QuotedName().IsMatch(l.Text) || SubordinateHeading().IsMatch(l.Text))))
+            if (combined)
+            {
+                if (right is [var last, ..] && last.Text == country && Paired(last, BelarusianCountry))
+                    foreach (var name in SubordinateNames(lines, last)) yield return name;
                 continue;
+            }
+            if (right is not [var second, var third] || second.Text != middle || third.Text != country ||
+                !Paired(third, BelarusianCountry)) continue;
+            var middlePaired = Paired(second, text => ministry
+                ? text.StartsWith("АРХ", StringComparison.Ordinal) && text.Contains(" БУДА", StringComparison.Ordinal)
+                : BelarusianPresident(text));
+            // A subordinate institution below the agency is the actual sender, not the agency.
+            var below = lines.Where(l => l.Top > third.Top && l.Top < .23).ToArray();
+            if (below.Any(l => QuotedName().IsMatch(l.Text) || SubordinateHeading().IsMatch(l.Text) ||
+                !middlePaired && NestedQuotedName().IsMatch(l.Text)))
+            {
+                if (middlePaired)
+                    foreach (var name in SubordinateNames(lines, third)) yield return name;
+                continue;
+            }
+            if (!middlePaired)
+            {
+                if (ministry) continue;
+                // Only one aligned contact per column can stand in for the missing Belarusian middle row.
+                var emails = below.Where(l => l.Top < third.Top + .09 && (l.Left >= .5 || l.Left + l.Width <= .53))
+                    .SelectMany(l => EmailAddress().Matches(l.Text).Select(match => (Line: l, match.Value)))
+                    .Take(3).ToArray();
+                if (emails is not [var a, var b] || (a.Line.Left < .5) == (b.Line.Left < .5) ||
+                    Math.Abs(a.Line.Top - b.Line.Top) >= .018 ||
+                    !a.Value.Equals(b.Value, StringComparison.OrdinalIgnoreCase)) continue;
+            }
             yield return first with { Text = $"{first.Text} {second.Text} {third.Text}" };
         }
     }
 
+    private static IEnumerable<PdfTextLine> SubordinateNames(PdfTextLine[] lines, PdfTextLine country)
+    {
+        // shortcut: only a two-column state institution block directly under a known parent can corroborate nested quotes.
+        var band = lines.Where(l => l.Top > country.Top && l.Top < Math.Min(.20, country.Top + .075)).ToArray();
+        foreach (var right in band.Where(l => l.Left >= .5 && l.Text == "ГОСУДАРСТВЕННОЕ УЧРЕЖДЕНИЕ"))
+        foreach (var left in band.Where(l => l.Left < .5 && l.Left + l.Width <= .53 && l.Text == "ДЗЯРЖАЎНАЯ ЎСТАНОВА" &&
+            Math.Abs(l.Top - right.Top) < .018))
+        foreach (var name in band.Where(l => l.Left >= .5 && Follows(l, right) && NestedQuotedName().IsMatch(l.Text)))
+        {
+            if (lines.Any(l => l.Left >= .5 && l.Top <= name.Top && (Addressee().IsMatch(l.Text) || RecipientOrApprovalLabel().IsMatch(l.Text))))
+                continue;
+            foreach (var translation in band.Where(l => l.Left < .5 && l.Left + l.Width <= .53 && Follows(l, left) &&
+                Math.Abs(l.Top - name.Top) < .012 && NestedQuotedName().IsMatch(l.Text)))
+                yield return name;
+        }
+
+        static bool Follows(PdfTextLine name, PdfTextLine designation) =>
+            name.Top > designation.Top && name.Top - designation.Top <= .032 &&
+            Math.Abs(name.Left + name.Width / 2 - designation.Left - designation.Width / 2) <= .045;
+    }
+
     [GeneratedRegex(@"\s+", RegexOptions.NonBacktracking)] private static partial Regex Spaces();
     [GeneratedRegex(@"^[«<""\u201c][А-Яа-яЁёІіЎўA-Za-z][^«»<>""\u201c\u201d]{2,100}[»>""\u201d]$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex QuotedName();
+    [GeneratedRegex(@"^«\p{L}[^«»<>""“”]{1,60}«\p{L}[^«»<>""“”]{1,60}»»?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex NestedQuotedName();
+    [GeneratedRegex(@"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex EmailAddress();
     [GeneratedRegex(@"\b(?:ООО|ОАО|ЗАО|ПАО|УП|ГУ|ГБУ|МИНИСТЕРСТВО|КОМИТЕТ|УПРАВЛЕНИЕ|АДМИНИСТРАЦИЯ|ОБЩЕСТВО|ПРЕДПРИЯТИЕ|ПАЛАТА|ОРГАНИЗАЦИЯ)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex Organisation();
     [GeneratedRegex(@"(?:Директору|Руководителю|Председателю|Начальнику|Уважаем|Кому:)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex Addressee();
+    [GeneratedRegex(@"^(?:УТВЕРЖДАЮ\b|Кому\s*:)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex RecipientOrApprovalLabel();
     [GeneratedRegex(@"^(?:О|Об|Касательно)\s+[А-Яа-яЁё]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex Subject();
     [GeneratedRegex(@"^(?:ТЕХНИЧЕСКОЕ ЗАДАНИЕ|ПОВЕСТКА(?: ДНЯ)?|ПЛАН МЕРОПРИЯТИЙ)$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex DocumentHeading();
     [GeneratedRegex(@"^Приглашение к участию\b", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)] private static partial Regex Invitation();

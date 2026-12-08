@@ -104,7 +104,9 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         NotifyPropertyChangedFor(nameof(TitleLabel))] private bool isTripOrder;
     public bool IsIdle => !IsBusy;
     [ObservableProperty] private string status = "Готово";
+    [ObservableProperty] private string pageStatus = "";
     [ObservableProperty] private string auditStatus = "";
+    [ObservableProperty] private string auditPageStatus = "";
     [ObservableProperty] private string auditScope = "Документ и период (UTC)";
     [ObservableProperty] private DocumentRow? selectedDocument;
     [ObservableProperty] private EmployeeInfo? selectedStaff;
@@ -241,7 +243,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         OnPropertyChanged(nameof(AppliedFilter));
         OnPropertyChanged(nameof(HasPendingFilters)); OnPropertyChanged(nameof(FilterButtonText));
         OnPropertyChanged(nameof(AppliedSearchSummary)); OnPropertyChanged(nameof(AppliedFilterSummary)); OnPropertyChanged(nameof(EmptySearchMessage));
-        Status = $"Найдено: {result.Total} · Страница {f.Page} из {Math.Max(1, (long)Math.Ceiling((double)result.Total / f.PageSize))}";
+        Status = $"Найдено: {result.Total}";
+        PageStatus = $"Страница {f.Page} из {Math.Max(1, (long)Math.Ceiling((double)result.Total / f.PageSize))}";
     }
 
     [RelayCommand] private Task SearchAsync() => Work(() => SearchCore(BuildFilter(), applyDraft: true));
@@ -327,7 +330,8 @@ public partial class MainViewModel(LocalJournal journal) : ObservableObject
         foreach (var row in result.Items) History.Add(row);
         auditTotal = result.Total;
         AuditScope = $"Документ и период (UTC) · {(id.HasValue ? "один документ" : "все документы")}" + (AuditFrom.HasValue || AuditTo.HasValue ? " · задан период" : "");
-        AuditStatus = $"Событий: {result.Total}. Страница {auditPage} из {Math.Max(1, (long)Math.Ceiling(result.Total / 50.0))}. Даты фильтра — UTC.";
+        AuditStatus = $"Событий: {result.Total}";
+        AuditPageStatus = $"Страница {auditPage} из {Math.Max(1, (long)Math.Ceiling(result.Total / 50.0))}";
     }
 
     public Task ShowDocumentHistory(Guid id)

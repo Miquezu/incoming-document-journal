@@ -142,6 +142,7 @@ internal static class PdfImport
             advice = "Попробуйте другой PDF. Если ошибка повторяется, сообщите код ошибки.";
             CheckDeadline(remaining());
             const string source = "Локальный RapidOCR первой страницы (PP-OCRv5 Cyrillic)";
+            var titleVetoed = false;
             if (autoFill && image.Height >= 3)
             {
                 using var crop = new SKBitmap();
@@ -151,11 +152,11 @@ internal static class PdfImport
                     var started = Stopwatch.GetTimestamp();
                     var completeThrough = (double)cropHeight / image.Height - .012;
                     var lines = Detect(ocr, crop, image.Height, 1600).Where(line => line.Top + line.Height < completeThrough);
-                    var upper = Result(lines, source, allowTextRequisites: false, autoFill: true, completeThrough);
+                    var upper = Result(lines, source, allowTextRequisites: false, autoFill: true, completeThrough, needTitle ? image : null);
                     var elapsed = Stopwatch.GetElapsedTime(started);
+                    titleVetoed = upper.Suggestions.TitleHasUnreadLine;
                     // shortcut: a full pass is uninterruptible; only risk a retry with no usable result and a conservative reserve.
-                    if (needSender && upper.Suggestions.Sender is not null || needTitle && upper.Suggestions.Title is not null ||
-                        remaining() < FullPassReserve(elapsed))
+                    if (!NeedsFullPass(upper.Suggestions, needSender, needTitle) || remaining() < FullPassReserve(elapsed))
                         return upper;
                 }
             }
@@ -164,7 +165,10 @@ internal static class PdfImport
             var ocrLines = Detect(ocr, image, image.Height, autoFill ? 1600 : 2000).ToArray();
             var reliableOcrCoordinates = pageImage is null || pageImage.PixelWidth == image.Width && pageImage.PixelHeight == image.Height &&
                 ocrLines.All(PdfTextSelection.HasBounds);
-            var recognizedPage = Result(ocrLines, source, false, autoFill);
+            var recognizedPage = Result(ocrLines, source, false, autoFill, visiblePage: autoFill && needTitle && !titleVetoed ? image : null);
+            // A second pass may miss the evidence that ruled out the title.
+            if (titleVetoed)
+                recognizedPage = recognizedPage with { Suggestions = recognizedPage.Suggestions with { Title = null, TitleHasUnreadLine = true } };
             return pageImage is null ? recognizedPage : WithPreview(recognizedPage, pageImage, reliableOcrCoordinates);
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or TimeoutException))
@@ -177,6 +181,43 @@ internal static class PdfImport
 
     internal static TimeSpan FullPassReserve(TimeSpan upperPass) =>
         TimeSpan.FromSeconds(Math.Max(6, upperPass.TotalSeconds * 2));
+
+    internal static bool NeedsFullPass(PdfSuggestions upper, bool needSender, bool needTitle) =>
+        (needSender || needTitle && !upper.TitleHasUnreadLine) &&
+        !(needSender && upper.Sender is not null || needTitle && upper.Title is not null);
+
+    internal static bool HasInkBetween(SKBitmap page, PdfTextLine above, PdfTextLine below)
+    {
+        var left = (int)Math.Ceiling(Math.Min(above.Left, below.Left) * page.Width);
+        var right = (int)Math.Floor(Math.Min(above.Left + above.Width, below.Left + below.Width) * page.Width);
+        var top = (int)Math.Ceiling((above.Top + above.Height) * page.Height) + 1;
+        var bottom = (int)Math.Floor(below.Top * page.Height) - 1;
+        if (right - left < 24) return false;
+        // shortcut: detect a band of visible dark ink only; pale, skewed or overlapping rows may need manual review.
+        var minRows = Math.Max(4, (int)Math.Ceiling(page.Height * .0015));
+        var overlap = right - (int)Math.Ceiling(Math.Max(above.Left, below.Left) * page.Width);
+        var minDark = Math.Max(6, (int)Math.Ceiling(overlap * .12));
+        for (int y = top, streak = 0; y < bottom; y++)
+        {
+            var dark = 0;
+            var runs = 0;
+            var gap = 2;
+            for (int x = left; x < right && (dark < minDark || runs < 3); x++)
+            {
+                var pixel = page.GetPixel(x, y);
+                if (pixel.Alpha >= 128 && pixel.Red < 128 && pixel.Green < 128 && pixel.Blue < 128)
+                {
+                    if (gap >= 2) runs++;
+                    gap = 0;
+                    dark++;
+                }
+                else gap++;
+            }
+            streak = dark >= minDark && runs >= 3 ? streak + 1 : 0;
+            if (streak >= minRows) return true;
+        }
+        return false;
+    }
 
     private static RapidOcr LoadModels()
     {
@@ -256,12 +297,13 @@ internal static class PdfImport
     };
 
     private static PdfImportResult Result(IEnumerable<PdfTextLine> input, string source, bool allowTextRequisites, bool autoFill,
-        double completeThrough = 1)
+        double completeThrough = 1, SKBitmap? visiblePage = null)
     {
         var lines = input.OrderBy(l => l.Top).ThenBy(l => l.Left).Take(1000).ToArray();
         var text = string.Join(Environment.NewLine, lines.Select(l => l.Text.Trim()));
         if (text.Length > 30_000) text = text[..30_000];
-        return new(text, source, PdfSuggestionParser.Suggest(lines, allowTextRequisites, autoFill, completeThrough),
+        return new(text, source, PdfSuggestionParser.Suggest(lines, allowTextRequisites, autoFill, completeThrough,
+                visiblePage is null ? null : (above, below) => HasInkBetween(visiblePage, above, below)),
             "Это подсказки, а не проверенные реквизиты. Сверьте их с оригиналом; ненужные поля очистите. Отправитель может оказаться адресатом; тему программа не пересказывает. " + RequisiteNotice) { Lines = lines };
     }
 }

@@ -16,6 +16,7 @@ public sealed class LocalJournal : IDisposable
     private readonly ProjectNetworkCopy projectNetwork;
     private readonly FileStore files;
     private readonly RegisteredMailStore registeredMail;
+    private readonly BackupHistory backupHistory;
     private readonly string storageRoot;
     private readonly CancellationTokenSource stopping = new();
     private Task? cleanup;
@@ -23,7 +24,11 @@ public sealed class LocalJournal : IDisposable
     private bool opened;
     public AuditActor Actor { get; } = new(LocalActorId, "local-" + LocalActorId.ToString("N"), "Локальный пользователь");
     public string DatabasePath { get; }
+    internal Task<Guid?> FindIncomingDuplicate(string path, long size, CancellationToken ct) =>
+        files.FindIncomingDuplicate(path, size, ct);
     public BackupResult? LastBackup { get; private set; }
+    public DateTimeOffset? LastVerifiedBackupUtc { get; private set; }
+    public bool BackupDateWriteFailed { get; private set; }
 
     public static IConfiguration LoadConfiguration() => new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory)
         .AddJsonFile("client.json", optional: true, reloadOnChange: false)
@@ -40,6 +45,7 @@ public sealed class LocalJournal : IDisposable
         storageRoot = root;
         source = new Db(connection, baseDirectory);
         DatabasePath = source.DatabasePath;
+        backupHistory = new BackupHistory(DatabasePath, storageRoot);
         documents = new DocumentStore(source);
         customerOrders = new CustomerOrderStore(source);
         var storageConfig = new ConfigurationBuilder().AddConfiguration(config)
@@ -53,6 +59,7 @@ public sealed class LocalJournal : IDisposable
     public Task OpenLocal() => Run(async () =>
     {
         await source.Initialize();
+        LastVerifiedBackupUtc = backupHistory.Read();
         opened = true;
         cleanup ??= Task.Run(() => new FileCleanup(files).Run(stopping.Token));
         return true;
@@ -242,13 +249,33 @@ public sealed class LocalJournal : IDisposable
             ?? await registeredMail.TryCopy(id, verifyCompleted: false);
     });
     public Task<string?> RetrySharedCopy(Guid id) => WithActor(_ => registeredMail.TryCopy(id, verifyCompleted: true));
+    internal Task<NetworkQueueRow[]> ReadNetworkQueue() => WithActor(async _ =>
+    {
+        await using var db = source.CreateDbContext();
+        return await NetworkQueue.Read(db);
+    });
+
+    internal Task<string?> RetryNetworkQueue(NetworkQueueRow row) => WithActor(async _ =>
+    {
+        if (!row.CanRetry) return "Откройте карточку или настройки общей папки.";
+        if (!row.IsProject) return await registeredMail.TryCopy(row.Id, verifyCompleted: false, stopping.Token, queueOnly: true);
+        return await projectNetwork.RetryPending(row.Id);
+    });
     public Task<bool> RevealDocumentSharedFile(Guid id, Guid fileId, Func<string, Task<bool>> reveal, CancellationToken ct = default) =>
         WithActor(_ => registeredMail.RevealFile(id, fileId, reveal, ct));
     public Task<string?> MoveSharedFolder(Guid id, SharedFolderMove value) => WithActor(actor => registeredMail.Move(id, value, actor));
-    public Task<BackupResult> CreateBackup(string destination) => WithActor(_ =>
+    internal static string UpdateSchema() => BackupDatabaseGuard.ExpectedFingerprint;
+
+    public Task<BackupResult> CreateBackup(string destination) => CreateBackup(destination, temporaryInMemory: false);
+
+    internal Task<BackupResult> CreateUpdateBackup(string destination) => CreateBackup(destination, temporaryInMemory: true);
+
+    private Task<BackupResult> CreateBackup(string destination, bool temporaryInMemory) => WithActor(_ =>
     {
-        var result = new BackupStore(source, files, storageRoot).Create(destination, stopping.Token);
-        LastBackup = result; // Only a verified, flushed and published archive counts; not persisted as an availability claim.
+        var result = new BackupStore(source, files, storageRoot).Create(destination, stopping.Token, temporaryInMemory);
+        LastBackup = result;
+        BackupDateWriteFailed = !backupHistory.TryRecord(result.VerifiedAtUtc);
+        LastVerifiedBackupUtc = backupHistory.Read() is { } recorded && recorded > result.VerifiedAtUtc ? recorded : result.VerifiedAtUtc;
         return Task.FromResult(result);
     });
     public Task<BackupResult> RestoreBackup(string archive, string newDirectory) => Run(() =>

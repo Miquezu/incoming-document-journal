@@ -2,17 +2,17 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
  Title="Фильтры и сортировка" Style="{StaticResource AppWindow}" Width="760" Height="740" MinWidth="400" MinHeight="340" WindowStartupLocation="CenterOwner" Closing="OnClosing">
  <DockPanel Margin="16">
-    <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><StackPanel>
     <ScrollViewer x:Name="AppliedFiltersScroll" MaxHeight="76" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" AutomationProperties.Name="Условия, применённые к таблице">
      <TextBlock x:Name="AppliedFilters" Text="{Binding AppliedFilterSummary}" ToolTip="{Binding AppliedFilterSummary}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="4"/>
     </ScrollViewer>
-    <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="{Binding IsIdle}">
+     <TextBlock x:Name="OperationStatus" Style="{StaticResource HelpText}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+     <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="{Binding IsIdle}">
      <Button Content="Закрыть" Tag="Close" IsCancel="True"/>
      <Button x:Name="ResetFilters" Content="Сбросить" Tag="FilterRemoveOutline" Click="OnReset"/>
      <Button x:Name="ApplyFilters" Content="Найти" Tag="Magnify" Click="OnApply" Style="{StaticResource PrimaryButton}" IsDefault="True"/>
     </WrapPanel>
-    </Grid></Border>
+     </StackPanel></Border>
   <ScrollViewer x:Name="FiltersScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel IsEnabled="{Binding IsIdle}">
     <TextBlock Text="Уточнить поиск" Style="{StaticResource SectionTitle}" Margin="4,0,4,4"/>
     <TextBlock Text="«Найти» применяет условия. «Сбросить» сразу показывает текущие документы. Закрытие оставляет изменения неприменёнными." Style="{StaticResource HelpText}"/>

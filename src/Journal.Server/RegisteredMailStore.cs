@@ -125,11 +125,11 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
         }
     }
 
-    public async Task<string?> TryCopy(Guid id, bool verifyCompleted, CancellationToken cancellationToken = default)
+    public async Task<string?> TryCopy(Guid id, bool verifyCompleted, CancellationToken cancellationToken = default, bool queueOnly = false)
     {
         try
         {
-            return await SharedFolderOperation.Run(source, id, () => CopyLocked(id, verifyCompleted, cancellationToken));
+            return await SharedFolderOperation.Run(source, id, () => CopyLocked(id, verifyCompleted, cancellationToken, queueOnly));
         }
         catch (Exception ex) when (ex is not ApiError { Status: 404 } &&
             (CopyFailure(ex) || ex is DbUpdateException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException))
@@ -140,13 +140,16 @@ internal sealed partial class RegisteredMailStore(Db source, FileStore files, st
         }
     }
 
-    private async Task<string?> CopyLocked(Guid id, bool verifyCompleted, CancellationToken cancellationToken)
+    private async Task<string?> CopyLocked(Guid id, bool verifyCompleted, CancellationToken cancellationToken, bool queueOnly = false)
     {
         await using var db = source.CreateDbContext();
         await DocumentStore.Read(db, id);
         var folder = await db.RegisteredMailFolders.SingleOrDefaultAsync(f => f.DocumentId == id);
         if (folder is null) return null;
         if (folder.MoveYear.HasValue) return "Подтверждённый перенос общей папки не завершён. Копирование не выполнялось; используйте отдельное действие «Повторить перенос папки…» на вкладке «Файлы».";
+        if (queueOnly && folder.FolderReady && folder.LastError is null &&
+            !await db.Attachments.AnyAsync(a => a.DocumentId == id && a.NetworkDeletion == NetworkDeletionState.None &&
+                (a.CopiedAt == null || a.CopyError != null), cancellationToken)) return null;
         folder.LastAttemptAt = DateTimeOffset.UtcNow;
         folder.LastError = null;
         await db.SaveChangesAsync();

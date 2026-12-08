@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Windows;
-using System.Windows.Automation.Peers;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
@@ -13,6 +13,7 @@ public partial class PdfSuggestionsWindow : Window
     private readonly PdfImportResult result;
     private readonly bool canSelect;
     private TextBox? selectionTarget;
+    private Button? selectionButton;
     private Point? dragStart;
     private bool compact;
     internal PdfSuggestions? Selection { get; private set; }
@@ -52,10 +53,36 @@ public partial class PdfSuggestionsWindow : Window
 
     private void OnChooseField(object sender, RoutedEventArgs e)
     {
-        CancelDrag();
-        selectionTarget = ReferenceEquals(sender, SelectSender) ? SenderValue : ReferenceEquals(sender, SelectTitle) ? TitleValue : ReferenceEquals(sender, SelectDate) ? DateValue : NumberValue;
+        ClearSelection();
+        selectionButton = (Button)sender;
+        var (target, label) = sender == SelectSender ? (SenderValue, (string)PartyLabel.Content)
+            : sender == SelectTitle ? (TitleValue, "Тема") : sender == SelectDate ? (DateValue, "Дата входящего") : (NumberValue, "№ входящего отправителя");
+        selectionTarget = target;
+        AutomationProperties.SetItemStatus(selectionButton, "Активное поле выделения");
         SelectionLayer.Cursor = Cursors.Cross;
-        SetStatus("Обведите нужные строки целиком. Для повторного выбора снова нажмите кнопку поля.");
+        SetStatus($"Выделение для поля «{label}». Обведите строки целиком. Esc отменяет выделение.");
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && selectionTarget is not null)
+        {
+            var button = selectionButton;
+            ClearSelection();
+            button?.Focus();
+            SetStatus("Выделение отменено. Значения полей не изменились.");
+            e.Handled = true;
+        }
+        base.OnKeyDown(e);
+    }
+
+    private void ClearSelection()
+    {
+        CancelDrag();
+        if (selectionButton is not null) AutomationProperties.SetItemStatus(selectionButton, "");
+        selectionButton = null;
+        selectionTarget = null;
+        SelectionLayer.Cursor = Cursors.Arrow;
     }
 
     private void OnPageDown(object sender, MouseButtonEventArgs e)
@@ -91,8 +118,7 @@ public partial class PdfSuggestionsWindow : Window
     {
         if (!canSelect || selectionTarget is null) return;
         var target = selectionTarget;
-        selectionTarget = null;
-        SelectionLayer.Cursor = Cursors.Arrow;
+        ClearSelection();
         var text = PdfTextSelection.Read(result.Lines, area);
         if (text.Length == 0)
         {
@@ -154,19 +180,19 @@ public partial class PdfSuggestionsWindow : Window
     {
         if (FieldsScroll is null || (e.NewSize.Width < 700) == compact) return;
         compact = e.NewSize.Width < 700;
-        PdfWorkspace.MinHeight = compact ? 560 : 500;
-        PdfLayout.ColumnDefinitions[1].Width = new GridLength(compact ? 0 : 8);
+        PdfLayout.MinHeight = compact ? 560 : 500;
+        PdfLayout.ColumnDefinitions[1].Width = new GridLength(compact ? 0 : 14);
         PdfLayout.ColumnDefinitions[2].MinWidth = compact ? 0 : 280;
         PdfLayout.ColumnDefinitions[2].Width = new GridLength(compact ? 0 : 360);
         PdfLayout.RowDefinitions[0].Height = new GridLength(compact ? 2 : 1, GridUnitType.Star);
         PdfLayout.RowDefinitions[0].MinHeight = compact ? 160 : 0;
-        PdfLayout.RowDefinitions[1].Height = new GridLength(compact ? 8 : 0);
+        PdfLayout.RowDefinitions[1].Height = new GridLength(compact ? 14 : 0);
         PdfLayout.RowDefinitions[2].Height = compact ? new GridLength(3, GridUnitType.Star) : new GridLength(0);
         PdfLayout.RowDefinitions[2].MinHeight = compact ? 140 : 0;
         Grid.SetColumn(FieldsScroll, compact ? 0 : 2); Grid.SetRow(FieldsScroll, compact ? 2 : 0);
         Grid.SetColumnSpan(PreviewPanel, compact ? 3 : 1); Grid.SetColumnSpan(FieldsScroll, compact ? 3 : 1);
         Grid.SetColumn(PdfSplitter, compact ? 0 : 1); Grid.SetRow(PdfSplitter, compact ? 1 : 0);
-        PdfSplitter.Width = compact ? double.NaN : 4; PdfSplitter.Height = compact ? 4 : double.NaN;
+        PdfSplitter.Width = compact ? double.NaN : 14; PdfSplitter.Height = compact ? 14 : double.NaN;
         PdfSplitter.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         PdfSplitter.VerticalAlignment = compact ? VerticalAlignment.Center : VerticalAlignment.Stretch;
         PdfSplitter.ResizeDirection = compact ? GridResizeDirection.Rows : GridResizeDirection.Columns;
@@ -184,7 +210,7 @@ public partial class PdfSuggestionsWindow : Window
     private void SetStatus(string text)
     {
         SelectionStatus.Text = text;
-        UIElementAutomationPeer.FromElement(SelectionStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        Ui.Announce(SelectionStatus);
     }
 
     private void OnApply(object sender, RoutedEventArgs e)

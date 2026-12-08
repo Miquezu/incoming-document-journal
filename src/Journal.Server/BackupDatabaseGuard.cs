@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Journal.Contracts;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -12,14 +14,15 @@ internal sealed class BackupDatabaseGuard : IDisposable
 {
     private sealed record SchemaObject(string Type, string Name, string Table, string? Sql);
     private sealed record ValueColumn(string Name, bool Nullable, Func<object, bool> Accept);
-    private static readonly Lazy<List<SchemaObject>> ExpectedSchema = new(CreateExpectedSchema);
+    private static readonly Lazy<(List<SchemaObject> Objects, string Fingerprint)> ExpectedSchema = new(CreateExpectedSchema);
+    internal static string ExpectedFingerprint => ExpectedSchema.Value.Fingerprint;
     private readonly SqliteConnection connection;
     private readonly CancellationToken cancellationToken;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private int progressSteps;
     private bool Exhausted => progressSteps > 100_000 || clock.Elapsed > TimeSpan.FromSeconds(30);
 
-    internal BackupDatabaseGuard(SqliteConnection connection, CancellationToken ct)
+    internal BackupDatabaseGuard(SqliteConnection connection, CancellationToken ct, bool temporaryInMemory = false)
     {
         this.connection = connection;
         cancellationToken = ct;
@@ -48,14 +51,21 @@ internal sealed class BackupDatabaseGuard : IDisposable
         }, null);
         // These settings do not read application tables; views and triggers are disabled before preparing SQL.
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA query_only=ON; PRAGMA cell_size_check=ON; PRAGMA mmap_size=0; PRAGMA cache_size=-4096; PRAGMA temp_store=FILE;";
+        command.CommandText = "PRAGMA query_only=ON; PRAGMA cell_size_check=ON; PRAGMA mmap_size=0; PRAGMA cache_size=-4096;";
+        command.CommandText += temporaryInMemory ? " PRAGMA temp_store=MEMORY;" : " PRAGMA temp_store=FILE;";
         command.ExecuteNonQuery();
+        if (temporaryInMemory)
+        {
+            command.CommandText = "SELECT 1 WHERE (SELECT temp_store FROM pragma_temp_store) = 2 AND NOT sqlite_compileoption_used('TEMP_STORE=0');";
+            if (command.ExecuteScalar() is not 1L)
+                throw new InvalidDataException("SQLite не поддерживает проверку копии без временных файлов.");
+        }
     }
 
     internal void RequireSchema()
     {
         CheckBudget();
-        var expected = ExpectedSchema.Value;
+        var expected = ExpectedSchema.Value.Objects;
         var actual = ReadSchema(connection, expected.Count);
         if (!actual.SequenceEqual(expected))
             throw new InvalidDataException("Схема SQLite не совпадает с доверенными миграциями: изменены типы/таблицы, индексы, ограничения или обязательные триггеры. Копия отклонена.");
@@ -97,7 +107,7 @@ internal sealed class BackupDatabaseGuard : IDisposable
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT 1 FROM main.__EFMigrationsLock LIMIT 1;";
         if (command.ExecuteScalar() is not null) throw new InvalidDataException("Незавершённая блокировка миграций SQLite.");
-        var sequences = ExpectedSchema.Value.Where(o => o.Type == "table" && o.Sql?.Contains("AUTOINCREMENT", StringComparison.OrdinalIgnoreCase) == true)
+        var sequences = ExpectedSchema.Value.Objects.Where(o => o.Type == "table" && o.Sql?.Contains("AUTOINCREMENT", StringComparison.OrdinalIgnoreCase) == true)
             .Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         RequireValues("sqlite_sequence", [
@@ -177,7 +187,7 @@ internal sealed class BackupDatabaseGuard : IDisposable
 
     private static bool UpperHex(string text) => text.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F');
 
-    private static List<SchemaObject> CreateExpectedSchema()
+    private static (List<SchemaObject> Objects, string Fingerprint) CreateExpectedSchema()
     {
         // Only compiled application migrations, never DDL or migration claims supplied by the archive.
         using var memory = new SqliteConnection("Data Source=:memory:;Pooling=False");
@@ -185,8 +195,16 @@ internal sealed class BackupDatabaseGuard : IDisposable
         UnicodeSqliteInterceptor.Configure(memory);
         using var db = new JournalDbContext(new DbContextOptionsBuilder<JournalDbContext>().UseSqlite(memory).Options);
         db.Database.Migrate();
-        return ReadSchema(memory, 256);
+        var objects = ReadSchema(memory, 256);
+        return (objects, Fingerprint(objects, db.Database.GetMigrations()));
     }
+
+    internal static string SchemaFingerprint(SqliteConnection connection, IEnumerable<string> migrations) =>
+        Fingerprint(ReadSchema(connection, 256), migrations);
+
+    private static string Fingerprint(List<SchemaObject> objects, IEnumerable<string> migrations) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new { Migrations = migrations.Order(StringComparer.Ordinal).ToArray(), Objects = objects })));
 
     private static List<SchemaObject> ReadSchema(SqliteConnection connection, int maximum)
     {

@@ -2,10 +2,12 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Настройки общей папки" Style="{StaticResource AppWindow}"
  Width="720" Height="490" MinWidth="400" MinHeight="320" WindowStartupLocation="CenterOwner" Closing="OnClosing">
  <DockPanel Margin="16">
-   <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><WrapPanel HorizontalAlignment="Right">
+    <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><StackPanel>
+    <TextBlock x:Name="SaveStatus" Text="Сохраняются настройки общей папки…" Style="{StaticResource HelpText}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+    <WrapPanel x:Name="Actions" HorizontalAlignment="Right">
    <Button Content="Отмена" Tag="Close" IsCancel="True"/>
    <Button x:Name="Save" Content="Сохранить" Tag="ContentSaveOutline" Click="OnSave" Style="{StaticResource PrimaryButton}" IsDefault="True"/>
-   </WrapPanel></Border>
+    </WrapPanel></StackPanel></Border>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Fields">
    <TextBlock Text="Общая папка для копий" Style="{StaticResource SectionTitle}" Margin="4,0"/>
      <TextBlock Text="Укажите существующую папку. Например: \\server\почта." Style="{StaticResource HelpText}"/>
@@ -21,7 +23,7 @@
        <StackPanel>
         <TextBlock Text="В общей папке создаются папки разделов журнала. Внутри каждого раздела — год регистрации и номер карточки." Style="{StaticResource HelpText}"/>
        <TextBlock Text="Родительская папка должна уже существовать. В журналах папки создаются после явного подтверждения копирования. Исходники и локальные вложения остаются на месте." Style="{StaticResource HelpText}"/>
-       <TextBlock Text="В папку «Проекты» автоматически копируются новые файлы проектов и вложения связанных документов. Удаление и отвязка не затрагивают сетевые копии." Style="{StaticResource HelpText}"/>
+        <TextBlock Text="В папку «Проекты» автоматически копируются новые файлы проектов и вложения связанных документов. При удалении сетевые копии остаются, если не выбрать их удаление. Отвязка документа не удаляет копии." Style="{StaticResource HelpText}"/>
       </StackPanel>
    </Expander>
   </StackPanel></ScrollViewer>

@@ -1,24 +1,34 @@
 <Window x:Class="Journal.Client.PdfSuggestionsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Проверка подсказок из PDF" Style="{StaticResource AppWindow}"
  Width="1200" Height="820" MinWidth="760" MinHeight="480" WindowStartupLocation="CenterOwner">
- <ScrollViewer x:Name="PdfScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="12">
- <DockPanel x:Name="PdfWorkspace" Height="{Binding ViewportHeight, ElementName=PdfScroll}" MinHeight="500">
+ <Window.Resources>
+  <Style x:Key="PdfSelectionButton" TargetType="Button" BasedOn="{StaticResource AppButton}">
+   <Style.Triggers>
+    <Trigger Property="AutomationProperties.ItemStatus" Value="Активное поле выделения">
+     <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+     <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+ </Window.Resources>
+ <DockPanel Margin="12">
    <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><StackPanel>
    <TextBlock x:Name="ApplyNotice" Style="{StaticResource HelpText}"/>
    <WrapPanel HorizontalAlignment="Right">
     <Button Content="Не применять" Tag="Close" IsCancel="True"/>
     <Button x:Name="ApplySelection" Content="Применить" Tag="Check" Click="OnApply" Style="{StaticResource PrimaryButton}"/>
    </WrapPanel>
-   </StackPanel></Border>
-  <StackPanel DockPanel.Dock="Top">
+    </StackPanel></Border>
+   <StackPanel DockPanel.Dock="Top">
    <TextBlock x:Name="Source" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
    <TextBlock Text="Первая страница · локально, без отправки в сеть · сверьте значения с оригиналом" Style="{StaticResource HelpText}"/>
    <ScrollViewer MaxHeight="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="4,0,4,8">
     <TextBlock x:Name="SelectionStatus" Text="Выберите поле и обведите строки целиком либо введите текст вручную с клавиатуры." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
    </ScrollViewer>
-  </StackPanel>
-  <Grid x:Name="PdfLayout" SizeChanged="OnLayoutSizeChanged">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="360" MinWidth="280"/></Grid.ColumnDefinitions>
+   </StackPanel>
+   <ScrollViewer x:Name="PdfScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+   <Grid x:Name="PdfLayout" Height="{Binding ViewportHeight, ElementName=PdfScroll}" MinHeight="500" SizeChanged="OnLayoutSizeChanged">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="180"/><ColumnDefinition Width="14"/><ColumnDefinition Width="360" MinWidth="280"/></Grid.ColumnDefinitions>
    <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="0"/><RowDefinition Height="0"/></Grid.RowDefinitions>
    <DockPanel x:Name="PreviewPanel" Grid.Column="0">
     <StackPanel DockPanel.Dock="Top">
@@ -35,32 +45,34 @@
       <Canvas x:Name="SelectionLayer" Background="Transparent" ClipToBounds="True" MouseLeftButtonDown="OnPageDown" MouseMove="OnPageMove" MouseLeftButtonUp="OnPageUp" LostMouseCapture="OnPageCaptureLost">
        <Rectangle x:Name="SelectionFrame" Visibility="Collapsed" Stroke="#2458B5" StrokeThickness="2" Fill="#302458B5" IsHitTestVisible="False"/>
       </Canvas>
+      <Border BorderBrush="#33000000" BorderThickness="1" IsHitTestVisible="False"/>
      </Grid>
     </ScrollViewer>
    </DockPanel>
-   <GridSplitter x:Name="PdfSplitter" Grid.Column="1" Width="4" HorizontalAlignment="Center" Background="{StaticResource LineBrush}" AutomationProperties.Name="Размер предпросмотра PDF"/>
+    <GridSplitter x:Name="PdfSplitter" Grid.Column="1" Width="14" HorizontalAlignment="Center" ResizeDirection="Columns"
+                  Style="{StaticResource PaneSplitter}" AutomationProperties.Name="Размер предпросмотра PDF"/>
    <ScrollViewer Grid.Column="2" x:Name="FieldsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
     <TextBlock Text="Поля карточки" Style="{StaticResource GroupTitle}" Margin="4,4,4,8"/>
     <TextBlock Text="Применятся непустые значения; ненужные очистите. Замена заполненных полей потребует согласия." Style="{StaticResource HelpText}"/>
      <WrapPanel>
       <Label x:Name="PartyLabel" Content="Отправитель" Target="{Binding ElementName=SenderValue}" Padding="4,0" VerticalAlignment="Center"/>
-      <Button x:Name="SelectSender" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить отправителя на PDF" AutomationProperties.Name="Выделить отправителя на PDF"/>
+       <Button x:Name="SelectSender" Content="Выделить" Tag="FileSearchOutline" Style="{StaticResource PdfSelectionButton}" Click="OnChooseField" ToolTip="Выделить отправителя на PDF" AutomationProperties.Name="Выделить отправителя на PDF"/>
      </WrapPanel>
      <TextBox x:Name="SenderValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенный отправитель"/>
      <WrapPanel>
       <Label x:Name="SubjectLabel" Content="Тема → название карточки" Target="{Binding ElementName=TitleValue}" Padding="4,0" VerticalAlignment="Center"/>
-      <Button x:Name="SelectTitle" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить тему на PDF" AutomationProperties.Name="Выделить тему на PDF"/>
+       <Button x:Name="SelectTitle" Content="Выделить" Tag="FileSearchOutline" Style="{StaticResource PdfSelectionButton}" Click="OnChooseField" ToolTip="Выделить тему на PDF" AutomationProperties.Name="Выделить тему на PDF"/>
      </WrapPanel>
      <TextBox x:Name="TitleValue" MaxLength="500" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="70" MaxHeight="140" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Предложенная тема"/>
        <StackPanel x:Name="IncomingFields">
       <WrapPanel>
        <Label Content="Дата входящего (дд.мм.гггг)" Target="{Binding ElementName=DateValue}" Padding="4,0" VerticalAlignment="Center"/>
-       <Button x:Name="SelectDate" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить дату на PDF" AutomationProperties.Name="Выделить дату на PDF"/>
+        <Button x:Name="SelectDate" Content="Выделить" Tag="FileSearchOutline" Style="{StaticResource PdfSelectionButton}" Click="OnChooseField" ToolTip="Выделить дату на PDF" AutomationProperties.Name="Выделить дату на PDF"/>
       </WrapPanel>
       <TextBox x:Name="DateValue" MaxLength="10" TextChanged="OnDateChanged" AutomationProperties.Name="Предложенная дата входящего"/>
       <WrapPanel>
        <Label Content="№ входящего отправителя" Target="{Binding ElementName=NumberValue}" Padding="4,0" VerticalAlignment="Center"/>
-       <Button x:Name="SelectNumber" Content="Выделить" Tag="FileSearchOutline" Click="OnChooseField" ToolTip="Выделить номер на PDF" AutomationProperties.Name="Выделить номер на PDF"/>
+        <Button x:Name="SelectNumber" Content="Выделить" Tag="FileSearchOutline" Style="{StaticResource PdfSelectionButton}" Click="OnChooseField" ToolTip="Выделить номер на PDF" AutomationProperties.Name="Выделить номер на PDF"/>
       </WrapPanel>
       <TextBox x:Name="NumberValue" MaxLength="100" AutomationProperties.Name="Предложенный номер отправителя"/>
        <TextBlock Text="В сканах дату и номер выберите на странице или введите вручную. Почерк надёжно не определяется." Style="{StaticResource HelpText}"/>
@@ -73,6 +85,6 @@
      </Expander>
    </StackPanel></ScrollViewer>
   </Grid>
+   </ScrollViewer>
  </DockPanel>
- </ScrollViewer>
 </Window>

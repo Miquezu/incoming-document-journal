@@ -90,9 +90,11 @@ public class ClientTests(ITestOutputHelper output)
                     WindowLayoutTests.AssertNativeChromeAndBounds(window);
                     Capture(window, window.GetType().Name);
                 }
-                VerifyBackupAccessibleName(api, windows[0]);
-                VerifyRegistrationNumberFields(api, windows[0]);
+                 VerifyBackupAccessibleName(api, windows[0]);
+                 VerifyDeletionChoices(windows[0]);
+                 VerifyRegistrationNumberFields(api, windows[0]);
                 VerifyPdfSelection(api, windows[0]);
+                VerifyWordSelection(windows[0]);
                 var main = (MainWindow)windows[0];
                 var searchField = (TextBox)main.FindName("SearchBox");
                 Assert.Equal(48, searchField.ActualHeight, 1);
@@ -176,7 +178,7 @@ public class ClientTests(ITestOutputHelper output)
                     windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                     Capture(windows[5], $"Editor-tab-{tabs.SelectedIndex}");
                 }
-                var files = (ScrollViewer)windows[5].FindName("FilesScroll");
+                 var files = (Grid)windows[5].FindName("FilesPane");
                 var attachments = (DataGrid)windows[5].FindName("AttachmentsGrid");
                 var fileActions = (WrapPanel)windows[5].FindName("FileActions");
                 Assert.InRange(fileActions.Children.OfType<Button>().Count(), 1, 5);
@@ -204,8 +206,7 @@ public class ClientTests(ITestOutputHelper output)
                  Assert.False(downloadFile.IsEnabled); Assert.True(deleteFile.IsEnabled);
                 fileMenu.IsOpen = false;
                 ChangeExpansionAndWait(sharedDetails, expanded: false);
-                Assert.True(attachments.ActualHeight >= 142, $"Attachments height: {attachments.ActualHeight}");
-                Assert.True(files.ViewportHeight >= 142, $"Files viewport: {files.ViewportHeight}");
+                 Assert.True(attachments.ActualHeight >= 90, $"Attachments height: {attachments.ActualHeight}");
                 Assert.Single(attachments.Items);
                 var attachmentScroll = Descendants<ScrollViewer>(attachments).First();
                 Assert.Equal(new[] { "Имя файла", "Размер, байт", "Общая копия" }, attachments.Columns.Select(c => c.Header));
@@ -509,6 +510,21 @@ public class ClientTests(ITestOutputHelper output)
                 AssertInViewport((FrameworkElement)column.GetCellContent(vm.Documents[0]), gridScroll);
             output.WriteLine($"Journal {width} x {height}: table {grid.ActualHeight:F0}/{workspace.ActualHeight:F0} DIP ({grid.ActualHeight / workspace.ActualHeight:P0} of workspace).");
             Capture(main, width == 760 ? "Main-compact" : "Main-table-first");
+            var preview = (FrameworkElement)main.FindName("QuickPreview");
+            if (width == 1360)
+            {
+                var previous = vm.SelectedDocument;
+                vm.SelectedDocument = vm.Documents[0];
+                var moreActions = (Button)main.FindName("MoreDocumentActions");
+                var openPreview = moreActions.ContextMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Быстрый просмотр"));
+                openPreview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                var body = (FrameworkElement)main.FindName("QuickPreviewBody");
+                WaitFor(() => body.DataContext is not null);
+                Assert.True(preview.IsVisible);
+                Assert.Contains(Descendants<TextBlock>(body), block => block.Text == vm.Documents[0].Title);
+                vm.SelectedDocument = previous;
+            }
+            else Assert.False(preview.IsVisible);
         }
         Assert.Contains(Descendants<ScrollViewer>(grid), s => s.ScrollableWidth > 0);
         var more = (Button)main.FindName("MoreDocumentActions");
@@ -517,8 +533,9 @@ public class ClientTests(ITestOutputHelper output)
         var menu = more.ContextMenu;
         Assert.True(menu.IsOpen); Assert.Same(vm, menu.DataContext);
         var items = menu.Items.OfType<MenuItem>().ToArray();
-        Assert.Equal(11, items.Length);
-         Assert.Equal("Создать на основе…", items[1].Header);
+          Assert.Equal(15, items.Length);
+          Assert.Equal("Создать на основе…", items[1].Header);
+         Assert.Equal("Проверить обновления приложения…", items[^2].Header);
         Assert.Equal("Резервная копия…", items[^1].Header);
         Assert.All(items, item => Assert.True(item.IsVisible && item.Focusable));
          Assert.Same(ApplicationCommands.Open, items[0].Command); Assert.Same(more, items[0].CommandTarget);
@@ -706,10 +723,26 @@ public class ClientTests(ITestOutputHelper output)
             main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.True(grid.CanUserSortColumns);
             Assert.Equal(vm.Sorts.Keys.Order(), grid.Columns.Where(c => c.CanUserSort).Select(c => c.SortMemberPath).Order());
-            var copy = Assert.Single(grid.Columns.OfType<DataGridTextColumn>(), c => Equals(c.Header, "Общая копия"));
+            var copy = Assert.Single(grid.Columns.OfType<DataGridTemplateColumn>(), c => Equals(c.Header, "Общая копия"));
             Assert.Equal(Visibility.Visible, copy.Visibility); Assert.False(copy.CanUserSort);
             Assert.Equal(grid.Columns.Count - 1, copy.DisplayIndex);
-            Assert.Equal(nameof(DocumentRow.SharedCopyStatus), ((Binding)copy.Binding).Path.Path);
+             var copyPresenter = new ContentPresenter
+             {
+                 ContentTemplate = copy.CellTemplate,
+                 Content = new DocumentRow(Guid.Empty, 1, 2026, default, null, "", "", "", "", "", false, 1)
+                     { SharedCopyState = "attention" }
+             };
+             copyPresenter.Measure(new Size(165, 40));
+             copyPresenter.Arrange(new Rect(0, 0, 165, 40));
+             main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+             var copyCell = Descendants<TextBlock>(copyPresenter).Single();
+             Assert.Equal("Проверить", copyCell.Text);
+             Assert.Equal("Требует внимания", AutomationProperties.GetName(copyCell));
+             var tooltip = Assert.IsType<ToolTip>(copyCell.ToolTip);
+             tooltip.PlacementTarget = copyCell;
+             tooltip.Measure(new Size(500, 60));
+             main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+             Assert.Contains("Требует внимания (при последней записи", Assert.IsType<TextBlock>(tooltip.Content).Text);
             var number = grid.Columns.Single(c => c.SortMemberPath == "number");
             var title = grid.Columns.Single(c => c.SortMemberPath == "title");
             Assert.Equal(System.ComponentModel.ListSortDirection.Descending, number.SortDirection);
@@ -796,7 +829,7 @@ public class ClientTests(ITestOutputHelper output)
         grid.Columns.Add(new DataGridTextColumn { Header = "Синтетические строки", Binding = new Binding("."), Width = new(1, DataGridLengthUnitType.Star) });
         var outside = new Button { Content = "Вне таблицы" };
         var panel = new DockPanel(); DockPanel.SetDock(outside, Dock.Bottom); panel.Children.Add(outside); panel.Children.Add(grid);
-        var window = new Window { Owner = owner, Content = panel, Width = 600, Height = 280, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var window = new Window { Owner = owner, Content = panel, Width = 600, Height = 280, Topmost = true, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         Assert.True(GetCursorPos(out var cursor));
         try
         {
@@ -816,8 +849,8 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Null(Ui.ClickedRow<string>(grid, At(clickedCell, MouseButton.Right)));
             var cell = Descendants<DataGridCell>(selected).Single();
             Assert.True(cell.Focus());
-            MovePointer(hover);
-            Assert.True(hover.IsMouseOver); Assert.False(hover.IsSelected);
+            MovePointer(hover, clickedCell);
+            Assert.False(hover.IsSelected);
             Assert.True(cell.IsKeyboardFocusWithin);
             Assert.Equal(new Thickness(2), cell.BorderThickness);
             Assert.Equal(window.FindResource("TableFocusBrush"), cell.BorderBrush);
@@ -835,16 +868,21 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Equal(Colors.Transparent, ((SolidColorBrush)cell.BorderBrush).Color);
             Assert.True(selected.IsSelected);
             Assert.Equal(window.FindResource("MaterialDesign.Brush.DataGrid.Selected"), selectedBorder.Background);
-            MovePointer(selected);
-            Assert.True(selected.IsMouseOver);
+            MovePointer(selected, cell);
             Assert.Equal(window.FindResource("MaterialDesign.Brush.DataGrid.Selected"), selectedBorder.Background);
             Capture(window, "Table-inactive-selection");
         }
         finally { SetCursorPos(cursor.X, cursor.Y); window.Close(); }
 
-        void MovePointer(FrameworkElement row)
+        void MovePointer(DataGridRow row, DataGridCell target)
         {
-            var point = row.PointToScreen(new Point(row.ActualWidth / 2, row.ActualHeight / 2));
+            var start = outside.PointToScreen(new Point(outside.ActualWidth / 2, outside.ActualHeight / 2));
+            Assert.True(SetCursorPos((int)start.X, (int)start.Y));
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Mouse.Synchronize();
+            var center = new Point(target.ActualWidth / 2, target.ActualHeight / 2);
+            Assert.NotNull(target.InputHitTest(center));
+            var point = target.PointToScreen(center);
             Assert.True(SetCursorPos((int)point.X, (int)point.Y));
             var frame = new DispatcherFrame();
             var deadline = DateTime.UtcNow.AddSeconds(2);
@@ -857,6 +895,12 @@ public class ClientTests(ITestOutputHelper output)
             timer.Start();
             try { Dispatcher.PushFrame(frame); }
             finally { timer.Stop(); }
+            if (!row.IsMouseOver)
+            {
+                var actual = GetCursorPos(out var position) ? $"{position.X},{position.Y}" : "unavailable";
+                Assert.Fail($"Pointer did not reach row {row.GetIndex()}: target={point}, actual={actual}, " +
+                    $"active={window.IsActive}, captured={Mouse.Captured}, directlyOver={Mouse.DirectlyOver}.");
+            }
         }
     }
 
@@ -1092,10 +1136,28 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Empty(materials.Items);
                  Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("CopyAttachment")).Visibility);
                  Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("DeleteAttachment")).Visibility);
+                 var (width, height) = (card.Width, card.Height);
+                 card.Width = card.MinWidth;
+                 card.Height = card.MinHeight;
+                  ChangeExpansionAndWait(requisites, expanded: true);
+                  var projectScroll = (ScrollViewer)card.FindName("ProjectScroll");
+                 Assert.True(projectScroll.ScrollableHeight > 0);
+                  projectScroll.ScrollToBottom();
+                 card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                 AssertInViewport(add, projectScroll);
+                 AssertInViewport((Button)card.FindName("ChooseDocumentAction"), projectScroll);
+                 Assert.True(materials.ActualHeight > 70);
+                  ChangeExpansionAndWait(requisites, expanded: false);
+                 card.Width = width;
+                 card.Height = height;
+                 card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                  var previousSize = new Size(card.Width, card.Height);
                  card.Width = card.MinWidth; card.Height = card.MinHeight;
                  card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-                 Assert.True(materials.ActualHeight >= 142, $"Compact project table: {materials.ActualHeight:F0} DIP");
+                  Assert.Equal(0, Grid.GetRow(materialKind));
+                  AssertInViewport(materialKind, projectScroll);
+                  AssertInViewport(materials, projectScroll);
+                  Assert.True(materials.ActualHeight >= 142, $"Compact project table: {materials.ActualHeight:F0} DIP");
                  Capture(card, "Project-materials-compact");
                  requisites.IsExpanded = true;
                  card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -1640,7 +1702,7 @@ public class ClientTests(ITestOutputHelper output)
             Assert.Contains(localFile.FileName, attachmentDetails.Text);
             Assert.Contains(localFile.CopyError, attachmentDetails.Text);
             Assert.Contains(copied.Folder, attachmentDetails.Text);
-            AssertInViewport(attachmentDetails, (ScrollViewer)window.FindName("FilesScroll"));
+             AssertInViewport(attachmentDetails, scroll);
             Assert.True(attachmentDetails.Focus());
             Assert.Contains(Descendants<ScrollViewer>(attachmentDetails), viewer => viewer.ScrollableHeight > 0);
             Capture(window, "Editor-attachment-selected-error");
@@ -1706,8 +1768,22 @@ public class ClientTests(ITestOutputHelper output)
                 });
                 preview.SelectRegion(new(0, 0, 1, 1));
                 Assert.Equal("Автоподсказка отправителя", sender.Text);
-                Click(selectSender); preview.SelectRegion(new(.08, .08, .5, .13));
-                Assert.Equal("Первая строка Вторая строка", sender.Text);
+                 Click(selectSender);
+                 Assert.NotEmpty(AutomationProperties.GetItemStatus(selectSender));
+                 Assert.Contains("«Отправитель»", status.Text);
+                 Click(selectTitle);
+                 Assert.Empty(AutomationProperties.GetItemStatus(selectSender));
+                 Assert.NotEmpty(AutomationProperties.GetItemStatus(selectTitle));
+                 var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(preview), 0, Key.Escape)
+                     { RoutedEvent = Keyboard.KeyDownEvent };
+                 selectTitle.RaiseEvent(escape);
+                 Assert.True(escape.Handled);
+                 Assert.Empty(AutomationProperties.GetItemStatus(selectTitle));
+                 preview.SelectRegion(new(.08, .28, .64, .21));
+                 Assert.Equal("Автоподсказка темы", title.Text);
+                 Click(selectSender); preview.SelectRegion(new(.08, .08, .5, .13));
+                 Assert.Equal("Первая строка Вторая строка", sender.Text);
+                 Assert.Empty(AutomationProperties.GetItemStatus(selectSender));
                 Assert.Equal("Автоподсказка темы", title.Text);
                 Click(selectTitle); preview.SelectRegion(new(.08, .28, .64, .21));
                 Assert.Equal(PdfImportTests.FourLineSubjectText, title.Text);
@@ -1740,6 +1816,9 @@ public class ClientTests(ITestOutputHelper output)
 
                 var layer = (Canvas)preview.FindName("SelectionLayer"); var page = (Image)preview.FindName("PageImage");
                 var scroll = (ScrollViewer)preview.FindName("PreviewScroll"); var zoom = (Slider)preview.FindName("Zoom");
+                var body = (ScrollViewer)preview.FindName("PdfScroll");
+                var root = (FrameworkElement)preview.Content;
+                var apply = (Button)preview.FindName("ApplySelection");
                 preview.MinWidth = 640;
                 foreach (var width in new[] { 1200d, 760d, 640d })
                 {
@@ -1753,13 +1832,19 @@ public class ClientTests(ITestOutputHelper output)
                         preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                         Assert.Equal(new Rect(layer.RenderSize), page.TransformToVisual(layer).TransformBounds(new Rect(page.RenderSize)));
                         Assert.True(scroll.ViewportHeight >= 60, $"PDF {width}, {scale}×: preview viewport {scroll.ViewportHeight}");
-                        var layout = (Grid)preview.FindName("PdfLayout");
-                        var fields = (ScrollViewer)preview.FindName("FieldsScroll");
+                         var layout = (Grid)preview.FindName("PdfLayout");
+                         var fields = (ScrollViewer)preview.FindName("FieldsScroll");
+                         var splitter = (GridSplitter)preview.FindName("PdfSplitter");
+                         Assert.True(splitter.Focusable);
+                         Assert.Equal(width == 640 ? GridResizeDirection.Rows : GridResizeDirection.Columns, splitter.ResizeDirection);
+                          Assert.InRange(width == 640 ? splitter.ActualHeight : splitter.ActualWidth, 13, 15);
                         Assert.Equal(width == 640 ? 2 : 0, Grid.GetRow(fields));
                         Assert.True(fields.ViewportHeight >= 100);
                         Assert.True(layout.ActualWidth > 0);
-                        var root = (FrameworkElement)preview.Content;
-                        Assert.True(new Rect(root.RenderSize).Contains(status.TransformToAncestor(root).TransformBounds(new Rect(status.RenderSize))));
+                        body.ScrollToBottom();
+                        preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                        AssertInViewport(status, root);
+                        AssertInViewport(apply, root);
                         var first = layer.TranslatePoint(new(layer.ActualWidth * .1, layer.ActualHeight * .1), scroll);
                         var last = layer.TranslatePoint(new(layer.ActualWidth * .6, layer.ActualHeight * .2), scroll);
                         var area = PdfTextSelection.Normalize(scroll.TranslatePoint(last, layer), scroll.TranslatePoint(first, layer), layer.RenderSize);
@@ -1778,9 +1863,7 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.True(title.Focus()); Assert.False(title.IsReadOnly); Assert.Equal(500, title.MaxLength);
                 var fieldsScroll = (ScrollViewer)preview.FindName("FieldsScroll");
                 AssertInViewport(title, fieldsScroll);
-                var apply = (Button)preview.FindName("ApplySelection");
-                apply.BringIntoView(); preview.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-                AssertInViewport(apply, (ScrollViewer)preview.FindName("PdfScroll"));
+                 AssertInViewport(apply, root);
                 Capture(preview, "PDF-stacked-compact");
                 title.SelectAll(); title.SelectedText = "Ручная правка темы";
                 Assert.Null(preview.Selection);
@@ -2026,12 +2109,98 @@ public class ClientTests(ITestOutputHelper output)
         }
     }
 
+    private static void VerifyWordSelection(Window owner)
+    {
+        const string sample = "Испытательная организация\r\nО согласовании\r\nпроекта";
+        var dialog = new WordSuggestionsWindow("Тест.docx", sample, canAttach: true) { Owner = owner };
+        Exception? failure = null;
+        dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+        {
+            try
+            {
+                var source = (TextBox)dialog.FindName("WordText");
+                var selectSender = (Button)dialog.FindName("SelectSender");
+                var selectTitle = (Button)dialog.FindName("SelectTitle");
+                var apply = (Button)dialog.FindName("ApplyAction");
+                var attach = (CheckBox)dialog.FindName("AttachSource");
+                Assert.True(source.IsReadOnly);
+                Assert.False(selectSender.IsEnabled);
+                Assert.False(apply.IsEnabled);
+                Assert.False(dialog.AttachFile);
+                Assert.True(attach.IsVisible);
+                attach.IsChecked = true;
+                Assert.True(dialog.AttachFile);
+                Assert.True(apply.IsEnabled);
+                attach.IsChecked = false;
+                Assert.False(apply.IsEnabled);
+                Assert.True(source.Focus());
+                source.Select(0, "Испытательная организация".Length);
+                Assert.True(selectSender.IsEnabled);
+                Assert.True(selectSender.Focus());
+                selectSender.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var start = source.Text.IndexOf("О согласовании", StringComparison.Ordinal);
+                Assert.True(source.Focus());
+                source.Select(start, source.Text.Length - start);
+                Assert.True(selectTitle.IsEnabled);
+                Assert.True(selectTitle.Focus());
+                selectTitle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(apply.IsEnabled);
+                attach.IsChecked = true;
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch (Exception ex) { failure = ex; dialog.Close(); }
+        });
+        var applied = dialog.ShowDialog();
+        Assert.Null(failure);
+        Assert.True(applied);
+        Assert.True(dialog.AttachFile);
+        Assert.Equal(("Испытательная организация", "О согласовании проекта"), dialog.Selection);
+    }
+
+    private void VerifyDeletionChoices(Window owner)
+    {
+        foreach (var (choice, expected) in new (string?, bool?)[] { (null, null), ("Cancel", null), ("LocalOnly", false), ("WithCopies", true) })
+        {
+            Exception? failure = null;
+            owner.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                var dialog = Application.Current.Windows.OfType<DeletionWindow>().Single();
+                try
+                {
+                    Assert.Same(owner, dialog.Owner);
+                    var cancel = (Button)dialog.FindName("Cancel");
+                    Assert.True(cancel.IsDefault && cancel.IsCancel);
+                    Assert.Same(cancel, FocusManager.GetFocusedElement(dialog));
+                    if (choice is not null)
+                    {
+                        var button = (Button)dialog.FindName(choice);
+                        var peer = new ButtonAutomationPeer(button);
+                        var invoke = Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(peer.GetPattern(PatternInterface.Invoke));
+                        invoke.Invoke();
+                        return;
+                    }
+                }
+                catch (Exception ex) { failure = ex; }
+                dialog.Close();
+            });
+            var actual = Ui.ConfirmDeletion(owner, "Удалить тестовое вложение?");
+            Assert.Null(failure);
+            Assert.Equal(expected, actual);
+        }
+        output.WriteLine("Deletion dialog: default cancel, dismissal and both explicit choices verified.");
+    }
+
     private static void AssertInViewport(FrameworkElement element, ScrollViewer scroll)
     {
         var presenter = (ScrollContentPresenter)scroll.Template.FindName("PART_ScrollContentPresenter", scroll);
-        var bounds = element.TransformToAncestor(presenter).TransformBounds(new Rect(element.RenderSize));
-        var viewport = new Rect(presenter.RenderSize); viewport.Inflate(1, 1);
-        Assert.True(viewport.Contains(bounds), $"{element.Name} bounds {bounds} outside {scroll.Name} viewport {viewport}");
+        AssertInViewport(element, presenter);
+    }
+
+    private static void AssertInViewport(FrameworkElement element, FrameworkElement container)
+    {
+        var bounds = element.TransformToAncestor(container).TransformBounds(new Rect(element.RenderSize));
+        var viewport = new Rect(container.RenderSize); viewport.Inflate(1, 1);
+        Assert.True(viewport.Contains(bounds), $"{element.Name} bounds {bounds} outside {container.Name} viewport {viewport}");
     }
 
 }

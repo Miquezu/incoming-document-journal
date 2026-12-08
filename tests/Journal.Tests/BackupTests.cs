@@ -359,10 +359,10 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         await journal.RestoreBackup(archive, Path.Combine(data.Root, "after-wait-restored"));
     }
 
-    [Fact] public async Task Empty_journal_restores_and_last_success_is_not_invented_after_restart()
+    [Fact] public async Task Empty_journal_restores_and_only_a_published_backup_updates_the_restart_date()
     {
         var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal();
-        Assert.Null(journal.LastBackup);
+        Assert.Null(journal.LastVerifiedBackupUtc);
         var archive = Path.Combine(data.Root, "empty.journalbackup");
         var result = await journal.CreateBackup(archive); Assert.Equal(0, result.AttachmentCount);
         var directory = Path.Combine(data.Root, "empty-restored");
@@ -370,6 +370,24 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(directory, "files")));
         using var restarted = new LocalJournal(data.Config); await restarted.OpenLocal();
         Assert.Null(restarted.LastBackup); Assert.Same(result, journal.LastBackup);
+        Assert.Equal(result.VerifiedAtUtc, restarted.LastVerifiedBackupUtc);
+        await Assert.ThrowsAnyAsync<Exception>(() => restarted.CreateBackup(archive));
+        Assert.Equal(result.VerifiedAtUtc, restarted.LastVerifiedBackupUtc);
+    }
+
+    [Fact] public async Task Backup_cannot_publish_over_the_history_path_and_replaces_a_future_timestamp()
+    {
+        var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal();
+        var history = new BackupHistory(data.Source.DatabasePath, data.Config["Storage:Root"]!);
+        var path = history.PathForHistory();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await Assert.ThrowsAsync<ApiError>(() => journal.CreateBackup(path));
+        Assert.False(File.Exists(path));
+        File.WriteAllText(path, DateTimeOffset.UtcNow.AddDays(1).ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Null(history.Read());
+        var result = await journal.CreateBackup(Path.Combine(data.Root, "verified.journalbackup"));
+        Assert.False(journal.BackupDateWriteFailed);
+        Assert.Equal(result.VerifiedAtUtc, history.Read());
     }
 
     [Fact] public void Archive_publish_does_not_replace_a_file_created_after_the_initial_check()

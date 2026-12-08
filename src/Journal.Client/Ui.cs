@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -19,15 +20,15 @@ public static class Ui
 
     public static bool Confirm(string message) => MessageBox.Show(message, "Подтверждение", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
+    internal static void Announce(TextBlock status) =>
+        UIElementAutomationPeer.CreatePeerForElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+
     internal static bool? ConfirmDeletion(Window? owner, string message)
     {
-        message += "\n\nУдалить также копии, созданные журналом на общем диске?\n" +
-            "«Да» — удалить и сетевые копии. «Нет» — оставить их. «Отмена» — ничего не удалять.\n" +
-            "Папки и посторонние файлы не удаляются. Если сетевое удаление не подтверждено, данные в журнале сохранятся.";
-        var result = owner is null
-            ? MessageBox.Show(message, "Подтверждение удаления", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel)
-            : MessageBox.Show(owner, message, "Подтверждение удаления", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel);
-        return result switch { MessageBoxResult.Yes => true, MessageBoxResult.No => false, _ => null };
+        var dialog = new DeletionWindow(message);
+        if (owner?.IsLoaded == true) dialog.Owner = owner;
+        else dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        return dialog.ShowDialog() == true ? dialog.DeleteNetworkCopies : null;
     }
 
     internal static T? ClickedRow<T>(DataGrid grid, MouseButtonEventArgs e) where T : class =>

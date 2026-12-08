@@ -5,7 +5,8 @@
    <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
     <Button x:Name="CloseAction" Content="Закрыть" Tag="Close" IsCancel="True" HorizontalAlignment="Right"/>
    </Border>
-  <ProgressBar x:Name="Progress" DockPanel.Dock="Top" Height="3" IsIndeterminate="True" Visibility="Collapsed" Margin="4"/>
+   <ProgressBar x:Name="Progress" DockPanel.Dock="Top" Height="6" IsIndeterminate="True" Visibility="Collapsed" Margin="4"
+                AutomationProperties.Name="Идёт операция с резервной копией"/>
   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
    <StackPanel>
     <TextBlock Text="SQLite и локальные вложения" Style="{StaticResource SectionTitle}"/>

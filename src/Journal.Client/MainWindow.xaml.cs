@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Printing;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Journal.Contracts;
 using Journal.Data;
+using Journal.Update;
 using Microsoft.Win32;
 
 namespace Journal.Client;
@@ -17,6 +19,10 @@ public partial class MainWindow : Window
     private bool sectionsReady;
     private string appliedCustomerOrderSearch = "";
     private int customerOrderPage = 1;
+    internal const double QuickPreviewMinimumWidth = 1000;
+    private int previewRequest;
+    private string? networkRetryWarning;
+
     public MainWindow(LocalJournal journal)
     {
         vm = new MainViewModel(journal); InitializeComponent(); DataContext = vm; sectionsReady = true;
@@ -25,8 +31,14 @@ public partial class MainWindow : Window
         {
             if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo) or nameof(vm.IsOrder) or nameof(vm.IsTripOrder)) UpdateSectionColumns();
             if (e.PropertyName is nameof(vm.AppliedFilter) or nameof(vm.IsBusy)) UpdateSorting();
+            if (e.PropertyName == nameof(vm.SelectedDocument) && QuickPreview.IsVisible) _ = LoadQuickPreview();
         };
-        Loaded += async (_, _) => await vm.Initialize();
+        UpdateBackupReminder();
+        Loaded += async (_, _) =>
+        {
+            await vm.Initialize();
+            await RecoverDraft(startup: true);
+        };
         Closing += (_, e) => { if (vm.IsBusy) e.Cancel = true; };
     }
 
@@ -109,9 +121,60 @@ public partial class MainWindow : Window
             var staff = await vm.Journal.Employees();
             var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder, createBasedOn);
             await editor.RegistrationSuggestionTask;
-            new DocumentEditorWindow(editor) { Owner = this }.ShowDialog();
+            var window = new DocumentEditorWindow(editor) { Owner = this };
+            if (editor.IsNew) window.TrackDraft();
+            window.ShowDialog();
         });
         await vm.RefreshCommand.ExecuteAsync(null);
+    }
+
+    private async void OnRecoverDraft(object sender, RoutedEventArgs e) => await RecoverDraft(startup: false);
+
+    private async Task RecoverDraft(bool startup)
+    {
+        var opened = false;
+        await vm.Work(async () =>
+        {
+            var (slot, state) = await Task.Run(() => DraftRecovery.OpenLatest(vm.Journal.DatabasePath));
+            using (slot)
+            {
+                if (slot is null || state is null)
+                {
+                    if (!startup) MessageBox.Show(this, "Нет черновиков, доступных для восстановления.", "Черновики");
+                    return;
+                }
+                var prompt = state.SaveInterrupted
+                    ? $"Сохранение могло завершиться. Сначала сверьте журнал (номер: {state.Number}, дата: {state.RegistrationDate:dd.MM.yyyy}).\n\n«Да» — посмотреть поля без регистрации. «Нет» — убрать снимок после подтверждения. «Отмена» — оставить на потом."
+                    : "Найден локальный черновик новой карточки. «Да» — восстановить поля, «Нет» — убрать снимок после подтверждения, «Отмена» — оставить на потом.";
+                var choice = MessageBox.Show(this, prompt, "Восстановление черновика", MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question, MessageBoxResult.Cancel);
+                if (choice == MessageBoxResult.No && MessageBox.Show(this, "Удалить локальный снимок черновика? Карточки в журнале не изменятся.",
+                    "Удалить черновик", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+                    slot.Clear();
+                if (choice != MessageBoxResult.Yes) return;
+
+                var sources = state.Paths.Where(path => !string.IsNullOrWhiteSpace(path)).Take(128).ToArray();
+                var listed = await Task.Run(() => string.Join("\n", sources.Select(path => $"{path} — {DraftSourceStatus(path)}")));
+                var editor = new DocumentEditorViewModel(vm.Journal, null, await vm.Journal.Employees(),
+                    state.Outgoing, state.Memo, state.Order, state.TripOrder, viewOnly: state.SaveInterrupted);
+                editor.RestoreDraft(state);
+                var window = new DocumentEditorWindow(editor) { Owner = this };
+                var summary = listed.Length == 0 ? null : "Проверьте исходники и добавьте нужные файлы заново.\n" + listed +
+                    (state.Paths.Length > sources.Length ? "\nЧасть путей не показана." : "");
+                if (state.SaveInterrupted) window.ShowRecoveredSources(summary);
+                else window.TrackDraft(slot, summary);
+                window.ShowDialog();
+                opened = !state.SaveInterrupted && editor.Current is not null;
+            }
+        });
+        if (opened) await vm.RefreshCommand.ExecuteAsync(null);
+    }
+
+    private static string DraftSourceStatus(string path)
+    {
+        try { return File.Exists(Db.LocalPath(path, Environment.CurrentDirectory)) ? "найден" : "не найден"; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+        { return "не проверен"; }
     }
     private async void OnNewDocument(object sender, RoutedEventArgs e)
     {
@@ -155,6 +218,72 @@ public partial class MainWindow : Window
     {
         if (e.OriginalSource is DependencyObject source && FindParent<DataGridRow>(source) is not null && vm.SelectedDocument is { } row) await OpenDocument(row.Id);
     }
+
+    private async void OnQuickPreview(object sender, RoutedEventArgs e)
+    {
+        if (!vm.IsIdle || vm.SelectedDocument is not { } row) return;
+        if (DocumentListPane.ActualWidth < QuickPreviewMinimumWidth) { await OpenDocument(row.Id); return; }
+        QuickPreview.Visibility = Visibility.Visible;
+        CloseQuickPreviewAction.Focus();
+        await LoadQuickPreview();
+    }
+
+    private void OnCloseQuickPreview(object sender, RoutedEventArgs e)
+    {
+        HideQuickPreview();
+        DocumentsGrid.Focus();
+    }
+
+    private void OnDocumentListSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width < QuickPreviewMinimumWidth && QuickPreview is not null) HideQuickPreview();
+    }
+
+    private void HideQuickPreview()
+    {
+        previewRequest++;
+        QuickPreview.Visibility = Visibility.Collapsed;
+        QuickPreviewBody.DataContext = null;
+    }
+
+    private async Task LoadQuickPreview()
+    {
+        var request = ++previewRequest;
+        QuickPreviewBody.DataContext = null;
+        if (vm.SelectedDocument is not { } row) { QuickPreviewStatus.Text = "Выберите документ в таблице."; return; }
+        QuickPreviewStatus.Text = "Читаем карточку…";
+        try
+        {
+            var detail = await vm.Journal.GetDocument(row.Id);
+            if (request != previewRequest || vm.SelectedDocument?.Id != row.Id) return;
+            string EmployeeName(Guid? id) => vm.Staff.FirstOrDefault(e => e.Id == id)?.FullName ?? "";
+            QuickPreviewBody.DataContext = new
+            {
+                Heading = string.IsNullOrWhiteSpace(detail.Title) ? $"№ {detail.DisplayNumber}" : detail.Title,
+                Details = string.Join("\n", new[]
+                {
+                    $"№ {detail.DisplayNumber} · {detail.RegistrationDate:dd.MM.yyyy}",
+                    Labeled("Отправитель", detail.Sender), Labeled("Кому", detail.Recipient), Labeled("Исполнитель", detail.Executor),
+                    Labeled("Автор", EmployeeName(detail.AuthorId)), Labeled("Разработчик", detail.Developer),
+                     Labeled("Командируемые", string.Join(", ", detail.Trips
+                         .Select(t => t.EmployeeId.HasValue ? EmployeeName(t.EmployeeId) : t.FullName).Where(n => n.Length > 0))),
+                    Labeled("Сотрудники", string.Join(", ", detail.Employees.Select(e => EmployeeName(e.EmployeeId)).Where(n => n.Length > 0))),
+                    detail.IsArchived ? "В архиве" : ""
+                }.Where(v => v.Length > 0)),
+                detail.Content,
+                FilesHeading = detail.Attachments.Count == 0 ? "Нет вложений" : $"Вложения: {detail.Attachments.Count}",
+                Files = detail.Attachments.Select(a => a.FileName).ToArray()
+            };
+            QuickPreviewStatus.Text = "";
+        }
+        catch (Exception)
+        {
+            if (request == previewRequest) QuickPreviewStatus.Text = "Не удалось прочитать карточку. Откройте её из журнала.";
+        }
+    }
+
+    private static string Labeled(string label, string value) =>
+        string.IsNullOrWhiteSpace(value) ? "" : $"{label}: {value}";
     private static T? FindParent<T>(DependencyObject item) where T : DependencyObject
     {
         for (var current = item; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
@@ -195,7 +324,11 @@ public partial class MainWindow : Window
         CommandManager.InvalidateRequerySuggested();
         PreviousCustomerOrderPage.IsEnabled = customerOrderPage > 1;
         NextCustomerOrderPage.IsEnabled = customerOrderPage < pages;
-        CustomerOrderStatus.Text = $"Найдено: {result.Total} · Страница {customerOrderPage} из {pages}";
+        CustomerOrderStatus.Text = $"Найдено: {result.Total}";
+        CustomerOrderPageStatus.Text = $"Страница {customerOrderPage} из {pages}";
+        EmptyProjects.Text = result.Total != 0 ? "" : string.IsNullOrWhiteSpace(text)
+            ? "Проектов пока нет. Нажмите «Создать проект»."
+            : "Проекты не найдены. Измените запрос и нажмите «Найти».";
     }
 
     private async void OnDocumentHistory(object sender, RoutedEventArgs e)
@@ -217,8 +350,63 @@ public partial class MainWindow : Window
         await vm.Work(async () => new RegisteredMailSettingsWindow(vm.Journal, await vm.Journal.RegisteredMailParent()) { Owner = this }.ShowDialog());
     }
 
-    private async void OnBackup(object sender, RoutedEventArgs e) =>
+    private async void OnNetworkQueue(object sender, RoutedEventArgs e) => await vm.Work(() =>
+    {
+        new NetworkQueueWindow(vm.Journal, () => networkRetryWarning, warning => networkRetryWarning = warning)
+            { Owner = this }.ShowDialog();
+        return Task.CompletedTask;
+    });
+
+    private async void OnBackup(object sender, RoutedEventArgs e)
+    {
         await vm.Work(() => { new BackupWindow(vm.Journal) { Owner = this }.ShowDialog(); return Task.CompletedTask; });
+        UpdateBackupReminder();
+    }
+
+    private async void OnCheckUpdate(object sender, RoutedEventArgs e)
+    {
+        if (vm.IsBusy || Application.Current is not App app) return;
+        string? restartStage = null;
+        await vm.Work(async () =>
+        {
+            var install = InstalledJournal.Find();
+            if (install is null || !install.IsThisClient(Environment.ProcessPath) || !JournalUpdater.HasHost)
+                throw new IOException("Обновление доступно только для журнала, установленного через установщик с поддержкой обновлений.");
+            var publicKey = UpdatePackage.PublicKey()
+                ?? throw new IOException("Эта сборка не подключена к подписанным обновлениям.");
+            await Task.Run(install.RequirePrivateInstall);
+            var current = install.Version;
+            var schema = await Task.Run(LocalJournal.UpdateSchema);
+            var update = await JournalUpdater.Check(publicKey);
+            if (update is null || update.Package.Version <= current)
+            {
+                MessageBox.Show(this, "Подписанного обновления для этой версии пока нет.", "Обновление журнала");
+                return;
+            }
+            if (!update.Package.AppliesTo(current, schema))
+                throw new IOException("Новая версия использует другую схему базы. Установите её вручную после проверки резервной копии.");
+            if (MessageBox.Show(this, $"Доступна версия {update.Package.Version}. Журнал скачает обновление, создаст проверенную резервную копию и перезапустится.\n\nПродолжить?",
+                "Обновление журнала", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+
+            InstalledJournal.RequireOtherClientsClosed(Environment.ProcessId);
+            var stage = await JournalUpdater.Download(update);
+            await vm.Journal.CreateUpdateBackup(JournalUpdater.BackupDestination(current));
+            UpdateBackupReminder();
+            await JournalUpdater.PrepareRestart(install, stage, current, schema);
+            restartStage = stage;
+        });
+        if (restartStage is null) return;
+        app.UpdateStage = restartStage;
+        Close();
+        if (IsVisible) app.UpdateStage = null;
+    }
+
+    private void UpdateBackupReminder()
+    {
+        var now = DateTimeOffset.UtcNow;
+        BackupReminder.Visibility = vm.Journal.LastVerifiedBackupUtc is { } date && date <= now && date > now.AddDays(-7)
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     private async void OnExport(object sender, RoutedEventArgs e)
     {

@@ -3,8 +3,36 @@
         xmlns:contracts="clr-namespace:Journal.Contracts;assembly=Journal.Contracts"
         Title="Карточка проекта" Style="{StaticResource AppWindow}" Width="940" Height="650" MinWidth="600" MinHeight="520"
         WindowStartupLocation="CenterOwner" Loaded="OnLoaded" Closing="OnClosing">
- <Border Style="{StaticResource Surface}" Margin="12" Padding="12">
-    <DockPanel>
+  <Border Style="{StaticResource Surface}" Margin="12" Padding="12">
+     <DockPanel>
+      <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><DockPanel>
+       <Button DockPanel.Dock="Right" Content="Закрыть" Tag="Close" Click="OnClose" VerticalAlignment="Center"/>
+       <Grid>
+        <TextBlock x:Name="Status" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.LiveSetting="Polite">
+         <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource TableStatus}">
+          <Style.Triggers><DataTrigger Binding="{Binding IsVisible, ElementName=MaterialsPanel}" Value="True">
+           <Setter Property="Visibility" Value="Collapsed"/>
+          </DataTrigger></Style.Triggers>
+         </Style></TextBlock.Style>
+        </TextBlock>
+        <ScrollViewer MaxHeight="72" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Visibility="{Binding IsVisible, ElementName=MaterialsPanel, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="Состояние материалов проекта">
+         <TextBlock x:Name="MaterialStatus" Style="{StaticResource TableStatus}" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.LiveSetting="Polite"/>
+        </ScrollViewer>
+       </Grid>
+      </DockPanel></Border>
+      <ScrollViewer x:Name="ProjectScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+       <DockPanel Height="{Binding ViewportHeight, ElementName=ProjectScroll}">
+        <DockPanel.Style><Style TargetType="DockPanel">
+         <Setter Property="MinHeight" Value="335"/>
+         <Style.Triggers><MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+           <Condition Binding="{Binding IsExpanded, ElementName=ProjectRequisites}" Value="True"/>
+           <Condition Binding="{Binding IsVisible, ElementName=MaterialsPanel}" Value="True"/>
+          </MultiDataTrigger.Conditions>
+          <Setter Property="MinHeight" Value="592"/>
+         </MultiDataTrigger></Style.Triggers>
+        </Style></DockPanel.Style>
      <TextBlock x:Name="ProjectHeading" DockPanel.Dock="Top" Text="Новый проект" Style="{StaticResource SectionTitle}"
                 Margin="4,0,4,4" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
      <Expander x:Name="ProjectRequisites" DockPanel.Dock="Top" Header="Реквизиты проекта" IsExpanded="True" Margin="4,0,4,8" HorizontalContentAlignment="Stretch">
@@ -42,39 +70,24 @@
        </ScrollViewer>
       </DockPanel>
      </Expander>
-     <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><DockPanel>
-      <Button DockPanel.Dock="Right" Content="Закрыть" Tag="Close" Click="OnClose" VerticalAlignment="Center"/>
-      <Grid>
-       <TextBlock x:Name="Status" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.LiveSetting="Polite">
-        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource TableStatus}">
-         <Style.Triggers><DataTrigger Binding="{Binding IsVisible, ElementName=MaterialsPanel}" Value="True">
-          <Setter Property="Visibility" Value="Collapsed"/>
-         </DataTrigger></Style.Triggers>
-        </Style></TextBlock.Style>
-       </TextBlock>
-       <ScrollViewer MaxHeight="72" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                     Visibility="{Binding IsVisible, ElementName=MaterialsPanel, Converter={StaticResource VisibleWhenTrue}}" AutomationProperties.Name="Состояние материалов проекта">
-        <TextBlock x:Name="MaterialStatus" Style="{StaticResource TableStatus}" TextWrapping="Wrap" TextTrimming="None" AutomationProperties.LiveSetting="Polite"/>
-       </ScrollViewer>
-      </Grid>
-     </DockPanel></Border>
      <Grid x:Name="ProjectMaterials" Visibility="Collapsed">
       <DockPanel x:Name="MaterialsPanel">
         <TextBlock DockPanel.Dock="Top" Text="Материалы проекта" Style="{StaticResource SectionTitle}" Margin="4,0,4,4"/>
-         <Grid DockPanel.Dock="Top" AutomationProperties.Name="Поиск материалов">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid DockPanel.Dock="Top" AutomationProperties.Name="Поиск материалов" SizeChanged="OnMaterialSearchSizeChanged">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <TextBox x:Name="MaterialSearch" MaxLength="500" KeyDown="OnMaterialSearchKey"
                    md:HintAssist.Hint="Поиск по материалам" AutomationProperties.Name="Поиск по материалам"
                    ToolTip="Название, участник, номер документа или имя файла"/>
           <Button Grid.Column="1" Content="Найти" Tag="Magnify" Click="OnSearchMaterials" VerticalAlignment="Center"/>
-          <ComboBox x:Name="MaterialKind" Grid.Column="2" Width="174" SelectedIndex="0"
+           <ComboBox x:Name="MaterialKind" Grid.Column="2" Width="196" SelectedIndex="0"
                     SelectionChanged="OnMaterialKindChanged" AutomationProperties.Name="Вид материалов">
            <ComboBoxItem Content="Все"/><ComboBoxItem Content="Связанные документы"/><ComboBoxItem Content="Файлы проекта"/>
           </ComboBox>
          </Grid>
          <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4" AutomationProperties.Name="Действия с материалами проекта">
           <Button x:Name="AddAttachment" Content="Добавить файл…" Tag="Paperclip" Click="OnAddAttachment" Style="{StaticResource PrimaryButton}"/>
-          <Button Content="Привязать документ…" Tag="LinkVariant" Click="OnChoose"/>
+           <Button x:Name="ChooseDocumentAction" Content="Привязать документ…" Tag="LinkVariant" Click="OnChoose"/>
           <Button x:Name="OpenAction" Content="Открыть документ" Tag="OpenInNew" Click="OnOpen" Visibility="Collapsed"/>
           <Button x:Name="MoreMaterialActions" Content="Ещё" Tag="ChevronDown" Style="{StaticResource MoreButton}" AutomationProperties.Name="Дополнительные действия с материалами">
            <Button.ContextMenu><ContextMenu>
@@ -149,7 +162,9 @@
         </DataGrid.Columns>
        </DataGrid>
        </DockPanel>
-     </Grid>
-  </DockPanel>
+      </Grid>
+       </DockPanel>
+      </ScrollViewer>
+   </DockPanel>
  </Border>
 </Window>

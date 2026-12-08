@@ -180,7 +180,12 @@ public partial class CustomerOrderWindow : Window
     }
     private async void OnPreviousCandidates(object sender, RoutedEventArgs e) => await Work(() => ShowCandidates(appliedOutgoing, appliedSearch, page - 1));
     private async void OnNextCandidates(object sender, RoutedEventArgs e) => await Work(() => ShowCandidates(appliedOutgoing, appliedSearch, page + 1));
-    private async void OnShowMaterials(object sender, RoutedEventArgs e) => await Work(() => ShowMaterials());
+    private async void OnShowMaterials(object sender, RoutedEventArgs e)
+    {
+        if (!choosing || working) return;
+        await Work(() => ShowMaterials());
+        if (!choosing) RestoreMaterialsFocus();
+    }
     private async void OnReloadDocuments(object sender, RoutedEventArgs e) => await Work(() => LoadLinked());
     private void OnCandidateSelection(object sender, SelectionChangedEventArgs e) =>
         LinkAction.IsEnabled = MailGrid.SelectedItem is CustomerOrderDocumentRow;
@@ -205,12 +210,39 @@ public partial class CustomerOrderWindow : Window
     {
         if (MailGrid.SelectedItem is CustomerOrderDocumentRow row) await Link(row);
     }
-    private Task Link(CustomerOrderDocumentRow row) => Work(async () =>
+    private async Task Link(CustomerOrderDocumentRow row)
     {
-        if (!choosing || Order is not { } order) return;
-        await journal.LinkCustomerOrderDocument(order.Id, row.Id);
-        await ShowMaterials(row.Id);
-    });
+        if (working || !choosing || Order is not { } order) return;
+        await Work(async () =>
+        {
+            await journal.LinkCustomerOrderDocument(order.Id, row.Id);
+            await ShowMaterials(row.Id);
+        });
+        if (!choosing) RestoreMaterialsFocus(row.Id);
+    }
+
+    private void RestoreMaterialsFocus(Guid? linked = null)
+    {
+        if (!IsActive || Keyboard.FocusedElement is FrameworkElement { IsVisible: true, IsEnabled: true } focused &&
+            !ReferenceEquals(focused, this)) return;
+        if (linked is { } id && MaterialGrid.SelectedItem is MaterialRow { Document.Id: var selected } row && id == selected)
+        {
+            MaterialGrid.ScrollIntoView(row);
+            MaterialGrid.UpdateLayout();
+            if (MaterialGrid.ItemContainerGenerator.ContainerFromItem(row) is DataGridRow container && container.Focus()) return;
+            if (MaterialGrid.Focus()) return;
+        }
+        ChooseDocumentAction.Focus();
+    }
+
+    private void OnMaterialSearchSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged) return;
+        var compact = e.NewSize.Width < 500;
+        Grid.SetRow(MaterialKind, compact ? 1 : 0);
+        Grid.SetColumn(MaterialKind, compact ? 0 : 2);
+        MaterialKind.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+    }
 
     private Task OpenDocument(CustomerOrderDocumentRow row) => Work(async () =>
     {

@@ -3,7 +3,9 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Journal.Contracts;
+using Journal.Data;
 using Microsoft.Win32;
 
 namespace Journal.Client;
@@ -11,12 +13,123 @@ namespace Journal.Client;
 public partial class DocumentEditorWindow : Window
 {
     private readonly DocumentEditorViewModel vm;
+    private DraftRecovery? draft;
+    private DispatcherTimer? draftTimer;
+    private bool draftInterrupted;
+    private readonly CancellationTokenSource duplicateCancellation = new();
+    private readonly Queue<(Guid Id, string Path, long Size)> duplicateCandidates = new();
+    private readonly Dictionary<Guid, (Guid DocumentId, string Name)> duplicateMatches = [];
+    private bool checkingDuplicates;
     private bool needsInitialCopyConfirmation;
     public DocumentEditorWindow(DocumentEditorViewModel vm)
     {
         this.vm = vm;
         needsInitialCopyConfirmation = vm.Current is null;
         InitializeComponent(); DataContext = vm;
+        if (vm.IsNew && vm.IsIncoming && !vm.ViewOnly)
+        {
+            vm.IncomingFileStaged += QueueDuplicateCheck;
+            vm.Attachments.CollectionChanged += (_, _) => RenderDuplicate();
+        }
+    }
+
+    internal void TrackDraft(DraftRecovery? recovered = null, string? sources = null)
+    {
+        ShowRecoveredSources(sources);
+        try { draft = recovered ?? DraftRecovery.Create(vm.Journal.DatabasePath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ShowDraftNotice("Не удалось включить локальное восстановление черновика.");
+            return;
+        }
+        draftTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(750) };
+        draftTimer.Tick += (_, _) =>
+        {
+            draftTimer.Stop();
+            if (!vm.IsNew || draftInterrupted) return;
+            try { draft.Write(vm.CaptureDraft(false)); DraftNotice.Visibility = Visibility.Collapsed; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            { ShowDraftNotice("Не удалось обновить локальный черновик. Предыдущий снимок, если он был, сохранён."); }
+        };
+        vm.DraftChanged += draftTimer.Start;
+        vm.BeforeNewSave += () =>
+        {
+            draftTimer.Stop();
+            if (!draft.PrepareSave(vm.CaptureDraft(false)))
+                ShowDraftNotice("Не удалось создать снимок перед сохранением. Прежнего черновика больше нет, карточка сохраняется.");
+            draftInterrupted = true;
+        };
+        vm.RegistrationRejected += () =>
+        {
+            draftInterrupted = false;
+            draftTimer.Start();
+        };
+        if (vm.IsDirty) draftTimer.Start();
+    }
+
+    internal void ShowRecoveredSources(string? sources)
+    {
+        if (sources is null) return;
+        RecoveredPaths.Text = sources;
+        RecoveredSources.Visibility = Visibility.Visible;
+    }
+
+    private void ShowDraftNotice(string text)
+    {
+        DraftNotice.Text = text;
+        DraftNotice.Visibility = Visibility.Visible;
+        Ui.Announce(DraftNotice);
+    }
+
+    private async void QueueDuplicateCheck(Guid id, string path, long size)
+    {
+        if (duplicateCandidates.Count >= 8) return;
+        duplicateCandidates.Enqueue((id, path, size));
+        if (checkingDuplicates) return;
+        checkingDuplicates = true;
+        var ct = duplicateCancellation.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested && vm.IsNew && duplicateCandidates.TryDequeue(out var candidate))
+            {
+                if (!vm.IsStaged(candidate.Id)) continue;
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                    var match = await Task.Run(() => vm.Journal.FindIncomingDuplicate(candidate.Path, candidate.Size, timeout.Token), timeout.Token);
+                    if (!ct.IsCancellationRequested && vm.IsNew && vm.IsStaged(candidate.Id) && match is { } document)
+                    {
+                        duplicateMatches[candidate.Id] = (document, Path.GetFileName(candidate.Path));
+                        RenderDuplicate();
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or
+                    InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException) { }
+            }
+        }
+        finally { checkingDuplicates = false; }
+    }
+
+    private void RenderDuplicate()
+    {
+        var match = duplicateMatches.FirstOrDefault(entry => vm.IsStaged(entry.Key));
+        DuplicatePanel.Visibility = vm.IsNew && match.Key != Guid.Empty ? Visibility.Visible : Visibility.Collapsed;
+        if (DuplicatePanel.Visibility != Visibility.Visible) return;
+        DuplicateNotice.Text = $"На момент проверки файл «{match.Value.Name}» совпал с вложением входящей карточки. Сохранение не заблокировано.";
+        Ui.Announce(DuplicateNotice);
+    }
+
+    private async void OnOpenDuplicate(object sender, RoutedEventArgs e)
+    {
+        var match = duplicateMatches.FirstOrDefault(entry => vm.IsStaged(entry.Key));
+        if (!vm.IsNew || match.Key == Guid.Empty) return;
+        await vm.Work(async () =>
+        {
+            var document = await vm.Journal.GetDocument(match.Value.DocumentId);
+            var staff = await vm.Journal.Employees();
+            new DocumentEditorWindow(new DocumentEditorViewModel(vm.Journal, document, staff, viewOnly: true)) { Owner = this }.ShowDialog();
+        });
     }
 
     private void OnClose(object sender, RoutedEventArgs e) => Close();
@@ -33,6 +146,12 @@ public partial class DocumentEditorWindow : Window
     {
         if (!vm.CanSave) return;
         await vm.SaveCommand.ExecuteAsync(null);
+        if (draft is not null && vm.Current is not null && !vm.IsDirty)
+        {
+            try { draft.Clear(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { ShowDraftNotice("Документ сохранён, но временный черновик не удалось убрать."); }
+        }
         if (needsInitialCopyConfirmation && vm.Current is not null && !vm.IsDirty)
         {
             needsInitialCopyConfirmation = false;
@@ -42,12 +161,23 @@ public partial class DocumentEditorWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         if (vm.IsBusy) { e.Cancel = true; return; }
-        if (vm.IsDirty && !Ui.Confirm("Закрыть карточку без сохранения изменений? Ещё не сохранённые вложения не будут прикреплены.")) e.Cancel = true;
+        if (vm.IsDirty && !Ui.Confirm("Закрыть карточку без сохранения изменений? Ещё не сохранённые вложения не будут прикреплены.")) { e.Cancel = true; return; }
+        try { draft?.Clear(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ShowDraftNotice("Локальный снимок не удалён. Проверьте доступ к папке черновиков.");
+            e.Cancel = MessageBox.Show(this, "Не удалось удалить локальный снимок черновика. Закрыть карточку и оставить снимок на диске?",
+                "Закрытие карточки", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes;
+        }
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        vm.ReleaseRecognizedPdfs();
+        draftTimer?.Stop();
+        draft?.Dispose();
+        duplicateCancellation.Cancel();
+        duplicateCancellation.Dispose();
+        vm.ReleaseRecognizedFiles();
         base.OnClosed(e);
     }
 
@@ -97,6 +227,62 @@ public partial class DocumentEditorWindow : Window
         if (selection.IncomingNumber is not null && !string.IsNullOrWhiteSpace(vm.IncomingNumber)) filled.Add("№ входящего");
         if (filled.Count > 0 && !Ui.Confirm("Заменить уже заполненные поля выбранными подсказками?\n\n" + string.Join(", ", filled))) return;
         await Ui.Run(() => { vm.ApplyPdfImport(path, selection, replaceFilled: filled.Count > 0); return Task.CompletedTask; });
+    }
+
+    private async void OnSuggestWord(object sender, RoutedEventArgs e)
+    {
+        if (!vm.CanEdit || !vm.ShowWordImport) return;
+        var picker = new OpenFileDialog { Title = "Выбрать файл Word", Filter = "Документы Word|*.doc;*.docx" };
+        if (picker.ShowDialog(this) != true) return;
+        await SuggestFromWord(picker.FileName);
+    }
+
+    private async void OnSuggestWordFromAttachment(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { DataContext: AttachmentInfo file } && vm.StagedWordPath(file) is { } path)
+            await SuggestFromWord(path, file);
+    }
+
+    private async Task SuggestFromWord(string path, AttachmentInfo? staged = null)
+    {
+        bool CanApply() => vm.CanEdit && vm.ShowWordImport && (staged is null || vm.StagedWordPath(staged) == path);
+        if (!CanApply()) return;
+        (string Text, FileStream? Input)? result = null;
+        await vm.Work(async () => result = await vm.ReadWordPreview(path));
+        if (result is not { } word) return;
+        var input = word.Input;
+        try
+        {
+            if (!CanApply()) return;
+            if (string.IsNullOrWhiteSpace(word.Text))
+            {
+                MessageBox.Show(this, "В начале документа нет текста, доступного для выбора. Реквизиты можно ввести в карточке вручную.",
+                    "Реквизиты из Word", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var preview = new WordSuggestionsWindow(Path.GetFileName(path), word.Text, canAttach: !vm.HasStagedFile(path)) { Owner = this };
+            if (preview.ShowDialog() != true) return;
+            var (party, title) = preview.Selection;
+            var filled = new List<string>();
+            if (party.Length > 0 && party != vm.Sender && !string.IsNullOrWhiteSpace(vm.Sender)) filled.Add("отправитель");
+            if (title.Length > 0 && title != vm.Title && !string.IsNullOrWhiteSpace(vm.Title)) filled.Add("название");
+            if (filled.Count > 0 && MessageBox.Show(this, "Заменить уже заполненные поля?\n\n" + string.Join(", ", filled),
+                    "Реквизиты из Word", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (!CanApply()) return;
+            await Ui.Run(() =>
+            {
+                if (input is not null && (preview.AttachFile || vm.HasStagedFile(path)))
+                {
+                    if (!vm.KeepWordPreviewFile(path, input, preview.AttachFile))
+                        throw new InvalidOperationException("Вложение изменилось. Откройте реквизиты ещё раз.");
+                    input = null;
+                }
+                vm.ApplyWordSuggestions(party, title, replaceFilled: filled.Count > 0);
+                return Task.CompletedTask;
+            });
+        }
+        finally { input?.Dispose(); }
     }
 
     private async void OnSharedCopy(object sender, RoutedEventArgs e) => await CopyShared();
@@ -178,13 +364,23 @@ public partial class DocumentEditorWindow : Window
         if (Ui.ClickedRow<AttachmentInfo>(AttachmentsGrid, e) is { } file) await OpenFile(file);
     }
 
-    private void OnAttachmentMenuOpening(object sender, ContextMenuEventArgs e) =>
-        e.Handled = vm.IsBusy || sender is not DataGridRow { Item: AttachmentInfo file } ||
-            vm.Current?.Attachments.Any(a => a.Id == file.Id) != true;
+    private void OnAttachmentMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (vm.IsBusy || sender is not DataGridRow { Item: AttachmentInfo file, ContextMenu: { } menu })
+        {
+            e.Handled = true;
+            return;
+        }
+        var saved = !vm.ViewOnly && vm.Current?.Attachments.Any(a => a.Id == file.Id) == true;
+        var stagedWord = vm.StagedWordPath(file) is not null;
+        ((MenuItem)menu.Items[0]).Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
+        ((MenuItem)menu.Items[1]).Visibility = stagedWord ? Visibility.Visible : Visibility.Collapsed;
+        e.Handled = !saved && !stagedWord;
+    }
 
     private async void OnOpenFileLocation(object sender, RoutedEventArgs e)
     {
-        if (sender is not MenuItem { DataContext: AttachmentInfo file } || vm.Current is not { } document ||
+        if (vm.ViewOnly || sender is not MenuItem { DataContext: AttachmentInfo file } || vm.Current is not { } document ||
             !document.Attachments.Any(a => a.Id == file.Id)) return;
         await vm.Work(() => Ui.OpenFileLocation(file.FileName, (reveal, ct) => vm.Journal.RevealDocumentSharedFile(document.Id, file.Id, reveal, ct),
             path => vm.Journal.Download(document.Id, file.Id, path)));

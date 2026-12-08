@@ -1,0 +1,33 @@
+<Window x:Class="Journal.Client.WordSuggestionsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:md="http://materialdesigninxaml.net/winfx/xaml/themes"
+ x:ClassModifier="internal" Title="Реквизиты из Word" Style="{StaticResource AppWindow}"
+ Width="800" Height="640" MinWidth="460" MinHeight="480" WindowStartupLocation="CenterOwner"
+ FocusManager.FocusedElement="{Binding ElementName=WordText}">
+ <DockPanel Margin="16">
+  <StackPanel DockPanel.Dock="Top">
+   <TextBlock x:Name="SourceName" Style="{StaticResource SectionTitle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="4,0,4,8"/>
+   <TextBlock x:Name="PreviewHelp" Style="{StaticResource HelpText}" Text="Выделите фрагмент и перенесите его в нужное поле. Здесь начало основного текста без оформления."/>
+  </StackPanel>
+  <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}">
+   <StackPanel>
+    <TextBlock x:Name="SelectionHelp" Style="{StaticResource HelpText}" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <TextBox x:Name="SenderValue" md:HintAssist.Hint="Отправитель" AutomationProperties.Name="Отправитель" MaxLength="500"/>
+     <Button x:Name="SelectSender" Grid.Column="1" Content="В отправителя" Click="OnAssign" IsEnabled="False"/>
+     <TextBox x:Name="TitleValue" Grid.Row="1" md:HintAssist.Hint="Название" AutomationProperties.Name="Название" MaxLength="500"/>
+     <Button x:Name="SelectTitle" Grid.Row="1" Grid.Column="1" Content="В название" Click="OnAssign" IsEnabled="False"/>
+    </Grid>
+     <CheckBox x:Name="AttachSource" Content="Прикрепить этот файл" Visibility="Collapsed"/>
+     <WrapPanel HorizontalAlignment="Right">
+     <Button x:Name="ApplyAction" Content="Применить" Tag="Check" Style="{StaticResource PrimaryButton}" Click="OnApply" IsEnabled="False" IsDefault="True"/>
+     <Button Content="Отмена" Tag="Close" IsCancel="True"/>
+    </WrapPanel>
+   </StackPanel>
+  </Border>
+  <TextBox x:Name="WordText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" IsInactiveSelectionHighlightEnabled="True"
+           VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Начало текста Word"
+           md:HintAssist.Hint="Текст Word"/>
+ </DockPanel>
+</Window>

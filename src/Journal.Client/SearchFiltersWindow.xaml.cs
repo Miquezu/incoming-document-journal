@@ -17,13 +17,17 @@ public partial class SearchFiltersWindow : Window
     }
 
     private async void OnSavedFiltersExpanded(object sender, RoutedEventArgs e) =>
-        await vm.Work(() => RefreshSavedFilters((SavedFilterChoice.SelectedItem as SavedFilter)?.Id));
+        await WithStatus("Загружаются сохранённые фильтры…",
+            () => vm.Work(() => RefreshSavedFilters((SavedFilterChoice.SelectedItem as SavedFilter)?.Id)));
 
     private async Task RefreshSavedFilters(Guid? select = null)
     {
         var filters = await Task.Run(savedFilters.Read);
         SavedFilterChoice.ItemsSource = filters;
         SavedFilterChoice.SelectedItem = filters.FirstOrDefault(f => f.Id == select);
+        SavedFilterChoice.IsEnabled = filters.Length > 0;
+        SavedFilterStatus.Text = filters.Length == 0 ? "Сохранённых фильтров пока нет. Задайте условия и сохраните их под своим названием."
+            : "Выберите фильтр и загрузите условия. Чтобы применить их, нажмите «Найти».";
     }
 
     private async void OnSaveFilter(object sender, RoutedEventArgs e) => await SaveFilter();
@@ -35,7 +39,7 @@ public partial class SearchFiltersWindow : Window
         await SaveFilter();
     }
 
-    private Task SaveFilter() => vm.Work(async () =>
+    private Task SaveFilter() => WithStatus("Сохраняется фильтр…", () => vm.Work(async () =>
     {
         var filter = vm.BuildFilter();
         var name = SavedFilterName.Text;
@@ -43,7 +47,7 @@ public partial class SearchFiltersWindow : Window
         await RefreshSavedFilters(saved.Id);
         SavedFilterName.Clear();
         SavedFilterStatus.Text = $"Фильтр «{saved.Name}» сохранён.";
-    });
+    }));
 
     private async void OnLoadSavedFilter(object sender, RoutedEventArgs e) => await vm.Work(() =>
     {
@@ -60,25 +64,34 @@ public partial class SearchFiltersWindow : Window
         if (SavedFilterChoice.SelectedItem is not SavedFilter saved ||
             MessageBox.Show(this, $"Удалить сохранённый фильтр «{saved.Name}»? Документы и текущий поиск не изменятся.",
                 "Удалить фильтр", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        await vm.Work(async () =>
+        await WithStatus("Удаляется сохранённый фильтр…", () => vm.Work(async () =>
         {
             await Task.Run(() => savedFilters.Delete(saved));
             await RefreshSavedFilters();
-            SavedFilterStatus.Text = "Список обновлён. Текущий поиск не изменён.";
-        });
+        }));
     }
 
     private void OnClosing(object? sender, CancelEventArgs e) { if (vm.IsBusy) e.Cancel = true; }
+    private async Task WithStatus(string message, Func<Task> action)
+    {
+        if (vm.IsBusy) return;
+        OperationStatus.Text = message;
+        OperationStatus.Visibility = Visibility.Visible;
+        Ui.Announce(OperationStatus);
+        try { await action(); }
+        finally { OperationStatus.Visibility = Visibility.Collapsed; }
+    }
+
     private async void OnApply(object sender, RoutedEventArgs e)
     {
         var previous = vm.AppliedFilter;
-        await vm.SearchCommand.ExecuteAsync(null);
+        await WithStatus("Поиск документов…", () => vm.SearchCommand.ExecuteAsync(null));
         if (!ReferenceEquals(previous, vm.AppliedFilter)) Close();
     }
     private async void OnReset(object sender, RoutedEventArgs e)
     {
         var previous = vm.AppliedFilter;
-        await vm.ResetCommand.ExecuteAsync(null);
+        await WithStatus("Сбрасываются условия поиска…", () => vm.ResetCommand.ExecuteAsync(null));
         if (!ReferenceEquals(previous, vm.AppliedFilter)) Close();
     }
 }
