@@ -24,7 +24,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
 
     private static DocumentWrite Draft(Guid author, string type = "payment", int year = 2026) => new()
     {
-        IsMemo = true, MemoType = type, AuthorId = author, RegistrationDate = new(year, 1, 1),
+        Kind = JournalKind.Memo, MemoType = type, AuthorId = author, RegistrationDate = new(year, 1, 1),
         PaymentRecipient = type == "payment" ? "ООО Ёлка; ИП Петров" : "", AmountKopecks = type == "payment" ? 12345 : null,
         Title = type == "report" ? "О выполнении задания" : ""
     };
@@ -61,7 +61,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         var first = await journal.Save(null, Draft(author));
         Assert.Equal(1, first.Number); Assert.Equal("1", first.DisplayNumber); Assert.Equal("1", first.FolderName);
         Assert.Equal(1, (await journal.Save(null, new() { RegistrationDate = first.RegistrationDate })).Number);
-        Assert.Equal(1, (await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "07", RegistrationDate = first.RegistrationDate })).Number);
+        Assert.Equal(1, (await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "07", RegistrationDate = first.RegistrationDate })).Number);
         var parallel = await Task.WhenAll(Enumerable.Range(0, 10).Select(i => journal.Save(null, Draft(author, i % 2 == 0 ? "report" : "payment"))));
         Assert.Equal(Enumerable.Range(2, 10).Select(n => (long)n), parallel.Select(d => d.Number).Order());
         Assert.Equal(1, (await journal.Save(null, Draft(author, "report", 2027))).Number);
@@ -111,7 +111,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(null, draft))).Status); // Disabled transfer recipient.
         draft.Version = d.Version; draft.TransferredToId = null; draft.TransferredTo = "Канцелярия / курьер";
         d = await journal.Save(d.Id, draft); Assert.Null(d.TransferredToId); Assert.Equal(draft.TransferredTo, d.TransferredTo);
-        var row = Assert.Single(await journal.Rows(new() { IsMemo = true, TransferredTo = "КУРЬЕР" }));
+        var row = Assert.Single(await journal.Rows(new() { Kind = JournalKind.Memo, TransferredTo = "КУРЬЕР" }));
         Assert.Equal(draft.TransferredTo, row.TransferredTo);
         draft.Version = d.Version; draft.TransferredToId = recipient;
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(d.Id, draft))).Status); // No two simultaneous representations.
@@ -134,13 +134,13 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         draft.TransferredToId = author; var payment = await journal.Save(null, draft);
         var report = await journal.Save(null, Draft(author, "report"));
         await journal.Save(null, new() { Title = report.Title, Sender = draft.PaymentRecipient, RegistrationDate = payment.RegistrationDate });
-        await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", Title = report.Title, RegistrationDate = payment.RegistrationDate });
+        await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01", Title = report.Title, RegistrationDate = payment.RegistrationDate });
         foreach (var text in new[] { "ёлка", "_%", "семЁнов" })
-            Assert.Contains((await journal.Search(new() { IsMemo = true, Text = text })).Items, r => r.Id == payment.Id);
-        Assert.Empty((await journal.Search(new() { IsMemo = true, Text = "Ёлка%" })).Items);
-        Assert.Single((await journal.Search(new())).Items); Assert.Single((await journal.Search(new() { IsOutgoing = true })).Items);
-        Assert.Equal(report.Id, Assert.Single(await journal.Rows(new() { IsMemo = true, MemoType = "report", Title = "ЗАДАНИЯ" })).Id);
-        var filter = new DocumentFilter { IsMemo = true, MemoType = "payment", AuthorId = author, TransferredTo = "ПЁТР", PaymentRecipient = "_%", AmountKopecks = 12345, Sort = "amount", PageSize = 1 };
+            Assert.Contains((await journal.Search(new() { Kind = JournalKind.Memo, Text = text })).Items, r => r.Id == payment.Id);
+        Assert.Empty((await journal.Search(new() { Kind = JournalKind.Memo, Text = "Ёлка%" })).Items);
+        Assert.Single((await journal.Search(new())).Items); Assert.Single((await journal.Search(new() { Kind = JournalKind.Outgoing })).Items);
+        Assert.Equal(report.Id, Assert.Single(await journal.Rows(new() { Kind = JournalKind.Memo, MemoType = "report", Title = "ЗАДАНИЯ" })).Id);
+        var filter = new DocumentFilter { Kind = JournalKind.Memo, MemoType = "payment", AuthorId = author, TransferredTo = "ПЁТР", PaymentRecipient = "_%", AmountKopecks = 12345, Sort = "amount", PageSize = 1 };
         var row = Assert.Single(await journal.Rows(filter));
         Assert.Equal(payment.Id, row.Id); Assert.Equal("123,45", row.AmountRubles); Assert.Equal("Семёнов Пётр", row.Author); Assert.Equal(row.Author, row.TransferredTo);
         var path = Path.Combine(data.Root, "Записки.xlsx"); await journal.Export(filter, path);
@@ -163,7 +163,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         }
         var noAuthor = Draft(author); noAuthor.AuthorId = null; Assert.NotNull(Rules.Validate(noAuthor));
         var noTopic = Draft(author, "report"); noTopic.Title = " "; Assert.NotNull(Rules.Validate(noTopic));
-        var bothSections = Draft(author); bothSections.IsOutgoing = true; Assert.NotNull(Rules.Validate(bothSections));
+        var wrongSection = Draft(author); wrongSection.Kind = JournalKind.Outgoing; Assert.NotNull(Rules.Validate(wrongSection));
         var legacy = new DocumentWrite { AmountKopecks = 1 }; Assert.NotNull(Rules.Validate(legacy));
         await using var db = data.Source.CreateDbContext();
         await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE documents SET is_memo=0 WHERE id={payment.Id}"));
@@ -205,7 +205,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
             await journal.OpenLocal(); var author = await Employee(journal); await journal.SetRegisteredMailRoot(parent);
             var d = await journal.Save(null, Draft(author)); id = d.Id;
             await journal.Upload(id, d.Version, source); d = await journal.GetDocument(id);
-            Assert.Equal(root, await journal.RegisteredMailRoot(memo: true));
+            Assert.Equal(root, await journal.RegisteredMailRoot(JournalKind.Memo));
             Assert.NotNull(await journal.ConfirmSharedCopy(id, d.Version, root)); Assert.False(Directory.Exists(root));
             Assert.Null((await journal.GetDocument(id)).SharedCopy);
             var download = Path.Combine(data.Root, "Локальная.bin"); await journal.Download(id, d.Attachments[0].Id, download);
@@ -216,7 +216,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         var loaded = await restarted.GetDocument(id);
         Assert.Null(await restarted.ConfirmSharedCopy(id, loaded.Version, root));
         loaded = await restarted.GetDocument(id); var folder = Path.Combine(root, "2026", "1");
-        Assert.Equal(folder, loaded.SharedCopy!.Folder); Assert.False(loaded.SharedCopy.NeedsRetry);
+        Assert.Equal(folder, loaded.SharedCopy!.Folder); Assert.False(loaded.SharedCopy.NeedsAttention);
         var marker = File.ReadAllBytes(Path.Combine(folder, RegisteredMailStore.OwnerFile));
         Assert.Contains("DocumentJournal/memo/1", System.Text.Encoding.UTF8.GetString(marker));
         Assert.False(Directory.Exists(Path.Combine(parent, "Зарегистрированная почта")));
@@ -236,7 +236,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal(); var author = await Employee(journal);
         var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
-        await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(memo: true);
+        await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(JournalKind.Memo);
         var d = await journal.Save(null, Draft(author, "report"));
         Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, incomingRoot))).Status);
         Assert.Null((await journal.GetDocument(d.Id)).SharedCopy);
@@ -295,8 +295,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         Assert.Equal(auditRootPage, await db.Database.SqlQueryRaw<long>("SELECT rootpage AS Value FROM sqlite_schema WHERE name='audit'").SingleAsync());
         Assert.Equal(new[] { "author_id", "developer_id", "transferred_to_id" }, await db.Database.SqlQueryRaw<string>(
             """SELECT "from" AS Value FROM pragma_foreign_key_list('documents') WHERE "table"='employees' AND on_delete='RESTRICT' ORDER BY "from" """).ToArrayAsync());
-        Assert.Equal("opaque-hash", (await db.Users.FindAsync(user))!.PasswordHash); Assert.False((await db.Documents.FindAsync(incoming))!.AllUsers);
-        Assert.Equal(user, (await db.DocumentUsers.SingleAsync()).UserId);
+        Assert.NotNull(await db.Documents.FindAsync(incoming));
         var binding = (await db.RegisteredMailFolders.FindAsync(outgoing))!;
         Assert.Equal(token, binding.Token); Assert.Equal("original-id", binding.MoveDirectoryId); Assert.Equal("07", binding.MoveCode); Assert.Equal("Ошибка переноса", binding.MoveError);
         Assert.Equal(key, (await db.Attachments.FindAsync(file))!.StorageKey);
@@ -304,7 +303,7 @@ public sealed class MemoDocumentTests(SqliteFixture f)
         Assert.True(await db.OutgoingRegistrationReservations.AnyAsync(r => r.Year == 2026 && r.Number == 4));
         Assert.Empty(await db.MemoAnnualCounters.ToListAsync());
         Assert.Equal(5, (await journal.Save(null, new() { RegistrationDate = new(2026, 1, 1) })).Number);
-        Assert.Equal(5, (await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", RegistrationDate = new(2026, 1, 1) })).Number);
+        Assert.Equal(5, (await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01", RegistrationDate = new(2026, 1, 1) })).Number);
         Assert.Equal(1, (await journal.Save(null, Draft(await Employee(journal)))).Number);
         await Assert.ThrowsAsync<NotSupportedException>(() => db.GetService<IMigrator>().MigrateAsync("20261113091731_OutgoingDocuments"));
         Assert.Equal(new[] { "ok" }, await db.Database.SqlQueryRaw<string>("SELECT integrity_check AS Value FROM pragma_integrity_check").ToArrayAsync());

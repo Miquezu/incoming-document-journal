@@ -13,6 +13,10 @@
     <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="LineBrush" Color="#DCE3ED"/>
     <SolidColorBrush x:Key="MutedBrush" Color="#526176"/>
+    <SolidColorBrush x:Key="InkBrush" Color="#1D2A3B"/>
+    <SolidColorBrush x:Key="PrimaryBrush" Color="#3F51B5"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#166534"/>
+    <SolidColorBrush x:Key="AttentionBrush" Color="#763D00"/>
      <SolidColorBrush x:Key="DangerBrush" Color="#B42318"/>
      <SolidColorBrush x:Key="MaterialDesign.Brush.DataGrid.RowHoverBackground" Color="#E5EDF9"/>
      <SolidColorBrush x:Key="MaterialDesign.Brush.DataGrid.Selected" Color="#C8DAF5"/>
@@ -22,7 +26,7 @@
      <Setter Property="Icon" Value="pack://application:,,,/Journal.Client;component/Journal.ico"/>
      <Setter Property="FontFamily" Value="Segoe UI"/>
      <Setter Property="FontSize" Value="14"/>
-     <Setter Property="Foreground" Value="#1D2A3B"/>
+     <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
      <Setter Property="Background" Value="{StaticResource PageBrush}"/>
      <Setter Property="WindowStyle" Value="SingleBorderWindow"/>
      <Setter Property="ResizeMode" Value="CanResize"/>
@@ -85,13 +89,21 @@
       <Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
      </Style>
+     <Style x:Key="WindowTitle" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
+      <Setter Property="FontSize" Value="20"/>
+     </Style>
      <Style x:Key="GroupTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="15"/>
       <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="4,12,4,8"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
      </Style>
      <Style x:Key="HelpText" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
       <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="4,4,4,8"/>
+     </Style>
+     <Style x:Key="StatusText" TargetType="TextBlock" BasedOn="{StaticResource HelpText}">
+      <Setter Property="Margin" Value="4"/>
+      <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
      </Style>
      <Style x:Key="Warning" TargetType="Border" BasedOn="{StaticResource Surface}">
       <Setter Property="Background" Value="#FFF4E5"/><Setter Property="BorderBrush" Value="#E8C899"/>
@@ -116,7 +128,8 @@
         </DataTrigger>
        </DataTemplate.Triggers>
     </DataTemplate>
-     <Style x:Key="AppButton" TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+      <Style x:Key="AppButton" TargetType="Button" BasedOn="{StaticResource MaterialDesignFlatButton}">
+       <Setter Property="materialDesign:ButtonAssist.CornerRadius" Value="6"/>
        <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="40"/><Setter Property="MinWidth" Value="40"/>
       <Setter Property="Height" Value="Auto"/>
      <Setter Property="Padding" Value="12,6"/><Setter Property="ContentTemplate" Value="{StaticResource ButtonLabel}"/>
@@ -128,6 +141,9 @@
        <EventSetter Event="Click" Handler="OnOpenActions"/>
       </Style>
      <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource MaterialDesignRaisedButton}">
+       <Setter Property="materialDesign:ButtonAssist.CornerRadius" Value="6"/>
+       <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+       <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
        <Setter Property="Margin" Value="4"/><Setter Property="MinHeight" Value="40"/><Setter Property="MinWidth" Value="40"/>
       <Setter Property="Height" Value="Auto"/>
      <Setter Property="Padding" Value="16,6"/><Setter Property="ContentTemplate" Value="{StaticResource ButtonLabel}"/>
@@ -162,6 +178,17 @@
      <Setter Property="VerticalContentAlignment" Value="Center"/>
      <Setter Property="ContentTemplate"><Setter.Value><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate></Setter.Value></Setter>
      </Style>
+     <Style x:Key="ArchiveAction" TargetType="MenuItem" BasedOn="{StaticResource DocumentMenuAction}">
+      <Setter Property="Header" Value="В архив…"/><Setter Property="Command" Value="{Binding ArchiveCommand}"/>
+      <Style.Triggers><DataTrigger Binding="{Binding SelectedDocument.IsArchived}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers>
+     </Style>
+     <Style x:Key="ArchivedAction" TargetType="MenuItem" BasedOn="{StaticResource DocumentMenuAction}">
+      <Style.Triggers><DataTrigger Binding="{Binding SelectedDocument.IsArchived}" Value="False"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers>
+     </Style>
+     <Style x:Key="DeleteArchivedAction" TargetType="MenuItem" BasedOn="{StaticResource ArchivedAction}">
+      <Setter Property="Header" Value="Удалить навсегда… (только из архива)"/><Setter Property="Command" Value="{Binding DeleteCommand}"/>
+      <Setter Property="Foreground" Value="{StaticResource DangerBrush}"/>
+     </Style>
     <Style TargetType="TabControl" BasedOn="{StaticResource MaterialDesignTabControl}">
      <Setter Property="HorizontalContentAlignment" Value="Left"/>
      <Setter Property="materialDesign:TabAssist.UseHeaderPadding" Value="False"/>
@@ -172,7 +199,10 @@
      <Setter Property="Height" Value="44"/><Setter Property="Padding" Value="12,8"/>
      <Setter Property="HeaderTemplate"><Setter.Value><DataTemplate>
       <StackPanel Orientation="Horizontal"><materialDesign:PackIcon Kind="{Binding Tag, RelativeSource={RelativeSource AncestorType=TabItem}}" Margin="0,0,8,0"/><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel>
-     </DataTemplate></Setter.Value></Setter>
+      </DataTemplate></Setter.Value></Setter>
+      <Style.Triggers><Trigger Property="IsSelected" Value="True">
+       <Setter Property="Background" Value="#EEF1FF"/>
+      </Trigger></Style.Triggers>
     </Style>
      <Style x:Key="TableText" TargetType="TextBlock">
      <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>

@@ -69,16 +69,16 @@ public sealed class PrintLayoutTests
     });
 
     private static DocumentFilter Filter(string section) => new()
-        { IsOutgoing = section == "outgoing", IsMemo = section == "memo", IsOrder = section == "order", IsTripOrder = section == "trip" };
+        { Kind = Sections.From(section) };
 
     private static DocumentRow Sample(string section, int number) =>
         new(Guid.NewGuid(), number, 2031, new(2031, 2, 3), new(2031, 2, 1), "ВХ-42", "Отправитель", "Тема", "Содержание",
             $"Конец{number}", false, 1)
         {
-            IsOutgoing = section == "outgoing", NomenclatureCode = section == "outgoing" ? "07" : "", Recipient = "Получатель", Executor = "Исполнитель",
-            IsMemo = section == "memo", MemoType = "payment", Author = "Автор", TransferredTo = $"Конец{number}", PaymentRecipient = "Получатели", AmountKopecks = 12345,
-            IsOrder = section == "order", Developer = $"Конец{number}",
-            IsTripOrder = section == "trip", TripEmployee = "Сотрудник", TripFrom = new(2031, 2, 4), TripTo = new(2031, 2, 5), TripCity = "Город", TripOrganization = $"Конец{number}"
+            Kind = Sections.From(section), NomenclatureCode = section == "outgoing" ? "07" : "", Recipient = "Получатель", Executor = "Исполнитель",
+            MemoType = "payment", Author = "Автор", TransferredTo = $"Конец{number}", PaymentRecipient = "Получатели", AmountKopecks = 12345,
+            Developer = $"Конец{number}",
+            TripEmployee = "Сотрудник", TripFrom = new(2031, 2, 4), TripTo = new(2031, 2, 5), TripCity = "Город", TripOrganization = $"Конец{number}"
         };
 
     private static void AssertPageBounds(DocumentPaginator paginator)

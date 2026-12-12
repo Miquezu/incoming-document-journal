@@ -156,6 +156,9 @@ public sealed class ProjectNetworkCopyTests(SqliteFixture fixture)
             var status = await journal.ProjectNetworkStatus(project.Id);
             Assert.Equal(3, status.Pending);
             Assert.NotNull(status.Error);
+            var warning = await journal.RetryNetworkQueue(Assert.Single(await journal.ReadNetworkQueue(), row => row.IsProject));
+            Assert.NotNull(warning);
+            Assert.Equal((await journal.ProjectNetworkStatus(project.Id)).Error, warning);
             folder = status.Folder!;
             Assert.StartsWith(Path.Combine(parent + "-wrong", "Проекты", "Проект А _ тест"), folder, StringComparison.Ordinal);
             await journal.SaveCustomerOrder(project.Id, project.Version, new("Новое имя", "", "", ""));

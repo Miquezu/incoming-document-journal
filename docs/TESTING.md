@@ -1,5 +1,17 @@
 # Проверки
 
+## Текущая схема и локальный журнал
+
+```powershell
+dotnet build Journal.sln -c Release --nologo -v minimal
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --configuration Release --no-build
+dotnet test Journal.sln -c Release --no-build --nologo -v minimal
+```
+
+`LocalJournalTests` проверяет переход на `20261212075630_LocalJournalAttachments` с заполненными таблицами доступа, сохранность карточки, истории и триггеров, а также остановку фоновых задач. `SqliteTests` моделирует потерю подтверждения записи файла. `BackupTests` проверяет порчу без изменения размера и чтение во время резервирования. `NetworkCopyDeletionTests` проверяет, что повреждённое вложение не заменяет файл назначения и не попадает ни в одну из сетевых папок. Вместе с `SharedCopyFilterClientTests` он проверяет доступность повтора после частичного удаления.
+
+Числа тестов и описание прежних схем в отчётах ниже относятся к соответствующим этапам разработки.
+
 ## Вложения проектов: локальные проверки
 
 Автотесты `ProjectAttachmentTests`, `BackupTests` и `OutputSafetyTests` покрывают изменение байтов без изменения размера, коллизии имени до и во время публикации, подтверждённый откат, повтор после потери подтверждения SQLite, восстановление ID и миграцию с предыдущей схемы. Ошибки моделируются до и после commit и после файлового действия. При неподтверждённом внешнем удалении тест проверяет сохранность записи и локального файла после повторного открытия. Принудительное завершение процесса и отключение питания не проверяются.
@@ -62,7 +74,7 @@ Release-сборка решения — **0 ошибок и предупрежд
 dotnet build Journal.sln -c Release --no-restore
 dotnet test tests/Journal.Tests -c Release --no-build --no-restore
 dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --configuration Release --no-build
 git diff --check
 ```
 
@@ -85,7 +97,7 @@ Release-сборка решения — **0 ошибок и предупрежд
 dotnet build Journal.sln -c Release
 dotnet test tests/Journal.Tests -c Release --no-build
 dotnet test tests/Journal.Client.Tests -c Release --no-build
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --configuration Release --no-build
 git diff --check
 ```
 
@@ -333,7 +345,7 @@ $filter = @(
 ) -join '|'
 dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $filter --logger 'trx;LogFileName=data-final.trx' --results-directory artifacts/test-results/audit-fixes-review
 dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=client-final.trx' --results-directory artifacts/test-results/audit-fixes-review
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --configuration Release --no-build
 ```
 
 **Оставшееся ограничение:** исходный запрос восстановления никогда не созданной папки по исправленному пути безопасно не реализован. При неподтверждённом корне либо отсутствии и исходного каталога, и достоверного уже перенесённого назначения нужен администратор; ни stage-fallback, ни автоматического создания/перепривязки/сброса плана нет. SMB-перенос по-прежнему запрещён. Таймаут ограничивает только acquisition, а не общую длительность миграции после захвата; guard привязан к SQL SQLite-провайдера 10.0.12 и требует перепроверки при обновлении EF.
@@ -404,9 +416,9 @@ $clientFilter = @(
 dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $dataFilter --logger 'trx;LogFileName=data-final.trx' --results-directory artifacts/test-results/memo-documents
 dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter $clientFilter --logger 'trx;LogFileName=client-final.trx' --results-directory artifacts/test-results/memo-documents
 dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName=Journal.Client.Tests.ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread' --logger 'trx;LogFileName=client-wpf-repeat.trx' --results-directory artifacts/test-results/memo-documents
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --configuration Release --no-build
 # Только генерация SQL, не обновление рабочей SQLite:
-dotnet ef migrations script 20261113091731_OutgoingDocuments 20261113112025_MemoDocuments --project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/memo-documents/migration-forward-verified.sql
+dotnet ef migrations script 20261113091731_OutgoingDocuments 20261113112025_MemoDocuments --project src/Journal.Data --configuration Release --no-build --output artifacts/test-results/memo-documents/migration-forward-verified.sql
 ```
 
 **Ограничения:** все документы/папки/SQLite созданы заново в изолированных `.local/test-runs/`; рабочие данные и личные PDF не открывались, документы наружу не отправлялись. Недоступность сети моделировалась отсутствующим локальным каталогом, не настоящим SMB. Не проверялись SMB/ACL/DFS/переподключение, физическое отключение питания, полный набор, аппаратная смена DPI, экранный диктор, ручная приёмка всех подтверждений, настоящий принтер/Office, новая публикация/установка и рабочая миграция. OCR-движок не менялся и заново не прогонялся. `REPORT.md` не изменялся; коммитов нет.
@@ -452,9 +464,9 @@ $dataFilter = @(
 ) -join '|'
 dotnet test tests/Journal.Tests -c Release --no-build --no-restore --filter $dataFilter --logger 'trx;LogFileName=data-verified.trx' --results-directory artifacts/test-results/outgoing-documents
 dotnet test tests/Journal.Client.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName~OutgoingClientTests|FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Main_filter_badges|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_blocks_editing|FullyQualifiedName~ClientTests.Attachment_actions|FullyQualifiedName~PdfImportTests.Applying_confirmed_suggestions|FullyQualifiedName~PdfImportTests.Text_pdf_reads_first_page_only|FullyQualifiedName~PdfImportTests.Local_ocr_reads_a_synthetic_russian_scan' --logger 'trx;LogFileName=client-verified.trx' --results-directory artifacts/test-results/outgoing-documents
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --configuration Release --no-build
 # Генерация SQL, не обновление рабочей SQLite:
-dotnet ef migrations script 20261112145045_RegisteredMailMoves 20261113091731_OutgoingDocuments --project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/outgoing-documents/migration-forward-verified.sql
+dotnet ef migrations script 20261112145045_RegisteredMailMoves 20261113091731_OutgoingDocuments --project src/Journal.Data --configuration Release --no-build --output artifacts/test-results/outgoing-documents/migration-forward-verified.sql
 ```
 
 **Ограничения:** все базы/файлы новые, изолированные в `.local/test-runs/`; пользовательские данные и прежние каталоги не открывались/не удалялись. Недоступность сети моделировалась отсутствующим локальным каталогом, потеря подтверждения — тестовым состоянием/отказом SQLite; это не физическое отключение сервера, питания или процесса. **Настоящие SMB/ACL/DFS/переподключение не проверялись; SMB-перенос намеренно не реализован и не поддерживается.** Перенос проверялся только на локальной NTFS. Ручная приёмка всех диалогов/физической мышью/экранным диктором, принтер/Office, аппаратная смена DPI, рабочая миграция, публикация/установка и полный набор не выполнялись. `REPORT.md` не изменялся.
@@ -523,9 +535,9 @@ Release-сборка решения: **0 ошибок/предупреждени
 dotnet build Journal.sln -c Release --no-restore --nologo
 dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegisteredMailMoveTests|FullyQualifiedName~RegistrationCorrectionTests|FullyQualifiedName~RegisteredMailTests.Registration_correction|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~RegisteredMailTests.Offline_root_preserves|FullyQualifiedName~RegisteredMailTests.Recreated_directory|FullyQualifiedName~RegisteredMailTests.Shared_copy_does_not_bypass|FullyQualifiedName~RegisteredMailTests.Lost_marker|FullyQualifiedName~RegisteredMailTests.Additive_migration|FullyQualifiedName~OutputSafetyTests' --logger 'trx;LogFileName=shared-folder-move-data-final.trx' --results-directory artifacts/test-results/shared-folder-move
 dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_exposes_a_separate_confirmed_move|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=shared-folder-move-client-final.trx' --results-directory artifacts/test-results/shared-folder-move
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --startup-project src/Journal.Data --configuration Release --no-build
 # Только генерация SQL, не применение к рабочим данным:
-dotnet ef migrations script 20261112113306_RegistrationCorrections 20261112145045_RegisteredMailMoves --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/shared-folder-move/migration-forward.sql
+dotnet ef migrations script 20261112113306_RegistrationCorrections 20261112145045_RegisteredMailMoves --project src/Journal.Data --startup-project src/Journal.Data --configuration Release --no-build --output artifacts/test-results/shared-folder-move/migration-forward.sql
 ```
 
 Итоговые TRX/SQL — `artifacts/test-results/shared-folder-move/`. Промежуточные неуспешные native-пробы сохранены: они выявили запрет Windows на rename каталога с эксклюзивно открытым дочерним маркером. Исправление закрывает маркер только на rename при удерживаемом DELETE-дескрипторе каталога и повторно проверяет его до ack; проверки сохранности не ослаблялись.
@@ -559,9 +571,9 @@ Release-сборка решения: **0 ошибок/предупреждени
 dotnet build Journal.sln -c Release --no-restore --nologo
 dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegistrationCorrectionTests|FullyQualifiedName~RegisteredMailTests.Registration_correction|FullyQualifiedName~RegisteredMailTests.Confirmation_copies_all|FullyQualifiedName~SqliteRegressionTests.Real_Sqlite|FullyQualifiedName~SqliteRegressionTests.Database_constraints|FullyQualifiedName~SqliteTests.Existing_EF_schema|FullyQualifiedName~LocalJournalTests.First_run|FullyQualifiedName~SqliteTests.Parallel_numbers|FullyQualifiedName~SqliteTests.Failed_transaction' --logger 'trx;LogFileName=registration-correction-data-final.trx' --results-directory artifacts/test-results/registration-correction
 dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_separates_registration|FullyQualifiedName~ClientTests.Editor_blocks_editing' --logger 'trx;LogFileName=registration-correction-client-final.trx' --results-directory artifacts/test-results/registration-correction
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --startup-project src/Journal.Data --configuration Release --no-build
 # Генерация SQL, не обновление рабочей БД:
-dotnet ef migrations script 20261112102842_RegisteredMailCopies 20261112113306_RegistrationCorrections --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/registration-correction/migration-forward.sql
+dotnet ef migrations script 20261112102842_RegisteredMailCopies 20261112113306_RegistrationCorrections --project src/Journal.Data --startup-project src/Journal.Data --configuration Release --no-build --output artifacts/test-results/registration-correction/migration-forward.sql
 ```
 
 Итоговые TRX и SQL — `artifacts/test-results/registration-correction/`. Модель и snapshot согласованы. Первые успешные 22+4 оставлены отдельно; итоговые после добавления конкурентной авто/ручной регистрации и повторения основного копирования — 24+4. Все проверки создавали новые `.local/test-runs/…`, рабочие/прежние тестовые данные не открывались и не изменялись.
@@ -606,9 +618,9 @@ dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQual
 dotnet build Journal.sln -c Release --no-restore --nologo
 dotnet test tests/Journal.Tests -c Release --no-build --filter 'FullyQualifiedName~RegisteredMailTests|FullyQualifiedName~OutputSafetyTests|FullyQualifiedName~SqliteRegressionTests.Real_Sqlite|FullyQualifiedName~SqliteRegressionTests.Database_constraints|FullyQualifiedName~SqliteRegressionTests.Restart_preserves|FullyQualifiedName~SqliteTests.Existing_EF_schema|FullyQualifiedName~LocalJournalTests.First_run|FullyQualifiedName~FileCleanupTests' --logger 'trx;LogFileName=registered-mail-data-final.trx' --results-directory artifacts/test-results/registered-mail
 dotnet test tests/Journal.Client.Tests -c Release --no-build --filter 'FullyQualifiedName~ClientTests.Wpf_resources_and_all_windows_load_on_an_sta_thread|FullyQualifiedName~ClientTests.Editor_blocks_editing|FullyQualifiedName~DownloadTests' --logger 'trx;LogFileName=registered-mail-client-final.trx' --results-directory artifacts/test-results/registered-mail
-dotnet ef migrations has-pending-model-changes --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build
+dotnet ef migrations has-pending-model-changes --project src/Journal.Data --startup-project src/Journal.Data --configuration Release --no-build
 # Только генерация SQL, без обновления пользовательской БД:
-dotnet ef migrations script 20261112061751_InitialSqlite 20261112102842_RegisteredMailCopies --project src/Journal.Server --startup-project src/Journal.Server --configuration Release --no-build --output artifacts/test-results/registered-mail/migration-forward.sql
+dotnet ef migrations script 20261112061751_InitialSqlite 20261112102842_RegisteredMailCopies --project src/Journal.Data --startup-project src/Journal.Data --configuration Release --no-build --output artifacts/test-results/registered-mail/migration-forward.sql
 ```
 
 Модель/snapshot/миграции соответствуют друг другу. Промежуточные `*-initial`, `*-regression`, `registered-mail-ui-verified.trx` сохранены, но **не являются итогом**: новые тесты выявили завершающий разделитель UNC и недостаток места в компактных главном окне/таблице вложений после добавления элементов. Исправлена логика/компоновка, не ослаблены assertions. Успешные итоговые файлы указаны выше.

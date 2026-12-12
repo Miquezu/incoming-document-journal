@@ -56,7 +56,7 @@ public sealed class RegisteredMailMoveTests(SqliteFixture f)
         Assert.False(Directory.Exists(request.SourceFolder)); AssertSnapshot(before, request.TargetFolder);
         var moved = await journal.GetDocument(d.Id);
         Assert.Equal(d.Version, moved.Version); Assert.Equal(d.CreatedAt, moved.CreatedAt); Assert.Equal("Не менять", moved.Title);
-        Assert.Equal(attachments, moved.Attachments.Select(a => a.Id)); Assert.Equal(1, moved.SharedCopy!.Copied); Assert.True(moved.SharedCopy.NeedsRetry);
+        Assert.Equal(attachments, moved.Attachments.Select(a => a.Id)); Assert.Equal(1, moved.SharedCopy!.Copied); Assert.True(moved.SharedCopy.NeedsAttention);
         Assert.False(moved.SharedCopy.RegistrationMismatch); Assert.False(moved.SharedCopy.MovePending); Assert.Equal(request.TargetFolder, moved.SharedCopy.Folder);
         Assert.False(File.Exists(Path.Combine(request.TargetFolder, "pending.bin"))); // Moving never performs copying.
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(data.Root, "original.bin")));
@@ -68,7 +68,7 @@ public sealed class RegisteredMailMoveTests(SqliteFixture f)
         var second = Request(moved); Assert.Null(await journal.MoveSharedFolder(d.Id, second)); Assert.Null(await journal.RetrySharedCopy(d.Id));
         Assert.Equal(before[RegisteredMailStore.OwnerFile], File.ReadAllBytes(Path.Combine(second.TargetFolder, RegisteredMailStore.OwnerFile)));
         Assert.Equal(new byte[] { 4, 5 }, File.ReadAllBytes(Path.Combine(second.TargetFolder, "pending.bin")));
-        Assert.False((await journal.GetDocument(d.Id)).SharedCopy!.NeedsRetry);
+        Assert.False((await journal.GetDocument(d.Id)).SharedCopy!.NeedsAttention);
         Assert.Equal(2, (await journal.History(new() { DocumentId = d.Id })).Items.Count(a => a.Action == "Перенос общей папки"));
     }
 
@@ -279,7 +279,6 @@ public sealed class RegisteredMailMoveTests(SqliteFixture f)
         Assert.Equal(marker, File.ReadAllBytes(Path.Combine(folder, RegisteredMailStore.OwnerFile))); Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(root, "files", key)));
         await using var db = source.CreateDbContext(); Assert.False(db.Database.HasPendingModelChanges());
         var binding = await db.RegisteredMailFolders.SingleAsync(); Assert.Null(binding.MoveYear); Assert.Null(binding.OwnerYear); Assert.Equal(token, binding.Token);
-        Assert.Equal(hash, (await db.Users.SingleAsync()).PasswordHash);
     }
 
     [Theory][InlineData(false)][InlineData(true)]

@@ -9,6 +9,23 @@ namespace Journal.Client.Tests;
 
 public class SharedCopyFilterClientTests
 {
+    [Fact]
+    public async Task Partial_network_deletion_refreshes_status_without_hiding_the_failure()
+    {
+        var error = new IOException("Осталась копия в проекте.");
+        var deletion = Task.FromException(error);
+        var refreshed = false;
+        Task Refresh() { refreshed = true; return Task.CompletedTask; }
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => Ui.DeleteWithRefresh(deletion, false, Refresh)));
+        Assert.False(refreshed);
+        Assert.Same(error, await Assert.ThrowsAsync<IOException>(() => Ui.DeleteWithRefresh(deletion, true, Refresh)));
+        Assert.True(refreshed);
+        var combined = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Ui.DeleteWithRefresh(deletion, true, () => throw new InvalidOperationException("Карточка изменилась.")));
+        Assert.Contains(error.Message, combined.Message);
+        Assert.Contains("Карточка изменилась.", combined.Message);
+    }
+
     [Theory] [InlineData(false, false, false)] [InlineData(true, false, false)] [InlineData(false, true, false)] [InlineData(false, false, true)]
     public async Task Drafts_summary_pages_reset_and_section_switches_keep_the_applied_copy_filter(bool outgoing, bool memo, bool order)
     {
@@ -19,10 +36,10 @@ public class SharedCopyFilterClientTests
         var documents = new List<DocumentDetail>();
         for (var i = 0; i < 4; i++)
         {
-            var d = await journal.Save(null, new() { IsOrder = order, IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "",
-                IsMemo = memo, MemoType = memo ? "report" : "", AuthorId = memo ? staff[0].Id : null, Title = $"Документ {i}" });
+            var d = await journal.Save(null, new() { Kind = order ? JournalKind.Order : outgoing ? JournalKind.Outgoing : memo ? JournalKind.Memo : JournalKind.Incoming, NomenclatureCode = outgoing ? "01" : "",
+                MemoType = memo ? "report" : "", AuthorId = memo ? staff[0].Id : null, Title = $"Документ {i}" });
             documents.Add(d);
-            if (i >= 2) Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(outgoing, memo, order)));
+            if (i >= 2) Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(d.Kind)));
         }
         await using (var input = new MemoryStream([1]))
             await new FileStore(data.Source, data.Configuration).Upload(documents[3].Id, documents[3].Version, "pending.bin", input, 1, journal.Actor, default);
@@ -66,7 +83,19 @@ public class SharedCopyFilterClientTests
             var card = await journal.GetDocument(Assert.Single(vm.Documents).Id);
             var editor = new DocumentEditorViewModel(journal, card, staff);
             Assert.Equal(state == "attention", editor.CopyNeedsAttention);
-            Assert.Equal(state == "attention", card.SharedCopy!.NeedsRetry);
+            Assert.Equal(state == "attention", card.SharedCopy!.NeedsAttention);
+            card.SharedCopy = new("share", true, 0, 1, null, null) { Deletions = 1 };
+            Assert.True(editor.CopyNeedsAttention);
+            Assert.False(editor.CanCopy);
+            card.SharedCopy = card.SharedCopy with { LastError = "Нет доступа", FolderReady = false };
+            Assert.False(editor.CanCopy);
+            card.SharedCopy = card.SharedCopy with { LastError = null, FolderReady = true, Total = 2 };
+            Assert.True(editor.CanCopy);
+            card.SharedCopy = card.SharedCopy with { Copied = 1 };
+            Assert.True(editor.CopyNeedsAttention);
+            Assert.True(editor.CanCopy);
+            card.SharedCopy = new("share", false, 0, 0, "Нет доступа", null);
+            Assert.True(editor.CanCopy);
         }
         await vm.ResetCommand.ExecuteAsync(null);
         Assert.Equal("all", vm.SharedCopy); Assert.Equal("all", vm.AppliedFilter.SharedCopy);

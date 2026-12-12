@@ -33,8 +33,8 @@ public sealed class AuditRegressionTests(SqliteFixture f)
             await journal.SaveEmployee(null, new("Синтетический автор", true));
             author = (await journal.Employees()).Single().Id;
         }
-        return await journal.Save(null, new() { RegistrationDate = new(2480, 1, 1), IsOrder = kind == "order", IsOutgoing = kind == "outgoing",
-            NomenclatureCode = kind == "outgoing" ? "01" : "", IsMemo = kind == "memo",
+        return await journal.Save(null, new() { RegistrationDate = new(2480, 1, 1), Kind = Sections.From(kind),
+            NomenclatureCode = kind == "outgoing" ? "01" : "",
             MemoType = kind == "memo" ? "report" : "", AuthorId = author, Title = "Синтетический документ" });
     }
 
@@ -46,7 +46,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
         var d = await Save(journal, kind);
         var file = Path.Combine(data.Root, "synthetic.bin"); File.WriteAllBytes(file, [1, 2, 255]);
         await journal.Upload(d.Id, d.Version, file); d = await journal.GetDocument(d.Id);
-        var copyRoot = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder);
+        var copyRoot = await journal.RegisteredMailRoot(d.Kind);
         await using (var db = data.Source.CreateDbContext())
         {
             // Represent an old intent left without a verified canonical root.
@@ -221,7 +221,7 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         await journal.SetRegisteredMailRoot(data.Root);
-        var d = await Save(journal, kind); var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder);
+        var d = await Save(journal, kind); var root = await journal.RegisteredMailRoot(d.Kind);
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root)); d = await journal.GetDocument(d.Id);
         var old = d.SharedCopy!.Folder; var marker = Path.Combine(old, RegisteredMailStore.OwnerFile);
         File.Move(marker, marker + ".held");
@@ -320,8 +320,8 @@ public sealed class AuditRegressionTests(SqliteFixture f)
         Assert.Empty(Directory.GetFileSystemEntries(invalid));
         var corrected = Path.Combine(data.Root, "Исправленные входящие"); Directory.CreateDirectory(corrected);
         await journal.SetRegisteredMailRoot(corrected);
-        Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder)));
-        Assert.False((await journal.GetDocument(d.Id)).SharedCopy!.NeedsRetry);
+        Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, await journal.RegisteredMailRoot(d.Kind)));
+        Assert.False((await journal.GetDocument(d.Id)).SharedCopy!.NeedsAttention);
     }
 
     [Theory][InlineData("incoming")][InlineData("outgoing")][InlineData("memo")][InlineData("order")]
@@ -329,9 +329,9 @@ public sealed class AuditRegressionTests(SqliteFixture f)
     {
         const string text = " =1+1 <>& Ё 😀 _x0041_ _x0000_ _x000a_ _x005F_ _x005f_x0041_ _x0041_x0042_ _xFFFF__x1234_ _X0041_ _x123_ _x12GH_ ";
         var row = new DocumentRow(Guid.NewGuid(), 1, 2026, new(2026, 1, 1), null, text, text, text, text, text, false, 1)
-            { IsOrder = kind == "order", Developer = text, IsOutgoing = kind == "outgoing", NomenclatureCode = "01", Recipient = text, Executor = text,
-                IsMemo = kind == "memo", MemoType = "report", Author = text, TransferredTo = text, PaymentRecipient = text };
-        using var zip = new ZipArchive(new MemoryStream(ExcelExport.Create([row], row.IsOutgoing, row.IsMemo, row.IsOrder)));
+            { Developer = text, Kind = Sections.From(kind), NomenclatureCode = "01", Recipient = text, Executor = text,
+                MemoType = "report", Author = text, TransferredTo = text, PaymentRecipient = text };
+        using var zip = new ZipArchive(new MemoryStream(ExcelExport.Create([row], row.Kind)));
         using var sheet = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         var xml = XDocument.Load(sheet); var cells = xml.Descendants(ns + "row").Skip(1).Single().Elements(ns + "c").ToArray();

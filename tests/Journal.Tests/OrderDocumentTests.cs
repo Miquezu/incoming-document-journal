@@ -22,7 +22,7 @@ public sealed class OrderDocumentTests(SqliteFixture f)
         return (source, config, root);
     }
 
-    private static DocumentWrite Draft() => new() { IsOrder = true, RegistrationDate = new(2026, 1, 1) };
+    private static DocumentWrite Draft() => new() { Kind = JournalKind.Order, RegistrationDate = new(2026, 1, 1) };
 
     [Fact] public async Task Optional_topic_and_developer_support_employee_text_and_clearing_with_audit_and_role_validation()
     {
@@ -36,14 +36,14 @@ public sealed class OrderDocumentTests(SqliteFixture f)
         await journal.SaveEmployee(developer.Id, new(developer.FullName, false));
         draft.Version = d.Version; d = await journal.Save(d.Id, draft);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(null, draft))).Status);
-        var row = Assert.Single(await journal.Rows(new() { IsOrder = true, Text = "ёлкин", Developer = "РАЗРАБОТЧИК", Sort = "developer" }));
+        var row = Assert.Single(await journal.Rows(new() { Kind = JournalKind.Order, Text = "ёлкин", Developer = "РАЗРАБОТЧИК", Sort = "developer" }));
         Assert.Equal(d.Id, row.Id); Assert.Equal(developer.FullName, row.Developer);
         await using var db = data.Source.CreateDbContext();
         await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM employees WHERE id={developer.Id}"));
         draft.Version = d.Version; draft.DeveloperId = null; draft.Developer = "Внешний разработчик 100%_"; d = await journal.Save(d.Id, draft);
         Assert.Null(d.DeveloperId); Assert.Equal(draft.Developer, d.Developer);
-        Assert.Equal(d.Id, Assert.Single(await journal.Rows(new() { IsOrder = true, Developer = "100%_", Title = "ПЛАНА" })).Id);
-        Assert.Empty(await journal.Rows(new() { IsOrder = true, Text = "100__" }));
+        Assert.Equal(d.Id, Assert.Single(await journal.Rows(new() { Kind = JournalKind.Order, Developer = "100%_", Title = "ПЛАНА" })).Id);
+        Assert.Empty(await journal.Rows(new() { Kind = JournalKind.Order, Text = "100__" }));
         var history = (await journal.History(new() { DocumentId = d.Id })).Items;
         Assert.All(history, a => { Assert.True(a.IsOrder); Assert.Equal(OrganizationOrder.Folder, a.Section); });
         using (var json = JsonDocument.Parse(history.First().Data))
@@ -52,7 +52,7 @@ public sealed class OrderDocumentTests(SqliteFixture f)
             Assert.Equal(draft.Developer, json.RootElement.GetProperty("After").GetProperty("Developer").GetString());
         }
         var path = Path.Combine(data.Root, "Приказы.xlsx");
-        await journal.Export(new() { IsOrder = true }, path);
+        await journal.Export(new() { Kind = JournalKind.Order }, path);
         using (var zip = ZipFile.OpenRead(path))
         using (var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open()))
         {
@@ -64,7 +64,7 @@ public sealed class OrderDocumentTests(SqliteFixture f)
         Assert.Empty(d.Developer); Assert.Empty(d.Title);
         draft.Version = d.Version; draft.DeveloperId = Guid.NewGuid();
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(d.Id, draft))).Status);
-        draft.DeveloperId = null; draft.IsOrder = false;
+        draft.DeveloperId = null; draft.Kind = JournalKind.Incoming;
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(d.Id, draft))).Status);
         await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE documents SET is_order=0 WHERE id={d.Id}"));
         Assert.False(db.Database.HasPendingModelChanges());
@@ -76,28 +76,28 @@ public sealed class OrderDocumentTests(SqliteFixture f)
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var d = await journal.Save(null, Draft());
         Assert.Equal(1, (await journal.Save(null, new() { RegistrationDate = d.RegistrationDate })).Number);
-        Assert.Equal(1, (await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", RegistrationDate = d.RegistrationDate })).Number);
+        Assert.Equal(1, (await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01", RegistrationDate = d.RegistrationDate })).Number);
         await journal.SaveEmployee(null, new("Автор", true)); var author = Assert.Single(await journal.Employees());
-        Assert.Equal(1, (await journal.Save(null, new() { IsMemo = true, MemoType = "report", AuthorId = author.Id, Title = "Докладная", RegistrationDate = d.RegistrationDate })).Number);
-        Assert.Single(await journal.Rows(new())); Assert.Single(await journal.Rows(new() { IsOutgoing = true }));
-        Assert.Single(await journal.Rows(new() { IsMemo = true })); Assert.Single(await journal.Rows(new() { IsOrder = true }));
+        Assert.Equal(1, (await journal.Save(null, new() { Kind = JournalKind.Memo, MemoType = "report", AuthorId = author.Id, Title = "Докладная", RegistrationDate = d.RegistrationDate })).Number);
+        Assert.Single(await journal.Rows(new())); Assert.Single(await journal.Rows(new() { Kind = JournalKind.Outgoing }));
+        Assert.Single(await journal.Rows(new() { Kind = JournalKind.Memo })); Assert.Single(await journal.Rows(new() { Kind = JournalKind.Order }));
         DocumentWrite[] invalid = [
-            new() { IsOrder = true, IsMemo = true }, new() { IsOrder = true, IsOutgoing = true, NomenclatureCode = "01" },
-            new() { IsOrder = true, DeveloperId = author.Id, Developer = "Второе значение" },
-            new() { IsOrder = true, Developer = new string('Я', 501) }, new() { IsOrder = true, Developer = "\0" },
+            new() { Kind = (JournalKind)(-1) }, new() { Kind = JournalKind.Order, NomenclatureCode = "01" },
+            new() { Kind = JournalKind.Order, DeveloperId = author.Id, Developer = "Второе значение" },
+            new() { Kind = JournalKind.Order, Developer = new string('Я', 501) }, new() { Kind = JournalKind.Order, Developer = "\0" },
             new() { DeveloperId = author.Id }, new() { Developer = "Чужой раздел" },
-            new() { IsOrder = true, Employees = [new(author.Id, null)] }, new() { IsOrder = true, MemoType = "report" },
-            new() { IsOrder = true, Content = "Скрытое поле" }, new() { IsOrder = true, IncomingDate = new(2026, 1, 1) }
+            new() { Kind = JournalKind.Order, Employees = [new(author.Id, null)] }, new() { Kind = JournalKind.Order, MemoType = "report" },
+            new() { Kind = JournalKind.Order, Content = "Скрытое поле" }, new() { Kind = JournalKind.Order, IncomingDate = new(2026, 1, 1) }
         ];
         Assert.All(invalid, value => Assert.NotNull(Rules.Validate(value)));
-        Assert.NotNull(Rules.Validate(new DocumentFilter { IsOrder = true, TransferFrom = new(2026, 1, 1) }));
+        Assert.NotNull(Rules.Validate(new DocumentFilter { Kind = JournalKind.Order, TransferFrom = new(2026, 1, 1) }));
         await using var db = data.Source.CreateDbContext();
         foreach (var sql in new[] { "DELETE FROM order_annual_counters", "UPDATE order_annual_counters SET last_number=0",
             "UPDATE order_annual_counters SET year=2027", "DELETE FROM order_registration_reservations", "UPDATE order_registration_reservations SET number=2" })
             await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlRawAsync(sql));
         await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE documents SET developer_id={author.Id},developer='Два значения' WHERE id={d.Id}"));
         await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE documents SET is_memo=1 WHERE id={d.Id}"));
-        Assert.Equal(2, await journal.NextRegistrationNumber(2026, order: true));
+        Assert.Equal(2, await journal.NextRegistrationNumber(2026, JournalKind.Order));
     }
 
     [Fact] public async Task Sibling_copy_uses_a_separate_immutable_marker_and_never_claims_foreign_or_cross_section_folders()
@@ -105,7 +105,7 @@ public sealed class OrderDocumentTests(SqliteFixture f)
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var parent = Path.Combine(data.Root, "Почта");
         await journal.SetRegisteredMailRoot(parent);
-        var root = await journal.RegisteredMailRoot(order: true);
+        var root = await journal.RegisteredMailRoot(JournalKind.Order);
         Assert.Equal(Path.Combine(parent, OrganizationOrder.Folder), root);
         var foreign = await journal.Save(null, Draft()); var folder = Path.Combine(root, "2026", "1");
         Assert.False(Directory.Exists(parent)); Directory.CreateDirectory(folder);

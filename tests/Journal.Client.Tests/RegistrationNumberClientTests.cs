@@ -7,7 +7,7 @@ namespace Journal.Client.Tests;
 public sealed class RegistrationNumberClientTests
 {
     private static DocumentEditorViewModel Editor(ClientDatabase data, string kind, IEnumerable<EmployeeInfo> staff) =>
-        new(data.Journal, null, staff, outgoing: kind == "outgoing", memo: kind is "payment" or "report", order: kind == "order", tripOrder: kind == "trip");
+        new(data.Journal, null, staff, Sections.From(kind));
 
     private static void Complete(DocumentEditorViewModel vm, EmployeeInfo author, string kind)
     {
@@ -47,7 +47,7 @@ public sealed class RegistrationNumberClientTests
         Assert.Equal("12", gap.RegistrationNumberText);
         gap.RegistrationNumberText = "10";
         await gap.SaveCommand.ExecuteAsync(null); Assert.Equal(10, gap.Current!.Number);
-        Assert.Equal(12, await data.Journal.NextRegistrationNumber(2300, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder));
+        Assert.Equal(12, await data.Journal.NextRegistrationNumber(2300, vm.Kind));
     }
 
     [Theory]
@@ -100,7 +100,7 @@ public sealed class RegistrationNumberClientTests
         Assert.Null(second.Current); Assert.True(second.IsDirty); Assert.True(second.CanSave); Assert.False(second.IsBusy);
         Assert.Equal("1", second.RegistrationNumberText); Assert.Single(second.Attachments);
         Assert.Contains("зарезервирован", second.RegistrationNumberError); Assert.Contains("не сохранена", second.State);
-        Assert.Equal(1, (await data.Journal.Search(new() { IsOutgoing = second.IsOutgoing, IsMemo = second.IsMemo, IsOrder = second.IsOrder, IsTripOrder = second.IsTripOrder, Year = 2300 })).Total);
+        Assert.Equal(1, (await data.Journal.Search(new() { Kind = second.Kind, Year = 2300 })).Total);
         await second.SuggestRegistrationNumberCommand.ExecuteAsync(null);
         Assert.Equal("2", second.RegistrationNumberText); Assert.Null(second.RegistrationNumberError);
         await second.SaveCommand.ExecuteAsync(null);

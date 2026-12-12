@@ -9,7 +9,7 @@ public sealed class TripOrderClientTests
     {
         using var data = new ClientDatabase();
         await data.Journal.SaveEmployee(null, new("Командируемый", true)); var employee = Assert.Single(await data.Journal.Employees());
-        var vm = new DocumentEditorViewModel(data.Journal, null, [employee], tripOrder: true);
+        var vm = new DocumentEditorViewModel(data.Journal, null, [employee], JournalKind.TripOrder);
         await vm.RegistrationSuggestionTask;
         Assert.True(vm.IsTripOrder); Assert.False(vm.IsOrder); Assert.False(vm.IsMail); Assert.False(vm.ShowTransfers);
         Assert.Equal("О командировании", vm.Title); Assert.Equal("-л", vm.RegistrationSuffix); Assert.Contains("1-л", vm.RegistrationIdentity);
@@ -41,7 +41,7 @@ public sealed class TripOrderClientTests
     [Fact] public async Task Form_rejects_duplicate_people_and_reversed_dates_but_accepts_unknown_bounds_and_blank_rows()
     {
         using var data = new ClientDatabase();
-        var vm = new DocumentEditorViewModel(data.Journal, null, [], tripOrder: true);
+        var vm = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.TripOrder);
         await vm.RegistrationSuggestionTask; vm.AddTripCommand.Execute(null);
         var row = Assert.Single(vm.Trips); row.From = new(2026, 2, 2); row.To = new(2026, 2, 1);
         Assert.Throws<ArgumentException>(() => vm.ReadForm());
@@ -56,8 +56,8 @@ public sealed class TripOrderClientTests
     [Fact] public async Task Filters_applied_draft_sections_and_print_use_trip_rows_not_fields_of_other_journals()
     {
         using var data = new ClientDatabase();
-        await data.Journal.Save(null, new() { IsOrder = true, Title = "Обычный приказ" });
-        var d = await data.Journal.Save(null, new() { IsTripOrder = true, Title = TripOrder.DefaultTitle,
+        await data.Journal.Save(null, new() { Kind = JournalKind.Order, Title = "Обычный приказ" });
+        var d = await data.Journal.Save(null, new() { Kind = JournalKind.TripOrder, Title = TripOrder.DefaultTitle,
             Trips = [new(FullName: "Ёлкин", From: new(2026, 1, 1), To: new(2026, 2, 1), City: "Тверь", Organization: "ООО"), new(FullName: "Другой", City: "Москва")] });
         var vm = new MainViewModel(data.Journal); await vm.Initialize(); vm.Developer = "Не переносить";
         await vm.TripOrdersCommand.ExecuteAsync(null);

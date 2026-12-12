@@ -8,7 +8,7 @@ public class OrderClientTests
     [Fact] public async Task Editor_keeps_optional_fields_and_employee_or_free_text_without_transfers_or_PDF_import()
     {
         using var data = new ClientDatabase();
-        var empty = new DocumentEditorViewModel(data.Journal, null, [], order: true);
+        var empty = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.Order);
         await empty.RegistrationSuggestionTask;
         var value = empty.ReadForm(); Assert.Null(Rules.Validate(value));
         Assert.True(value.IsOrder); Assert.Null(value.DeveloperId); Assert.Empty(value.Developer!); Assert.Empty(value.Title!);
@@ -19,7 +19,7 @@ public class OrderClientTests
         Assert.Empty(empty.Attachments); Assert.Empty(empty.Title); Assert.Empty(empty.Sender); Assert.Null(empty.IncomingDate);
         await data.Journal.SaveEmployee(null, new("Разработчик", true));
         var developer = Assert.Single(await data.Journal.Employees());
-        var vm = new DocumentEditorViewModel(data.Journal, null, [developer], order: true)
+        var vm = new DocumentEditorViewModel(data.Journal, null, [developer], JournalKind.Order)
             { DeveloperEmployee = developer, DeveloperText = developer.FullName, Title = "О назначении", RegistrationDate = new(2026, 1, 1) };
         await vm.SaveCommand.ExecuteAsync(null);
         var d = vm.Current!; Assert.True(d.IsOrder); Assert.Equal(developer.Id, d.DeveloperId); Assert.Empty(d.Developer);
@@ -27,7 +27,7 @@ public class OrderClientTests
         var staff = await data.Journal.Employees();
         var reloaded = new DocumentEditorViewModel(data.Journal, d, staff);
         Assert.False(reloaded.DeveloperEmployee!.IsActive); Assert.Equal(developer.FullName, reloaded.DeveloperText);
-        Assert.Empty(new DocumentEditorViewModel(data.Journal, null, staff, order: true).DeveloperOptions);
+        Assert.Empty(new DocumentEditorViewModel(data.Journal, null, staff, JournalKind.Order).DeveloperOptions);
         reloaded.DeveloperText = "Внешний разработчик"; await reloaded.SaveCommand.ExecuteAsync(null);
         d = reloaded.Current!; Assert.Null(d.DeveloperId); Assert.Equal("Внешний разработчик", d.Developer);
         reloaded.DeveloperText = ""; reloaded.Title = ""; await reloaded.SaveCommand.ExecuteAsync(null);
@@ -38,7 +38,7 @@ public class OrderClientTests
     {
         using var data = new ClientDatabase();
         await data.Journal.Save(null, new() { Title = "Входящее" });
-        var order = await data.Journal.Save(null, new() { IsOrder = true, Title = "Тема приказа", Developer = "Семёнов" });
+        var order = await data.Journal.Save(null, new() { Kind = JournalKind.Order, Title = "Тема приказа", Developer = "Семёнов" });
         var vm = new MainViewModel(data.Journal); await vm.Initialize();
         vm.Sender = "Не переносить"; vm.SelectedDocument = vm.Documents[0]; await vm.OrdersCommand.ExecuteAsync(null);
         Assert.True(vm.IsOrder); Assert.True(vm.AppliedFilter!.IsOrder); Assert.False(vm.IsIncoming); Assert.False(vm.IsMail);

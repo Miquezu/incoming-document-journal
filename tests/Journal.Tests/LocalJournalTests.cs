@@ -3,6 +3,8 @@ using System.Xml.Linq;
 using Journal.Contracts;
 using Journal.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 
 namespace Journal.Tests;
@@ -10,6 +12,26 @@ namespace Journal.Tests;
 [Collection("SQLite")]
 public sealed class LocalJournalTests(SqliteFixture f)
 {
+    [Fact]
+    public async Task Shutdown_rejects_late_work_and_waits_for_the_actual_background_task()
+    {
+        var lifetime = new JournalLifetime();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var token = lifetime.Token;
+        var copy = lifetime.TryStart(() => release.Task);
+        try
+        {
+            Assert.False(lifetime.Stop(TimeSpan.Zero));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => lifetime.Run(() => Task.FromResult(true)));
+            await lifetime.TryStart(() => throw new InvalidOperationException("Late work started"));
+        }
+        finally { release.TrySetResult(); }
+        await copy;
+        Assert.True(lifetime.Stop(TimeSpan.FromSeconds(5)));
+        Assert.True(token.IsCancellationRequested);
+        Assert.True(lifetime.Stop(TimeSpan.Zero));
+    }
+
     private IConfiguration NewConfiguration()
     {
         var root = Path.Combine(f.RunRoot, "desktop_" + Guid.NewGuid().ToString("N"));
@@ -25,7 +47,7 @@ public sealed class LocalJournalTests(SqliteFixture f)
         {
             await journal.OpenLocal();
             await using var db = new Db(config.GetConnectionString("Database")!).CreateDbContext();
-            Assert.False(await db.Users.AnyAsync()); Assert.False(await db.Sessions.AnyAsync()); Assert.False(await db.Audit.AnyAsync());
+            Assert.False(await db.Audit.AnyAsync());
             var employee = Guid.NewGuid();
             await new DocumentStore(new Db(config.GetConnectionString("Database")!)).SaveEmployee(employee, new("Петров Ё. И.", true), true, journal.Actor);
             var document = await journal.Save(null, new() { RegistrationDate = new(2190, 5, 1), Title = "Письмо Ёлке", Employees = [new(employee, null)] });
@@ -48,27 +70,32 @@ public sealed class LocalJournalTests(SqliteFixture f)
         await using var verify = new Db(config.GetConnectionString("Database")!).CreateDbContext();
         Assert.Equal(verify.Database.GetMigrations(), await verify.Database.GetAppliedMigrationsAsync());
         Assert.False(verify.Database.HasPendingModelChanges());
-        Assert.False(await verify.Users.AnyAsync()); Assert.False(await verify.Sessions.AnyAsync());
         Assert.Equal(historyCount, await verify.Audit.LongCountAsync());
         Assert.Equal(number + 1, (await restarted.Save(null, new() { RegistrationDate = loaded.RegistrationDate })).Number);
         Assert.Equal(id, Assert.Single((await restarted.Search(new() { Year = 2190, Text = "ёлке" })).Items).Id);
     }
 
-    [Fact] public async Task Legacy_accounts_sessions_visibility_and_history_are_preserved_but_never_limit_local_access()
+    [Fact] public async Task Migration_drops_legacy_access_tables_but_keeps_documents_history_and_registration_triggers()
     {
         var config = NewConfiguration(); var source = new Db(config.GetConnectionString("Database")!);
-        await source.Initialize();
-        var localId = new Guid("6de8b317-2fe0-44b0-ac12-646cd1d7f555");
-        var legacy = new User { Id = localId, Login = "old-demo", FullName = "Старая тестовая запись", IsActive = false, IsAdmin = false,
-            IsLocalTest = true, PasswordHash = "opaque-legacy-hash", FailedAttempts = 4, LockedUntil = DateTimeOffset.UtcNow.AddDays(1) };
-        var document = new Document { RegistrationDate = new(2192, 1, 1), RegistrationYear = 2192, RegistrationNumber = 12, Title = "Существующий документ", AllUsers = false };
-        var session = new Session { TokenHash = new string('A', 64), UserId = legacy.Id, ExpiresAt = DateTimeOffset.UtcNow.AddDays(-1) };
+        var legacy = Guid.NewGuid();
+        var document = new Document { RegistrationDate = new(2192, 1, 1), RegistrationYear = 2192, RegistrationNumber = 12, Title = "Существующий документ" };
+        const string triggers = "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='documents' ORDER BY name";
+        string[] original;
         await using (var db = source.CreateDbContext())
         {
-            db.Users.Add(legacy); db.Sessions.Add(session); db.Documents.Add(document);
-            db.DocumentUsers.Add(new DocumentUser { DocumentId = document.Id, UserId = legacy.Id });
-            db.Audit.Add(new AuditEntry { ActorId = legacy.Id, Actor = "Прежний автор", Action = "Прежняя история", Data = "{\"legacy\":true}", DocumentId = document.Id });
+            await db.GetService<IMigrator>().MigrateAsync("20261129095137_NetworkCopyDeletion");
+            original = await db.Database.SqlQueryRaw<string>(triggers).ToArrayAsync();
+            Assert.NotEmpty(original);
+            db.Documents.Add(document);
+            db.Audit.Add(new AuditEntry { ActorId = legacy, Actor = "Прежний автор", Action = "Прежняя история", Data = "{\"legacy\":true}", DocumentId = document.Id });
             await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO users(id, login, full_name, password_hash, is_admin) VALUES({legacy}, 'old-demo', 'Demo', 'test', 0);
+                INSERT INTO sessions(token_hash, user_id, expires_at) VALUES('old', {legacy}, 0);
+                INSERT INTO document_users(document_id, user_id) VALUES({document.Id}, {legacy});
+                UPDATE documents SET all_users=0;
+                """);
         }
         using (var journal = new LocalJournal(config))
         {
@@ -89,15 +116,10 @@ public sealed class LocalJournalTests(SqliteFixture f)
         using var restarted = new LocalJournal(config); await restarted.OpenLocal();
         Assert.Equal("Доступен всем локально", (await restarted.GetDocument(document.Id)).Title);
         await using var verify = source.CreateDbContext();
-        var kept = Assert.Single(await verify.Users.ToListAsync());
-        Assert.Equal(legacy.Id, kept.Id); Assert.Equal(legacy.Login, kept.Login); Assert.Equal(legacy.FullName, kept.FullName);
-        Assert.Equal(legacy.PasswordHash, kept.PasswordHash); Assert.False(kept.IsActive); Assert.False(kept.IsAdmin); Assert.True(kept.IsLocalTest);
-        Assert.Equal(legacy.FailedAttempts, kept.FailedAttempts); Assert.Equal(legacy.LockedUntil, kept.LockedUntil);
-        var keptSession = Assert.Single(await verify.Sessions.ToListAsync());
-        Assert.Equal(session.TokenHash, keptSession.TokenHash); Assert.Equal(session.UserId, keptSession.UserId); Assert.Equal(session.ExpiresAt, keptSession.ExpiresAt);
-        Assert.False((await verify.Documents.SingleAsync()).AllUsers);
-        Assert.Equal(legacy.Id, (await verify.DocumentUsers.SingleAsync()).UserId);
-        Assert.Contains(await verify.Audit.ToListAsync(), a => a.Actor == "Прежний автор" && a.Data == "{\"legacy\":true}");
+        Assert.Equal(original, await verify.Database.SqlQueryRaw<string>(triggers).ToArrayAsync());
+        Assert.Empty(await verify.Database.SqlQueryRaw<string>("SELECT name FROM sqlite_schema WHERE name IN ('users','sessions','document_users')").ToArrayAsync());
+        Assert.Empty(await verify.Database.SqlQueryRaw<int>("SELECT 1 FROM pragma_foreign_key_check").ToArrayAsync());
+        Assert.Contains(await verify.Audit.ToListAsync(), a => a.ActorId == legacy && a.Actor == "Прежний автор" && a.Data == "{\"legacy\":true}");
     }
 
     [Fact] public async Task Concurrent_first_launches_need_no_administrator_and_do_not_create_accounts_or_sessions()
@@ -108,18 +130,15 @@ public sealed class LocalJournalTests(SqliteFixture f)
         await first.Save(null, new()); await second.Save(null, new());
         Assert.Equal(first.Actor, second.Actor);
         await using var db = new Db(config.GetConnectionString("Database")!).CreateDbContext();
-        Assert.False(await db.Users.AnyAsync()); Assert.False(await db.Sessions.AnyAsync());
         Assert.Equal(2, await db.Documents.CountAsync()); Assert.Equal(2, await db.Audit.CountAsync());
     }
 
-    [Fact] public async Task Rows_and_excel_include_legacy_restricted_rows_and_all_filtered_rows_not_just_the_page()
+    [Fact] public async Task Rows_and_excel_include_all_filtered_rows_not_just_the_page()
     {
         var config = NewConfiguration();
         using var journal = new LocalJournal(config); await journal.OpenLocal();
         for (var i = 0; i < 3; i++) await journal.Save(null, new() { RegistrationDate = new(2191, 1, 1), Title = "Строка " + i });
-        var restricted = await journal.Save(null, new() { RegistrationDate = new(2191, 1, 1), Title = "Прежняя скрытая строка" });
-        await using (var db = new Db(config.GetConnectionString("Database")!).CreateDbContext())
-            await db.Documents.Where(d => d.Id == restricted.Id).ExecuteUpdateAsync(u => u.SetProperty(d => d.AllUsers, false));
+        await journal.Save(null, new() { RegistrationDate = new(2191, 1, 1), Title = "Последняя строка" });
         using var other = new LocalJournal(config); await other.OpenLocal();
         var filter = new DocumentFilter { Year = 2191, Text = "строка", Page = 2, PageSize = 1 };
         Assert.Single((await other.Search(filter)).Items);
@@ -130,7 +149,7 @@ public sealed class LocalJournalTests(SqliteFixture f)
         using var stream = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();
         var sheet = XDocument.Load(stream); XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         Assert.Equal(5, sheet.Descendants(ns + "row").Count());
-        Assert.Contains("Прежняя скрытая строка", sheet.ToString());
+        Assert.Contains("Последняя строка", sheet.ToString());
     }
 
     [Fact] public async Task Incoming_duplicate_check_compares_bytes_including_archive_but_not_other_journals()
@@ -141,7 +160,7 @@ public sealed class LocalJournalTests(SqliteFixture f)
         var original = Path.Combine(root, "first.bin");
         var renamed = Path.Combine(root, "second.bin");
         File.WriteAllBytes(original, [1, 0, 7]); File.WriteAllBytes(renamed, [1, 0, 7]);
-        var outgoing = await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", RegistrationDate = new(2026, 1, 1) });
+        var outgoing = await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01", RegistrationDate = new(2026, 1, 1) });
         await journal.Upload(outgoing.Id, outgoing.Version, original);
         Assert.Null(await journal.FindIncomingDuplicate(renamed, 3, default));
         var document = await journal.Save(null, new() { RegistrationDate = new(2026, 1, 1) });

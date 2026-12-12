@@ -9,7 +9,7 @@ public class OutgoingClientTests
     [Fact] public async Task Outgoing_editor_saves_required_requisites_and_staged_attachment_in_the_correct_section()
     {
         using var data = new ClientDatabase();
-        var vm = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true)
+        var vm = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.Outgoing)
         {
             NomenclatureCode = "07", Recipient = "Администрация города", Executor = "Иванов Иван Иванович", Title = "О согласовании",
             RegistrationDate = new(2026, 11, 13)
@@ -24,7 +24,7 @@ public class OutgoingClientTests
         Assert.Equal(vm.Recipient, d.Recipient); Assert.Equal(vm.Executor, d.Executor); Assert.Equal(vm.Title, d.Title);
         Assert.Equal(new DateOnly(2026, 11, 13), d.RegistrationDate); Assert.Single(d.Attachments); Assert.Empty(d.Sender);
         Assert.Empty((await data.Journal.Search(new())).Items);
-        Assert.Equal(d.Id, Assert.Single((await data.Journal.Search(new() { IsOutgoing = true })).Items).Id);
+        Assert.Equal(d.Id, Assert.Single((await data.Journal.Search(new() { Kind = JournalKind.Outgoing })).Items).Id);
         Assert.True(File.Exists(source));
         var reloaded = new DocumentEditorViewModel(data.Journal, d, []);
         Assert.True(reloaded.IsOutgoing); Assert.Equal("07", reloaded.NomenclatureCode);
@@ -35,7 +35,7 @@ public class OutgoingClientTests
     [Fact] public void Outgoing_PDF_application_never_changes_registration_code_executor_or_incoming_fields()
     {
         using var data = new ClientDatabase();
-        var vm = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true)
+        var vm = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.Outgoing)
             { Recipient = "Ручной адресат", Executor = "Ручной исполнитель", Title = "Ручная тема", NomenclatureCode = "05" };
         var date = vm.RegistrationDate;
         var proposal = new PdfSuggestions("Выбранный адресат", "Выбранная тема", new(2024, 1, 1), "999");
@@ -51,7 +51,7 @@ public class OutgoingClientTests
     {
         using var data = new ClientDatabase();
         var incoming = await data.Journal.Save(null, new() { Title = "Входящий" });
-        var outgoing = await data.Journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "02", Recipient = "Кому", Executor = "Исполнитель", Title = "Исходящий" });
+        var outgoing = await data.Journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "02", Recipient = "Кому", Executor = "Исполнитель", Title = "Исходящий" });
         var vm = new MainViewModel(data.Journal); await vm.Initialize();
         Assert.False(vm.IsOutgoing); Assert.Equal(incoming.Id, Assert.Single(vm.Documents).Id);
         vm.SelectedDocument = vm.Documents[0]; vm.Sender = "Не применять"; vm.IncomingNumber = "Не применять";

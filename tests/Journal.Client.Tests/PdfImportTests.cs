@@ -120,7 +120,7 @@ public class PdfImportTests
         }
         finally { editor.ReleaseRecognizedFiles(); }
 
-        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true);
+        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.Outgoing);
         await outgoing.AddNewCardFiles([first]);
         Assert.Single(outgoing.Attachments);
         Assert.Empty(outgoing.Recipient);
@@ -788,11 +788,11 @@ public class PdfImportTests
         var parent = Path.Combine(Path.GetDirectoryName(journal.DatabasePath)!, "Общие копии");
         Directory.CreateDirectory(parent);
         await journal.SetRegisteredMailRoot(parent);
-        var document = await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01", RegistrationDate = new(2026, 11, 29) });
+        var document = await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01", RegistrationDate = new(2026, 11, 29) });
         var source = TypedPdf();
         Assert.Null(await journal.Upload(document.Id, document.Version, source));
         document = await journal.GetDocument(document.Id);
-        Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, await journal.RegisteredMailRoot(outgoing: true)));
+        Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, await journal.RegisteredMailRoot(JournalKind.Outgoing)));
 
         document = await journal.GetDocument(document.Id);
         Assert.Equal(1, document.SharedCopy!.Copied);

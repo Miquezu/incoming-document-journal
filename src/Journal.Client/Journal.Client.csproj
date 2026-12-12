@@ -13,7 +13,7 @@
     <Resource Include="Journal.ico" />
     <InternalsVisibleTo Include="Journal.Client.Tests" />
     <ProjectReference Include="..\Journal.Contracts\Journal.Contracts.csproj" />
-    <ProjectReference Include="..\Journal.Server\Journal.Server.csproj" />
+    <ProjectReference Include="..\Journal.Data\Journal.Data.csproj" />
     <Compile Include="..\Journal.UpdateHost\UpdateProtocol.cs" Link="UpdateProtocol.cs" />
     <Compile Include="..\Journal.UpdateHost\InstalledJournal.cs" Link="InstalledJournal.cs" />
     <EmbeddedResource Include="..\..\installer\UpdatePublicKey.pem" LogicalName="Journal.Update.PublicKey"

@@ -11,7 +11,7 @@ public class MemoClientTests
         using var data = new ClientDatabase();
         await data.Journal.SaveEmployee(null, new("Автор", true)); await data.Journal.SaveEmployee(null, new("Получатель", true));
         var staff = await data.Journal.Employees(); var author = staff.Single(e => e.FullName == "Автор"); var recipient = staff.Single(e => e.FullName == "Получатель");
-        var vm = new DocumentEditorViewModel(data.Journal, null, staff, memo: true)
+        var vm = new DocumentEditorViewModel(data.Journal, null, staff, JournalKind.Memo)
         {
             Author = author, PaymentRecipient = "ООО Первое; ООО Второе", AmountText = "92233720368547758,07",
             TransferredToEmployee = recipient, TransferredToText = recipient.FullName, RegistrationDate = new(2026, 11, 13)
@@ -39,7 +39,7 @@ public class MemoClientTests
         Assert.Empty(reloaded.AmountText); Assert.Empty(reloaded.PaymentRecipient);
         reloaded.PaymentRecipient = "Новый получатель"; reloaded.AmountText = "0,01"; await reloaded.SaveCommand.ExecuteAsync(null);
         Assert.Empty(reloaded.Title); Assert.Empty(reloaded.Current!.Title); Assert.Equal(1, reloaded.Current.AmountKopecks);
-        Assert.Empty(new DocumentEditorViewModel(data.Journal, null, staff, memo: true).AuthorOptions);
+        Assert.Empty(new DocumentEditorViewModel(data.Journal, null, staff, JournalKind.Memo).AuthorOptions);
         Assert.Empty((await data.Journal.Search(new())).Items);
     }
 
@@ -48,7 +48,7 @@ public class MemoClientTests
         using var data = new ClientDatabase(); await data.Journal.SaveEmployee(null, new("Сотрудник", true));
         var author = Assert.Single(await data.Journal.Employees());
         var incoming = await data.Journal.Save(null, new() { Title = "Входящий" });
-        var memo = await data.Journal.Save(null, new() { IsMemo = true, MemoType = "report", AuthorId = author.Id, Title = "Докладная" });
+        var memo = await data.Journal.Save(null, new() { Kind = JournalKind.Memo, MemoType = "report", AuthorId = author.Id, Title = "Докладная" });
         var vm = new MainViewModel(data.Journal); await vm.Initialize();
         vm.SelectedDocument = vm.Documents[0]; vm.IncomingNumber = "Не применять"; vm.TransferFrom = DateTime.Today;
         await vm.MemosCommand.ExecuteAsync(null);
@@ -69,7 +69,7 @@ public class MemoClientTests
     {
         var payment = new DocumentRow(Guid.NewGuid(), 1, 2026, new(2026, 1, 1), null, "", "", "", "", "", false, 1)
         {
-            IsMemo = true, MemoType = "payment", Author = "Автор", TransferredTo = "Руководителю", PaymentRecipient = "ООО А; ИП Б", AmountKopecks = long.MaxValue
+            Kind = JournalKind.Memo, MemoType = "payment", Author = "Автор", TransferredTo = "Руководителю", PaymentRecipient = "ООО А; ИП Б", AmountKopecks = long.MaxValue
         };
         var text = string.Join("|", MainWindow.PrintValues(payment));
         foreach (var value in new[] { "Служебная на оплату", "Автор", "Руководителю", "ООО А; ИП Б", "92233720368547758,07 руб." }) Assert.Contains(value, text);

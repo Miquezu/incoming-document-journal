@@ -22,7 +22,7 @@ public sealed class TripOrderTests(SqliteFixture f)
     }
 
     private static DocumentWrite Draft(params BusinessTrip[] trips) => new()
-        { IsTripOrder = true, RegistrationDate = new(2026, 1, 1), Title = TripOrder.DefaultTitle, Trips = trips.ToList() };
+        { Kind = JournalKind.TripOrder, RegistrationDate = new(2026, 1, 1), Title = TripOrder.DefaultTitle, Trips = trips.ToList() };
 
     [Fact] public async Task Incomplete_rows_can_be_completed_cleared_and_reopened_with_employee_or_free_name_and_history()
     {
@@ -48,7 +48,7 @@ public sealed class TripOrderTests(SqliteFixture f)
         draft.Trips = [new(FullName: "Свободное ФИО")]; draft.Version = d.Version; draft.Title = ""; d = await journal.Save(d.Id, draft);
         Assert.Null(Assert.Single(d.Trips).EmployeeId); Assert.Empty(d.Title);
         draft.Trips = []; draft.Version = d.Version; d = await journal.Save(d.Id, draft);
-        Assert.Empty(d.Trips); Assert.Single(await journal.Rows(new() { IsTripOrder = true }));
+        Assert.Empty(d.Trips); Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder }));
         Assert.False(db.Database.HasPendingModelChanges());
     }
 
@@ -71,17 +71,17 @@ public sealed class TripOrderTests(SqliteFixture f)
             var draft = Draft(trips); draft.Version = d.Version;
             Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(d.Id, draft))).Status);
             Assert.Equal(d.Version, (await journal.GetDocument(d.Id)).Version);
-            Assert.Equal(2, await journal.NextRegistrationNumber(2026, tripOrder: true));
+            Assert.Equal(2, await journal.NextRegistrationNumber(2026, JournalKind.TripOrder));
         }
         DocumentWrite[] wrongSection = [
-            new() { IsTripOrder = true, IsOrder = true }, new() { IsTripOrder = true, IsOutgoing = true },
-            new() { IsTripOrder = true, IsMemo = true }, new() { Trips = [new()] },
-            new() { IsTripOrder = true, Developer = "Не разработчик" }, new() { IsTripOrder = true, Content = "Скрыто" },
-            new() { IsTripOrder = true, Employees = [new(employee.Id, null)] }, new() { IsTripOrder = true, Trips = null! }
+            new() { Kind = JournalKind.TripOrder, NomenclatureCode = "01" },
+            new() { Kind = JournalKind.TripOrder, MemoType = "report" }, new() { Trips = [new()] },
+            new() { Kind = JournalKind.TripOrder, Developer = "Не разработчик" }, new() { Kind = JournalKind.TripOrder, Content = "Скрыто" },
+            new() { Kind = JournalKind.TripOrder, Employees = [new(employee.Id, null)] }, new() { Kind = JournalKind.TripOrder, Trips = null! }
         ];
         Assert.All(wrongSection, write => Assert.NotNull(Rules.Validate(write)));
         Assert.NotNull(Rules.Validate(Draft(Enumerable.Repeat(new BusinessTrip(), 501).ToArray())));
-        var changedSection = Draft(); changedSection.IsTripOrder = false; changedSection.Version = d.Version;
+        var changedSection = Draft(); changedSection.Kind = JournalKind.Incoming; changedSection.Version = d.Version;
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(d.Id, changedSection))).Status);
         await using var db = data.Source.CreateDbContext();
         await Assert.ThrowsAsync<SqliteException>(() => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE documents SET is_trip_order=0 WHERE id={d.Id}"));
@@ -123,7 +123,7 @@ public sealed class TripOrderTests(SqliteFixture f)
         draft.Version = d.Version; d = await journal.Save(d.Id, draft);
         await journal.Save(null, Draft(new BusinessTrip(FullName: "Сидоров")));
         await journal.SaveEmployee(employee.Id, new("Сидоров", true)); // The same name in a different order is not a collision.
-        var names = await journal.Rows(new() { IsTripOrder = true, Number = d.Number });
+        var names = await journal.Rows(new() { Kind = JournalKind.TripOrder, Number = d.Number });
         Assert.Contains(names, row => row.TripEmployee == "Сидоров");
         await journal.CreateBackup(Path.Combine(data.Root, "renamed.journalbackup"));
     }
@@ -146,7 +146,7 @@ public sealed class TripOrderTests(SqliteFixture f)
         draft.Version = d.Version; d = await journal.Save(d.Id, draft);
         var archive = Path.Combine(data.Root, "repaired.journalbackup");
         await journal.CreateBackup(archive); await journal.RestoreBackup(archive, Path.Combine(data.Root, "repaired-copy"));
-        Assert.Equal(2, (await journal.Rows(new() { IsTripOrder = true })).Count);
+        Assert.Equal(2, (await journal.Rows(new() { Kind = JournalKind.TripOrder })).Count);
         Assert.Equal(d.Trips, (await journal.GetDocument(d.Id)).Trips);
     }
 
@@ -176,38 +176,38 @@ public sealed class TripOrderTests(SqliteFixture f)
             new(FullName: "Неполный", From: new(2026, 4, 1)),
             new(FullName: "Без начала", To: new(2026, 1, 31))));
         var empty = await journal.Save(null, Draft());
-        await journal.Save(null, new() { IsOrder = true, RegistrationDate = d.RegistrationDate, Title = d.Title });
-        Assert.Single(await journal.Rows(new() { IsOrder = true })); Assert.Empty(await journal.Rows(new()));
-        Assert.Equal(5, (await journal.Search(new() { IsTripOrder = true })).Total);
-        var page = await journal.Search(new() { IsTripOrder = true, Page = 2, PageSize = 2 });
+        await journal.Save(null, new() { Kind = JournalKind.Order, RegistrationDate = d.RegistrationDate, Title = d.Title });
+        Assert.Single(await journal.Rows(new() { Kind = JournalKind.Order })); Assert.Empty(await journal.Rows(new()));
+        Assert.Equal(5, (await journal.Search(new() { Kind = JournalKind.TripOrder })).Total);
+        var page = await journal.Search(new() { Kind = JournalKind.TripOrder, Page = 2, PageSize = 2 });
         Assert.Equal(5, page.Total); Assert.Equal(2, page.Items.Count);
-        var all = await journal.Rows(new() { IsTripOrder = true, Page = 99, PageSize = 1 });
+        var all = await journal.Rows(new() { Kind = JournalKind.TripOrder, Page = 99, PageSize = 1 });
         Assert.Equal(5, all.Count); Assert.Equal(empty.Id, all[0].Id);
         Assert.Equal(5, all.Select(r => (r.Id, r.TripEmployee)).Distinct().Count());
         foreach (var text in new[] { "ёлкин", "ТВЕРЬ", "100%_", "2026-02-10" })
-            Assert.Equal(employee.FullName, Assert.Single(await journal.Rows(new() { IsTripOrder = true, Text = text })).TripEmployee);
-        Assert.Empty(await journal.Rows(new() { IsTripOrder = true, Text = "100__" }));
-        Assert.Equal(4, (await journal.Rows(new() { IsTripOrder = true, Text = "1-л" })).Count);
-        Assert.Equal(5, (await journal.Rows(new() { IsTripOrder = true, Text = "командировании" })).Count);
-        Assert.Single(await journal.Rows(new() { IsTripOrder = true, TripFrom = new(2026, 2, 10), TripTo = new(2026, 2, 10) }));
-        Assert.Empty(await journal.Rows(new() { IsTripOrder = true, TripFrom = new(2026, 2, 11), TripTo = new(2026, 2, 28) }));
-        Assert.Equal("Неполный", Assert.Single(await journal.Rows(new() { IsTripOrder = true, TripFrom = new(2026, 12, 1) })).TripEmployee);
-        Assert.Equal("Без начала", Assert.Single(await journal.Rows(new() { IsTripOrder = true, TripTo = new(1900, 1, 1) })).TripEmployee);
-        Assert.Empty(await journal.Rows(new() { IsTripOrder = true, EmployeeId = employee.Id, TripCity = "Казань" }));
-        Assert.Empty(await journal.Rows(new() { IsTripOrder = true, TripEmployee = "Сидоров", TripOrganization = "100%_" }));
-        Assert.Equal(d.Id, Assert.Single(await journal.Rows(new() { IsTripOrder = true, EmployeeId = employee.Id, TripEmployee = "пЁтр", TripCity = "ТВЕРЬ", TripOrganization = "100%_" })).Id);
-        Assert.NotNull(Rules.Validate(new DocumentFilter { IsTripOrder = true, TripFrom = new(2026, 2, 2), TripTo = new(2026, 2, 1) }));
+            Assert.Equal(employee.FullName, Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, Text = text })).TripEmployee);
+        Assert.Empty(await journal.Rows(new() { Kind = JournalKind.TripOrder, Text = "100__" }));
+        Assert.Equal(4, (await journal.Rows(new() { Kind = JournalKind.TripOrder, Text = "1-л" })).Count);
+        Assert.Equal(5, (await journal.Rows(new() { Kind = JournalKind.TripOrder, Text = "командировании" })).Count);
+        Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, TripFrom = new(2026, 2, 10), TripTo = new(2026, 2, 10) }));
+        Assert.Empty(await journal.Rows(new() { Kind = JournalKind.TripOrder, TripFrom = new(2026, 2, 11), TripTo = new(2026, 2, 28) }));
+        Assert.Equal("Неполный", Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, TripFrom = new(2026, 12, 1) })).TripEmployee);
+        Assert.Equal("Без начала", Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, TripTo = new(1900, 1, 1) })).TripEmployee);
+        Assert.Empty(await journal.Rows(new() { Kind = JournalKind.TripOrder, EmployeeId = employee.Id, TripCity = "Казань" }));
+        Assert.Empty(await journal.Rows(new() { Kind = JournalKind.TripOrder, TripEmployee = "Сидоров", TripOrganization = "100%_" }));
+        Assert.Equal(d.Id, Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, EmployeeId = employee.Id, TripEmployee = "пЁтр", TripCity = "ТВЕРЬ", TripOrganization = "100%_" })).Id);
+        Assert.NotNull(Rules.Validate(new DocumentFilter { Kind = JournalKind.TripOrder, TripFrom = new(2026, 2, 2), TripTo = new(2026, 2, 1) }));
         Assert.NotNull(Rules.Validate(new DocumentFilter { TripCity = "Тверь" }));
-        Assert.Empty((await journal.Search(new() { IsTripOrder = true, Page = int.MaxValue })).Items);
-        var path = Path.Combine(data.Root, "Командировки.xlsx"); await journal.Export(new() { IsTripOrder = true, PageSize = 1, Page = 99 }, path);
+        Assert.Empty((await journal.Search(new() { Kind = JournalKind.TripOrder, Page = int.MaxValue })).Items);
+        var path = Path.Combine(data.Root, "Командировки.xlsx"); await journal.Export(new() { Kind = JournalKind.TripOrder, PageSize = 1, Page = 99 }, path);
         using var zip = ZipFile.OpenRead(path);
         using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
         var xml = await reader.ReadToEndAsync();
         foreach (var text in new[] { "Командируемый", "Поездка с", "Поездка по", "Город", "Организация", "1-л", "2-л", "A1:K6" }) Assert.Contains(text, xml);
         Assert.DoesNotContain("Разработчик", xml);
         await journal.Archive(d.Id, d.Version, true);
-        Assert.Single(await journal.Rows(new() { IsTripOrder = true }));
-        Assert.Equal(4, (await journal.Rows(new() { IsTripOrder = true, Archive = "archived" })).Count);
+        Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder }));
+        Assert.Equal(4, (await journal.Rows(new() { Kind = JournalKind.TripOrder, Archive = "archived" })).Count);
         await journal.Delete(d.Id, d.Version + 1); Assert.Empty((await journal.GetDocument(empty.Id)).Trips);
         Assert.Equal(3, (await journal.History(new() { DocumentId = d.Id })).Total);
         await using var db = data.Source.CreateDbContext(); Assert.Empty(await db.DocumentTrips.ToListAsync());
@@ -217,7 +217,7 @@ public sealed class TripOrderTests(SqliteFixture f)
     {
         var data = await NewData(); using var journal = data.Journal;
         var parent = Path.Combine(data.Root, "Почта");
-        await journal.SetRegisteredMailRoot(parent); var root = await journal.RegisteredMailRoot(tripOrder: true);
+        await journal.SetRegisteredMailRoot(parent); var root = await journal.RegisteredMailRoot(JournalKind.TripOrder);
         Assert.Equal(Path.Combine(parent, TripOrder.Folder), root);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.SetRegisteredMailRoot(root))).Status);
         var foreign = await journal.Save(null, Draft()); var foreignPath = Path.Combine(root, "2026", "1-л");
@@ -237,16 +237,16 @@ public sealed class TripOrderTests(SqliteFixture f)
         var d = await journal.Save(null, Draft(new BusinessTrip(FullName: "Командируемый")));
         var original = Path.Combine(data.Root, "Приказ.bin"); await File.WriteAllBytesAsync(original, [1, 2, 255]);
         await journal.Upload(d.Id, d.Version, original); d = await journal.GetDocument(d.Id);
-        Assert.Single(await journal.Rows(new() { IsTripOrder = true, SharedCopy = "unconfirmed" }));
+        Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, SharedCopy = "unconfirmed" }));
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root)); d = await journal.GetDocument(d.Id);
-        Assert.Equal(d.Id, Assert.Single(await journal.Rows(new() { IsTripOrder = true, SharedCopy = "completed" })).Id);
+        Assert.Equal(d.Id, Assert.Single(await journal.Rows(new() { Kind = JournalKind.TripOrder, SharedCopy = "completed" })).Id);
         var previous = d.SharedCopy!.Folder;
         Assert.Equal(Path.Combine(root, "2026", "2-л"), previous);
         var marker = await File.ReadAllBytesAsync(Path.Combine(previous, RegisteredMailStore.OwnerFile));
         Assert.StartsWith("DocumentJournal/trip-order/1\n", System.Text.Encoding.UTF8.GetString(marker));
         d = await journal.CorrectRegistration(d.Id, new(new(2027, 1, 1), 2027, 8, "Исправление", d.Version, true));
         Assert.NotNull(await journal.RetrySharedCopy(d.Id)); Assert.True(d.SharedCopy!.RegistrationMismatch);
-        Assert.Equal(2, (await journal.Rows(new() { IsTripOrder = true, SharedCopy = "attention" })).Count);
+        Assert.Equal(2, (await journal.Rows(new() { Kind = JournalKind.TripOrder, SharedCopy = "attention" })).Count);
         var target = d.SharedCopy.MoveTargetFolder!; Assert.Equal(Path.Combine(root, "2027", "8-л"), target);
         Assert.Null(await journal.MoveSharedFolder(d.Id, new(d.Version, previous, target)));
         Assert.Equal(marker, await File.ReadAllBytesAsync(Path.Combine(target, RegisteredMailStore.OwnerFile)));

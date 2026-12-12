@@ -119,8 +119,8 @@ public sealed class CustomerOrderTests(SqliteFixture f)
         var a = await journal.SaveCustomerOrder(null, 0, new("Первый", "", "", ""));
         var b = await journal.SaveCustomerOrder(null, 0, new("Второй", "", "", ""));
         var incoming = await journal.Save(null, new() { Title = "Входящий" });
-        var outgoing = await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "02", Title = "Исходящий" });
-        var organizationOrder = await journal.Save(null, new() { IsOrder = true, Title = "Приказ" });
+        var outgoing = await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "02", Title = "Исходящий" });
+        var organizationOrder = await journal.Save(null, new() { Kind = JournalKind.Order, Title = "Приказ" });
         var path = Path.Combine(data.Root, "document.bin"); await File.WriteAllBytesAsync(path, [1, 2, 3]);
         Assert.Null(await journal.Upload(incoming.Id, incoming.Version, path));
         incoming = await journal.GetDocument(incoming.Id);
@@ -197,7 +197,7 @@ public sealed class CustomerOrderTests(SqliteFixture f)
         Assert.Equal(f.Admin.FullName, history.Actor);
         Assert.Equal("{}", history.Data);
         var file = await new FileStore(data.Source, data.Config).Download(document, attachment);
-        Assert.Equal((beforePath, fileName), file);
+        Assert.Equal((beforePath, fileName, 2L, (string?)null), file);
         Assert.Equal(new byte[] { 0, 255 }, await File.ReadAllBytesAsync(file.Path));
         Assert.Equal(13, await journal.NextRegistrationNumber(2024));
         Assert.Empty((await journal.SearchCustomerOrders()).Items);

@@ -19,8 +19,8 @@ public class AuditDetailsTests
         var before = new DocumentDetail
         {
             Id = Guid.NewGuid(), Number = 7, Year = 2026, RegistrationDate = new(2026, 11, 1), Title = "Было",
-            IsOutgoing = kind == "outgoing", IsMemo = kind is "payment" or "report", MemoType = kind is "payment" or "report" ? kind : "",
-            IsOrder = kind == "order", IsTripOrder = kind == "trip", AmountKopecks = kind == "payment" ? 100 : null,
+            Kind = Sections.From(kind), MemoType = kind is "payment" or "report" ? kind : "",
+            AmountKopecks = kind == "payment" ? 100 : null,
             Employees = [new(employee, new(2026, 11, 2))], Trips = [new(employee, "Историческое ФИО", new(2026, 11, 3), new(2026, 11, 4), "Тверь", "Архивное название")],
             Attachments = [new(file, "old.txt", 100, new(2026, 11, 1, 12, 0, 0, TimeSpan.Zero))],
             SharedCopy = new("old", true, 1, 1, null, null)

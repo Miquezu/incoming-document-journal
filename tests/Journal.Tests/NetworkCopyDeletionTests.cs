@@ -52,13 +52,34 @@ public sealed class NetworkCopyDeletionTests(SqliteFixture fixture)
         await Assert.ThrowsAsync<ApiError>(() => journal.Delete(archived.Id, document.Version, deleteNetworkCopies: true));
         Assert.True(File.Exists(registered));
 
+        await using (var db = new Db("Data Source=" + journal.DatabasePath).CreateDbContext())
+        {
+            var folder = await db.RegisteredMailFolders.SingleAsync();
+            folder.LastError = "Прежняя ошибка копирования";
+            await db.SaveChangesAsync();
+        }
+        var stale = Assert.Single(await journal.ReadNetworkQueue(), r => r.Id == archived.Id);
+        Assert.True(stale.CanRetry);
         var error = await Assert.ThrowsAsync<ApiError>(() => journal.Delete(archived.Id, archived.Version, deleteNetworkCopies: true));
         Assert.Contains("Локальные данные сохранены", error.Message);
         Assert.False(File.Exists(registered));
         Assert.True(File.Exists(projectCopy));
-        var remaining = Assert.Single((await journal.GetDocument(archived.Id)).Attachments);
+        var partial = await journal.GetDocument(archived.Id);
+        var remaining = Assert.Single(partial.Attachments);
         Assert.Equal("Сетевая копия удалена", remaining.CopyStatus);
+        Assert.True(partial.SharedCopy!.NeedsAttention);
+        Assert.False(partial.SharedCopy.CanRetry);
+        Assert.Equal(1, partial.SharedCopy.Deletions);
+        Assert.DoesNotContain(await journal.ReadNetworkQueue(), row => row.Id == archived.Id);
+        var row = Assert.Single(await journal.Rows(new() { Archive = "archived", SharedCopy = "attention" }));
+        Assert.Equal(archived.Id, row.Id);
+        Assert.Equal("attention", row.SharedCopyState);
+        Assert.Empty(await journal.Rows(new() { Archive = "archived", SharedCopy = "completed" }));
         await journal.RetrySharedCopy(document.Id);
+        await journal.RetryNetworkQueue(stale);
+        var afterRetry = (await journal.GetDocument(document.Id)).SharedCopy!;
+        Assert.Equal("Прежняя ошибка копирования", afterRetry.LastError);
+        Assert.Equal(partial.SharedCopy.LastAttemptAt, afterRetry.LastAttemptAt);
         Assert.False(File.Exists(registered));
 
         var archive = Path.Combine(root, "partial-delete.journalbackup");
@@ -72,6 +93,17 @@ public sealed class NetworkCopyDeletionTests(SqliteFixture fixture)
             Assert.Null(file.NetworkIdentity);
             Assert.Empty(await snapshot.Set<ProjectNetworkFile>().ToListAsync());
         }
+
+        await using (var db = new Db("Data Source=" + journal.DatabasePath).CreateDbContext())
+            await db.RegisteredMailFolders.Where(f => f.DocumentId == archived.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(f => f.Year, archived.Year + 1));
+        var mismatch = (await journal.GetDocument(archived.Id)).SharedCopy!;
+        Assert.True(mismatch.RegistrationMismatch);
+        Assert.False(Assert.Single(await journal.ReadNetworkQueue(), row => row.Id == archived.Id).CanRetry);
+        Assert.Contains("переноса/переименования", await journal.RetryNetworkQueue(stale));
+        Assert.Contains("переноса/переименования", await journal.RetrySharedCopy(archived.Id));
+        Assert.Equal(mismatch, (await journal.GetDocument(archived.Id)).SharedCopy);
+        Assert.False(File.Exists(registered));
 
         await journal.Delete(archived.Id, archived.Version);
         Assert.True(File.Exists(projectCopy));
@@ -207,6 +239,39 @@ public sealed class NetworkCopyDeletionTests(SqliteFixture fixture)
         await journal.DeleteProjectAttachment(project.Id, file.Id, file.Revision, deleteNetworkCopies: true);
         Assert.Empty(await journal.ProjectAttachments(project.Id));
         Assert.False(File.Exists(copy));
+    }
+
+    [Fact]
+    public async Task Same_size_corruption_blocks_download_and_both_first_copies_until_the_original_is_restored()
+    {
+        var (journal, root, share) = await Open();
+        using var _ = journal;
+        var document = await journal.Save(null, new());
+        var original = await Input(root, "original.txt");
+        await journal.Upload(document.Id, document.Version, original);
+        document = await journal.GetDocument(document.Id);
+        var attachment = Assert.Single(document.Attachments);
+        var blob = Path.Combine(root, "files", document.Id.ToString("N"), attachment.Id.ToString("N"));
+        var damaged = File.ReadAllBytes(blob);
+        damaged[0] ^= 1;
+        File.WriteAllBytes(blob, damaged);
+
+        var destination = await Input(root, "existing.txt");
+        await Assert.ThrowsAsync<IOException>(() => journal.Download(document.Id, attachment.Id, destination));
+        Assert.Equal("existing.txt", File.ReadAllText(destination));
+        Assert.NotNull(await journal.ConfirmSharedCopy(document.Id, document.Version, await journal.RegisteredMailRoot()));
+        var project = await NewProject(journal, "Проект");
+        await journal.LinkCustomerOrderDocument(project.Id, document.Id);
+        await journal.RetryProjectNetworkCopy(project.Id);
+        Assert.Equal(1, (await journal.ProjectNetworkStatus(project.Id)).Pending);
+        Assert.Empty(Directory.GetFiles(share, "*.txt", SearchOption.AllDirectories));
+
+        File.Copy(original, blob, overwrite: true);
+        Assert.Null(await journal.RetrySharedCopy(document.Id));
+        await ProjectFolder(journal, project.Id);
+        var copies = Directory.GetFiles(share, "*.txt", SearchOption.AllDirectories);
+        Assert.Equal(2, copies.Length);
+        Assert.All(copies, path => Assert.Equal(File.ReadAllBytes(original), File.ReadAllBytes(path)));
     }
 
     private async Task<(LocalJournal Journal, string Root, string Share)> Open()

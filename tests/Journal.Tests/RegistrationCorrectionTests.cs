@@ -104,7 +104,7 @@ public sealed class RegistrationCorrectionTests(SqliteFixture f)
         await second.OpenLocal();
         var corrected = await second.CorrectRegistration(d.Id, request);
         Assert.Equal(5, corrected.Number); Assert.Equal(corrected.Version, (await first.GetDocument(d.Id)).Version);
-        await using var db = source.CreateDbContext(); Assert.False(await db.Users.AnyAsync());
+        await using var db = source.CreateDbContext();
         Assert.Equal(first.Actor.Id, (await db.Audit.SingleAsync(a => a.Action == "Исправление регистрации")).ActorId);
     }
 
@@ -263,8 +263,7 @@ public sealed class RegistrationCorrectionTests(SqliteFixture f)
         Assert.Equal(new byte[] { 9, 8 }, await File.ReadAllBytesAsync(Path.Combine(folder, "canary.bin")));
         Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(Path.Combine(storage, file.ToString("N"))));
         await using var db = source.CreateDbContext(); Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Equal(user, (await db.DocumentUsers.SingleAsync()).UserId); Assert.False((await db.Documents.SingleAsync()).AllUsers);
-        Assert.Equal(hash, (await db.Users.FindAsync(user))!.PasswordHash); Assert.Equal(updated, (await db.Documents.FindAsync(document))!.UpdatedAt);
+        Assert.Equal(updated, (await db.Documents.FindAsync(document))!.UpdatedAt);
         Assert.Equal(key, (await db.Attachments.FindAsync(file))!.StorageKey); Assert.Equal(token, (await db.RegisteredMailFolders.FindAsync(document))!.Token);
         Assert.Equal(100, (await db.AnnualCounters.FindAsync(2024))!.ReservedThrough); Assert.Equal(9, (await db.AnnualCounters.FindAsync(2023))!.ReservedThrough);
         Assert.Equal(long.MaxValue, (await db.AnnualCounters.FindAsync(2022))!.ReservedThrough); Assert.Equal(2, await db.RegistrationReservations.CountAsync());

@@ -49,10 +49,10 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         await journal.SaveEmployee(null, new("Автор копии", true));
         var employee = Assert.Single(await journal.Employees());
         var incoming = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), Title = "Входящее" });
-        var outgoing = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsOutgoing = true, NomenclatureCode = "07", Title = "Исходящее" });
-        var memo = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsMemo = true, MemoType = "report", AuthorId = employee.Id, Title = "Докладная" });
-        var order = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsOrder = true, DeveloperId = employee.Id, Title = "Приказ" });
-        var tripOrder = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), IsTripOrder = true, Title = TripOrder.DefaultTitle,
+        var outgoing = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), Kind = JournalKind.Outgoing, NomenclatureCode = "07", Title = "Исходящее" });
+        var memo = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), Kind = JournalKind.Memo, MemoType = "report", AuthorId = employee.Id, Title = "Докладная" });
+        var order = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), Kind = JournalKind.Order, DeveloperId = employee.Id, Title = "Приказ" });
+        var tripOrder = await WithAttachment(journal, data.Root, new() { RegistrationDate = new(2230, 1, 1), Kind = JournalKind.TripOrder, Title = TripOrder.DefaultTitle,
             Trips = [new(employee.Id, From: new(2230, 2, 1), City: "Тверь"), new(FullName: "Внешний командируемый", To: new(2230, 3, 1), Organization: "ООО Пример")] });
         var customerOrder = await journal.SaveCustomerOrder(null, 0, new("Контракт", "ООО Ёлка", "К-7", "Синтетический заказ"));
         var secondCustomerOrder = await journal.SaveCustomerOrder(null, 0, new("Второй контракт", "", "К-8", ""));
@@ -153,7 +153,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         {
             var order = await journal.SaveCustomerOrder(null, 0, new("Тестовый заказ", "", "", ""));
             await journal.LinkCustomerOrderDocument(order.Id, document.Id);
-            await journal.Save(null, new() { IsOrder = true, Title = "Не входящий/исходящий" });
+            await journal.Save(null, new() { Kind = JournalKind.Order, Title = "Не входящий/исходящий" });
         }
         var original = Path.Combine(data.Root, "original.journalbackup"); await journal.CreateBackup(original);
         var entries = ReadZip(original);
@@ -287,14 +287,21 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Equal(history, (await journal.History(new())).Total); Assert.Same(last, journal.LastBackup);
     }
 
-    [Theory][InlineData(false)][InlineData(true)]
-    public async Task Missing_or_wrong_sized_local_blob_cannot_produce_a_successful_copy(bool wrongSize)
+    [Theory][InlineData("missing")][InlineData("size")][InlineData("content")]
+    public async Task Missing_or_corrupt_local_blob_cannot_produce_a_successful_copy(string fault)
     {
         var data = NewJournal(); using var journal = data.Journal; await journal.OpenLocal();
         var document = await WithAttachment(journal, data.Root);
         var attachment = Assert.Single(document.Attachments);
         var blob = Path.Combine(data.Config["Storage:Root"]!, document.Id.ToString("N"), attachment.Id.ToString("N"));
-        if (wrongSize) await File.WriteAllBytesAsync(blob, [1]); else File.Move(blob, blob + ".isolated-test-only");
+        if (fault == "content")
+        {
+            var bytes = await File.ReadAllBytesAsync(blob);
+            bytes[0] ^= 1;
+            await File.WriteAllBytesAsync(blob, bytes);
+        }
+        else if (fault == "size") await File.WriteAllBytesAsync(blob, [1]);
+        else File.Move(blob, blob + ".isolated-test-only");
         var destination = Path.Combine(data.Root, "must-not-exist.journalbackup");
         await Assert.ThrowsAsync<InvalidDataException>(() => journal.CreateBackup(destination));
         Assert.False(File.Exists(destination)); Assert.Null(journal.LastBackup);
@@ -344,6 +351,9 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         var upload = journal.Upload(document.Id, document.Version, input);
         try
         {
+            var reads = Task.WhenAll(journal.Search(new()), journal.GetDocument(document.Id), journal.History(new()),
+                journal.Search(new() { Kind = JournalKind.TripOrder }), journal.SearchCustomerOrders());
+            await reads.WaitAsync(TimeSpan.FromSeconds(5));
             await Assert.ThrowsAsync<SqliteException>(() => Task.Run(() => data.Files.Purge(default)));
             Assert.Equal(new byte[] { 44 }, File.ReadAllBytes(queuedPath)); // Old cleanup deleted first, then waited for its DB acknowledgement.
             Assert.False(upload.IsCompleted);
@@ -354,7 +364,11 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         await upload.WaitAsync(TimeSpan.FromSeconds(10));
         await data.Files.Purge(default);
         Assert.False(File.Exists(queuedPath));
-        Assert.Single((await journal.GetDocument(document.Id)).Attachments);
+        var file = Assert.Single((await journal.GetDocument(document.Id)).Attachments);
+        var download = Path.Combine(data.Root, "during-freeze.bin");
+        using (blocker.BeginTransaction(deferred: false))
+            await journal.Download(document.Id, file.Id, download).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new byte[] { 45 }, File.ReadAllBytes(download));
         var archive = Path.Combine(data.Root, "after-wait.journalbackup"); await journal.CreateBackup(archive);
         await journal.RestoreBackup(archive, Path.Combine(data.Root, "after-wait-restored"));
     }
@@ -494,7 +508,6 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         yield return ["document_trips", "trip_from", "'2026-02-30'"];
         yield return ["document_trips", "trip_to", "'2026-02-30'"];
         yield return ["documents", "version", "2147483648"];
-        yield return ["users", "failed_attempts", "-2147483649"];
         yield return ["audit", "registration_year", "2147483648"];
         yield return ["registered_mail_folders", "owner_year", "2147483648"];
         yield return ["registered_mail_folders", "move_number", "1.5"];
@@ -505,11 +518,11 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         yield return ["audit", "document_id", "''"];
         yield return ["audit", "actor_id", "lower(actor_id)"];
         yield return ["audit", "actor_id", "X'00112233445566778899AABBCCDDEEFF'"];
-        yield return ["documents", "all_users", "-1"];
+        yield return ["documents", "is_archived", "-1"];
         yield return ["employees", "is_active", "2"];
-        yield return ["users", "is_admin", "1.5"];
+        yield return ["employees", "is_active", "1.5"];
         yield return ["registered_mail_folders", "folder_ready", "2"];
-        yield return ["users", "login", "X'0001'"];
+        yield return ["employees", "full_name", "X'0001'"];
         yield return ["audit", "nomenclature_code", "'99'"];
         yield return ["documents", "memo_type", "'unknown'"];
         yield return ["registered_mail_folders", "owner_code", "'99'"];
@@ -517,6 +530,8 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         yield return ["registered_mail_folders", "token", "'not-a-guid-token'"];
         yield return ["registered_mail_folders", "move_directory_id", "'not-an-identity'"];
         yield return ["attachments", "copy_hash", "'not-a-sha256'"];
+        yield return ["attachments", "local_hash", "'not-a-sha256'"];
+        yield return ["attachments", "local_hash", "'" + new string('a', 64) + "'"];
         yield return ["attachments", "copy_hash", "'" + new string('a', 64) + "'"];
         yield return ["customer_orders", "title", "char(9,160,12288)"];
         yield return ["customer_orders", "customer", "'Заказчик '"];
@@ -614,7 +629,6 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
     [InlineData("UPDATE registered_mail_folders SET move_number=1;")]
     [InlineData("UPDATE registered_mail_folders SET move_year=10000,move_number=1;")]
     [InlineData("UPDATE registered_mail_folders SET owner_year=1900,owner_number=0;")]
-    [InlineData("UPDATE users SET failed_attempts=-1;")]
     [InlineData("UPDATE documents SET developer='Одновременно с сотрудником' WHERE is_order=1;")]
     [InlineData("UPDATE documents SET is_order=1 WHERE is_memo=1;")]
     [InlineData("UPDATE documents SET content='Недопустимое содержание' WHERE is_order=1;")]
@@ -654,7 +668,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         }
         var document = await WithAttachment(journal, data.Root, new()
         {
-            IsTripOrder = true, Title = TripOrder.DefaultTitle,
+            Kind = JournalKind.TripOrder, Title = TripOrder.DefaultTitle,
             Trips = [new(kind == "free-free" ? null : employee.Id, kind == "free-free" ? employee.FullName : ""), new(otherId, otherId.HasValue ? "" : "Петров Пётр")]
         });
         var original = Path.Combine(data.Root, "people-original.journalbackup"); await journal.CreateBackup(original);
@@ -719,7 +733,6 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
                 registration_number=CASE WHEN registration_number IS NOT NULL THEN 9223372036854775807 END;
             UPDATE registered_mail_folders SET registration_year={year},registration_number=9223372036854775807,
                 owner_year={year},owner_number=9223372036854775807,move_year={year},move_number=9223372036854775807,move_code='';
-            UPDATE users SET failed_attempts=2147483647;
             """);
         foreach (var table in new[] { "annual_counters", "outgoing_annual_counters", "memo_annual_counters", "order_annual_counters", "trip_order_annual_counters" })
             sql.AppendLine($"UPDATE {table} SET year={year},last_number=9223372036854775807;");
@@ -743,9 +756,7 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         Assert.Equal(long.MaxValue, payment.AmountKopecks); Assert.Null(payment.IncomingDate); Assert.Null(payment.TransferredToId);
         Assert.Equal(long.MaxValue, Memo.ParseAmount(Memo.Amount(payment.AmountKopecks)));
         Assert.Equal(DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture), documents.First(d => !d.IsMemo && !d.IsOrder && !d.IsTripOrder).IncomingDate);
-        Assert.Equal(int.MaxValue, (await db.Users.SingleAsync()).FailedAttempts);
-        Assert.Equal(ticks, (await db.Sessions.SingleAsync()).ExpiresAt.UtcTicks);
-        Assert.Single(await db.Employees.ToListAsync()); Assert.Single(await db.DocumentUsers.ToListAsync());
+        Assert.Single(await db.Employees.ToListAsync());
         Assert.Equal(DateOnly.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture), (await db.DocumentEmployees.SingleAsync()).TransferDate);
         Assert.Single(await db.Attachments.ToListAsync());
         Assert.NotEmpty(await db.Audit.ToListAsync()); Assert.Single(await db.FileDeletions.ToListAsync());
@@ -813,19 +824,16 @@ public sealed class BackupTests(SqliteFixture f, ITestOutputHelper output)
         });
         var customerOrder = await data.Journal.SaveCustomerOrder(null, 0, new("Типизированный заказ", "", "", ""));
         await data.Journal.LinkCustomerOrderDocument(customerOrder.Id, incoming.Id);
-        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), IsOutgoing = true, NomenclatureCode = "07", Title = "Исходящее" });
+        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), Kind = JournalKind.Outgoing, NomenclatureCode = "07", Title = "Исходящее" });
         await data.Journal.Save(null, new()
         {
-            RegistrationDate = new(2026, 1, 1), IsMemo = true, MemoType = "payment", AuthorId = employee.Id,
+            RegistrationDate = new(2026, 1, 1), Kind = JournalKind.Memo, MemoType = "payment", AuthorId = employee.Id,
             PaymentRecipient = "Получатель", AmountKopecks = 1
         });
-        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), IsOrder = true, DeveloperId = employee.Id, Title = "Приказ" });
-        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), IsTripOrder = true, Title = TripOrder.DefaultTitle,
+        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), Kind = JournalKind.Order, DeveloperId = employee.Id, Title = "Приказ" });
+        await data.Journal.Save(null, new() { RegistrationDate = new(2026, 1, 1), Kind = JournalKind.TripOrder, Title = TripOrder.DefaultTitle,
             Trips = [new(employee.Id)] });
         await using var db = data.Source.CreateDbContext();
-        var user = new User { Login = "legacy-test", FullName = "Наследуемый тестовый пользователь" };
-        db.Users.Add(user); db.Sessions.Add(new() { UserId = user.Id, TokenHash = "synthetic-token", ExpiresAt = DateTimeOffset.UtcNow });
-        db.DocumentUsers.Add(new() { DocumentId = incoming.Id, UserId = user.Id });
         db.RegisteredMailSettings.Add(new() { Root = Path.Combine(data.Root, "offline-shared") });
         db.RegisteredMailFolders.Add(new() { DocumentId = incoming.Id, Root = Path.Combine(data.Root, "offline-shared"), Year = incoming.Year, Number = incoming.Number });
         await db.SaveChangesAsync();

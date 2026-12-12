@@ -65,7 +65,7 @@ public sealed class SqliteTests(SqliteFixture f)
             await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO documents(id,registration_year,registration_number,registration_date) VALUES({id},{date.Year},{original.Number + 1},{date})");
             var empty = await db.Documents.AsNoTracking().SingleAsync(d => d.Id == id);
             Assert.Empty(empty.Title); Assert.Empty(empty.Sender); Assert.Empty(empty.IncomingNumber); Assert.Empty(empty.Content);
-            Assert.Null(empty.IncomingDate); Assert.True(empty.AllUsers);
+            Assert.Null(empty.IncomingDate);
             await tx.RollbackAsync();
         }
         var next = await f.Documents.Save(null, new DocumentWrite { RegistrationDate = date }, f.Admin);
@@ -121,11 +121,61 @@ public sealed class SqliteTests(SqliteFixture f)
         Assert.Equal(new byte[] { 0, 1, 2, 255 }, await File.ReadAllBytesAsync(download.Path));
         await f.Files.Delete(document.Id, attachment.Id, document.Version, f.Admin);
         Assert.Empty((await f.Documents.Get(document.Id)).Attachments);
+        var history = await f.Documents.History(new() { DocumentId = document.Id });
+        Assert.Equal(3, history.Total);
+        foreach (var row in history.Items.Take(2))
+        {
+            using var json = JsonDocument.Parse(row.Data);
+            Assert.Equal(attachment.Id, json.RootElement.GetProperty("FileId").GetGuid());
+            Assert.Equal("Данные.bin", json.RootElement.GetProperty("FileName").GetString());
+            Assert.Equal(4, json.RootElement.GetProperty("Size").GetInt64());
+            Assert.False(json.RootElement.TryGetProperty("Before", out _));
+            Assert.False(json.RootElement.TryGetProperty("After", out _));
+        }
         Assert.True(File.Exists(download.Path));
         await f.Files.Purge(default);
         Assert.False(File.Exists(download.Path));
         await using var tooBig = new MemoryStream(new byte[1025]);
         Assert.Equal(413, (await Assert.ThrowsAsync<ApiError>(() => f.Files.Upload(document.Id, document.Version + 1, "large.bin", tooBig, null, f.Admin, default))).Status);
+    }
+
+    [Theory][InlineData(true)][InlineData(false)]
+    public async Task Lost_upload_acknowledgement_checks_committed_metadata_and_keeps_the_blob(bool committed)
+    {
+        var document = await f.Documents.Save(null, Draft(2197), f.Admin);
+        using var content = new MemoryStream([0, 1, 2]);
+        var directory = Path.Combine(f.StorageRoot, document.Id.ToString("N"));
+        byte[]? visibleAtCommit = null;
+        var upload = f.Files.Upload(document.Id, document.Version, "Файл.bin", content, 3, f.Admin, default, async tx =>
+        {
+            if (committed)
+            {
+                await tx.CommitAsync();
+                visibleAtCommit = File.ReadAllBytes(Directory.GetFiles(directory).Single());
+            }
+            throw new IOException("lost acknowledgement");
+        });
+        if (committed)
+        {
+            await upload;
+            Assert.Equal(content.ToArray(), visibleAtCommit);
+        }
+        else Assert.Equal(503, (await Assert.ThrowsAsync<ApiError>(() => upload)).Status);
+        var path = Assert.Single(Directory.GetFiles(directory));
+        Assert.Equal(content.ToArray(), File.ReadAllBytes(path));
+        var current = await f.Documents.Get(document.Id);
+        Assert.Equal(committed ? 1 : 0, current.Attachments.Count);
+        Assert.Equal(document.Version + (committed ? 1 : 0), current.Version);
+        Assert.Equal(current.Version, (await f.Documents.History(new() { DocumentId = document.Id })).Total);
+    }
+
+    [Fact] public async Task Rejected_attachment_discards_only_its_stage()
+    {
+        var document = await f.Documents.Save(null, Draft(2198), f.Admin);
+        using var content = new MemoryStream([1]);
+        await Assert.ThrowsAsync<IOException>(() => f.Files.Upload(document.Id, document.Version, "Файл.bin", content, 2, f.Admin, default));
+        Assert.Empty(Directory.GetFiles(Path.Combine(f.StorageRoot, document.Id.ToString("N"))));
+        Assert.Equal(document.Version, (await f.Documents.Get(document.Id)).Version);
     }
 
     [Fact] public async Task Assignments_support_null_dates_and_inactive_employees_remain_in_old_documents()

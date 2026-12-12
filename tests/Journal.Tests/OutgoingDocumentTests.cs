@@ -23,7 +23,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
     }
 
     private static DocumentWrite Draft(string code = "01", int year = 2026) => new()
-        { IsOutgoing = true, NomenclatureCode = code, RegistrationDate = new(year, 1, 1) };
+        { Kind = JournalKind.Outgoing, NomenclatureCode = code, RegistrationDate = new(year, 1, 1) };
     private static RegistrationCorrection Correct(DocumentDetail d, long number, string? code = null, bool keep = false) =>
         new(d.RegistrationDate, d.Year, number, "Исправление опечатки", d.Version, keep) { NomenclatureCode = code };
     private static string Folder(string root, DocumentDetail d) => Path.Combine(root, d.Year.ToString(), d.FolderName);
@@ -76,10 +76,10 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
         await journal.Save(null, new() { Sender = draft.Recipient, Title = draft.Title, RegistrationDate = d.RegistrationDate });
         Assert.Single((await journal.Search(new())).Items);
         foreach (var text in new[] { "ёлка_%", "семЁнов", "СОГЛАСОВАНИИ", "07/1" })
-            Assert.Equal(d.Id, Assert.Single((await journal.Search(new() { IsOutgoing = true, Text = text })).Items).Id);
-        Assert.Empty((await journal.Search(new() { IsOutgoing = true, Text = "ёлка%" })).Items);
-        Assert.Empty((await journal.Search(new() { IsOutgoing = true, NomenclatureCode = "01" })).Items);
-        var filter = new DocumentFilter { IsOutgoing = true, NomenclatureCode = "07", Recipient = "КОМИТЕТ", Executor = "пётр", Sort = "executor" };
+            Assert.Equal(d.Id, Assert.Single((await journal.Search(new() { Kind = JournalKind.Outgoing, Text = text })).Items).Id);
+        Assert.Empty((await journal.Search(new() { Kind = JournalKind.Outgoing, Text = "ёлка%" })).Items);
+        Assert.Empty((await journal.Search(new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01" })).Items);
+        var filter = new DocumentFilter { Kind = JournalKind.Outgoing, NomenclatureCode = "07", Recipient = "КОМИТЕТ", Executor = "пётр", Sort = "executor" };
         var row = Assert.Single(await journal.Rows(filter)); Assert.Equal("07/1", row.DisplayNumber); Assert.Equal(draft.Executor, row.Executor);
         var path = Path.Combine(data.Root, "Исходящие.xlsx"); await journal.Export(filter, path);
         using (var zip = new ZipArchive(File.OpenRead(path)))
@@ -152,7 +152,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
             await journal.OpenLocal(); await journal.SetRegisteredMailRoot(parent);
             var d = await journal.Save(null, Draft()); id = d.Id;
             await journal.Upload(id, d.Version, source); d = await journal.GetDocument(id);
-            Assert.Equal(outgoingRoot, await journal.RegisteredMailRoot(true));
+            Assert.Equal(outgoingRoot, await journal.RegisteredMailRoot(JournalKind.Outgoing));
             Assert.NotNull(await journal.ConfirmSharedCopy(id, d.Version, outgoingRoot));
             Assert.False(Directory.Exists(outgoingRoot));
             d = await journal.GetDocument(id); Assert.Null(d.SharedCopy); Assert.Single(d.Attachments);
@@ -166,7 +166,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
         Assert.Null(await restarted.ConfirmSharedCopy(id, loaded.Version, outgoingRoot));
         loaded = await restarted.GetDocument(id); var folder = Folder(outgoingRoot, loaded);
         Assert.Equal(Path.Combine(outgoingRoot, "2026", "01-1"), loaded.SharedCopy!.Folder);
-        Assert.False(loaded.SharedCopy.NeedsRetry); Assert.False(Directory.Exists(Path.Combine(parent, "Зарегистрированная почта")));
+        Assert.False(loaded.SharedCopy.NeedsAttention); Assert.False(Directory.Exists(Path.Combine(parent, "Зарегистрированная почта")));
         await restarted.SetRegisteredMailRoot(Path.Combine(data.Root, "Другая папка"));
         Assert.Null(await restarted.Upload(id, loaded.Version, source)); loaded = await restarted.GetDocument(id);
         Assert.Equal(2, loaded.SharedCopy!.Copied); Assert.Equal(folder, loaded.SharedCopy.Folder);
@@ -179,7 +179,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
     {
         var data = NewData(); using var journal = new LocalJournal(data.Config); await journal.OpenLocal();
         var incomingRoot = Path.Combine(data.Root, "Зарегистрированная почта"); Directory.CreateDirectory(incomingRoot);
-        await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(true);
+        await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(JournalKind.Outgoing);
         var d = await journal.Save(null, Draft());
         var wrongRoot = incomingRoot;
         Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(d.Id, d.Version, wrongRoot))).Status);
@@ -197,7 +197,7 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
         var data = NewData(); Guid id; string oldFolder; string target; byte[] marker;
         using (var journal = new LocalJournal(data.Config))
         {
-            await journal.OpenLocal(); await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(true);
+            await journal.OpenLocal(); await journal.SetRegisteredMailRoot(data.Root); var root = await journal.RegisteredMailRoot(JournalKind.Outgoing);
             var d = await journal.Save(null, Draft()); id = d.Id;
             Assert.Null(await journal.ConfirmSharedCopy(id, d.Version, root)); oldFolder = Folder(root, d);
             marker = File.ReadAllBytes(Path.Combine(oldFolder, RegisteredMailStore.OwnerFile));
@@ -255,8 +255,9 @@ public sealed class OutgoingDocumentTests(SqliteFixture f)
         var audit = Assert.Single((await journal.History(new() { DocumentId = id })).Items);
         Assert.Equal("{\"Before\":null}", audit.Data); Assert.Equal("Прежний автор", audit.Actor); Assert.False(audit.IsOutgoing);
         await using var db = data.Source.CreateDbContext(); Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Equal("opaque-hash", (await db.Users.FindAsync(user))!.PasswordHash); Assert.False((await db.Documents.FindAsync(id))!.AllUsers);
-        Assert.Equal(user, (await db.DocumentUsers.SingleAsync()).UserId); Assert.Equal(key, (await db.Attachments.FindAsync(file))!.StorageKey);
+        var attachment = await db.Attachments.FindAsync(file);
+        Assert.Equal(key, attachment!.StorageKey);
+        Assert.Null(attachment.LocalHash);
         var binding = (await db.RegisteredMailFolders.FindAsync(id))!; Assert.Equal(token, binding.Token); Assert.Equal("original-id", binding.MoveDirectoryId);
         Assert.Equal("Ошибка переноса", binding.MoveError); Assert.Null(binding.MoveCode); Assert.Null(binding.OwnerCode);
         Assert.Equal(3, (await db.AnnualCounters.FindAsync(2025))!.LastNumber); Assert.True(await db.RegistrationReservations.AnyAsync(r => r.Year == 2025 && r.Number == 3));

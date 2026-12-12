@@ -92,7 +92,11 @@ public partial class App : Application
     {
         try
         {
-            journal?.Dispose();
+            if (journal?.Stop() == false)
+            {
+                e.ApplicationExitCode = 1;
+                System.Diagnostics.Trace.TraceError("Journal shutdown timed out; update was not acknowledged.");
+            }
             base.OnExit(e);
             if (e.ApplicationExitCode == 0 && UpdateStage is { } stage)
             {

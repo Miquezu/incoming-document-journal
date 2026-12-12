@@ -648,7 +648,7 @@ public sealed class ProjectAttachmentTests(SqliteFixture fixture)
     [Fact] public async Task Migration_from_customer_orders_preserves_legacy_queue_and_links_and_refuses_downgrade()
     {
         const string previous = "20261119125247_CustomerOrders", attachments = "20261120081445_ProjectAttachments",
-            current = "20261129095137_NetworkCopyDeletion";
+            current = "20261212075630_LocalJournalAttachments";
         var data = NewData();
         var queued = $"{Guid.NewGuid():N}/{Guid.NewGuid():N}";
         await using var db = data.Source.CreateDbContext();

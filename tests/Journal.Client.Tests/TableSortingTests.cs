@@ -9,6 +9,34 @@ namespace Journal.Client.Tests;
 
 public class TableSortingTests
 {
+    [Fact]
+    public async Task Removing_applied_conditions_preserves_invalid_and_concurrent_drafts()
+    {
+        using var data = new ClientDatabase();
+        var vm = new MainViewModel(data.Journal);
+        await vm.Initialize();
+        vm.Archive = "all"; vm.Title = "Applied"; vm.PageSize = 25; vm.Sort = "date";
+        vm.DateFrom = new DateTime(2026, 1, 1); vm.DateTo = new DateTime(2026, 12, 31);
+        await vm.SearchCommand.ExecuteAsync(null);
+        var original = vm.AppliedFilter!;
+        Assert.Single(vm.AppliedFilterSummary.Split('\n'), line => line.StartsWith("Состояние:"));
+        vm.Year = "invalid"; vm.Sort = "number"; vm.PageSize = 50;
+        await vm.RemoveCondition(nameof(vm.DateFrom));
+        Assert.NotNull(original.DateFrom); Assert.Null(vm.AppliedFilter!.DateFrom); Assert.Null(vm.AppliedFilter.DateTo);
+        Assert.Null(vm.DateFrom); Assert.Null(vm.DateTo); Assert.Equal("invalid", vm.Year);
+        Assert.Equal(25, vm.AppliedFilter.PageSize); Assert.Equal("date", vm.AppliedFilter.Sort);
+        Assert.Equal(50, vm.PageSize); Assert.Equal("number", vm.Sort);
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.AppliedFilter)) vm.Title = "Later"; };
+        await vm.RemoveCondition(nameof(vm.Title));
+        Assert.Equal("Later", vm.Title); Assert.Equal("", vm.AppliedFilter.Title);
+        vm.Archive = "archived";
+        await vm.RemoveCondition(nameof(vm.Archive));
+        Assert.Equal("active", vm.AppliedFilter.Archive); Assert.Equal("archived", vm.Archive);
+        Assert.Empty(vm.AppliedConditions); Assert.True(vm.HasPendingFilters);
+        vm.Title = vm.Year = ""; vm.Sort = "date"; vm.PageSize = 25; vm.Archive = "active";
+        Assert.False(vm.HasPendingFilters);
+    }
+
     [Theory]
     [InlineData("incoming")] [InlineData("outgoing")] [InlineData("memo")] [InlineData("order")] [InlineData("trip")]
     public async Task Sorting_uses_the_applied_filters_resets_the_page_and_preserves_drafts_and_all_result_outputs(string section)
@@ -21,9 +49,8 @@ public class TableSortingTests
         for (var i = 0; i < titles.Length; i++)
             saved.Add(await journal.Save(null, new()
             {
-                IsOutgoing = section == "outgoing", NomenclatureCode = section == "outgoing" ? "01" : "",
-                IsMemo = section == "memo", MemoType = section == "memo" ? "report" : "", AuthorId = section == "memo" ? author.Id : null,
-                IsOrder = section == "order", IsTripOrder = section == "trip",
+                Kind = Sections.From(section), NomenclatureCode = section == "outgoing" ? "01" : "",
+                MemoType = section == "memo" ? "report" : "", AuthorId = section == "memo" ? author.Id : null,
                 Title = titles[i], RegistrationDate = new(2492, 1, i + 1), RegistrationNumber = numbers[i],
                 Trips = section == "trip" ? [new(FullName: "Командируемый", City: "Город")] : []
             }));

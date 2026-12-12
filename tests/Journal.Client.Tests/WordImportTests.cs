@@ -147,7 +147,7 @@ public sealed class WordImportTests
         var pdf = InRun(data, "letter.pdf");
         await File.WriteAllTextAsync(pdf, "Not read from a mixed selection");
         var incoming = new DocumentEditorViewModel(data.Journal, null, []);
-        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true);
+        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.Outgoing);
         try
         {
             await incoming.AddNewCardFiles([word, pdf]);
@@ -161,6 +161,9 @@ public sealed class WordImportTests
             await incoming.AddNewCardFiles([word]);
             Assert.Equal("Организация", incoming.Sender);
             Assert.Equal("Согласование", incoming.Title);
+            Assert.True(incoming.SenderFromFile && incoming.TitleFromFile);
+            incoming.Title = "Согласование договора";
+            Assert.False(incoming.TitleFromFile); Assert.True(incoming.SenderFromFile);
             Assert.True(incoming.RemoveStagedFile(incoming.Attachments.Single(file => file.FileName == "letter.DOCX")));
             using var writable = File.OpenWrite(word);
         }
@@ -305,7 +308,7 @@ public sealed class WordImportTests
         Assert.Empty(editor.IncomingNumber);
         Assert.Null(editor.IncomingDate);
 
-        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], outgoing: true);
+        var outgoing = new DocumentEditorViewModel(data.Journal, null, [], JournalKind.Outgoing);
         outgoing.ApplyWordSuggestions("Замена", "Название письма", replaceFilled: true);
         Assert.Empty(outgoing.Title);
     }

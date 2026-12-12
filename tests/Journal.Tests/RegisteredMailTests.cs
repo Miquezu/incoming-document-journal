@@ -49,7 +49,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
             before = Directory.GetFiles(folder).ToDictionary(p => p, File.ReadAllBytes);
             Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => journal.CorrectRegistration(id, request))).Status);
             d = await journal.CorrectRegistration(id, request with { KeepExistingFolder = true });
-            Assert.Equal(folder, d.SharedCopy!.Folder); Assert.True(d.SharedCopy.RegistrationMismatch); Assert.True(d.SharedCopy.NeedsRetry);
+            Assert.Equal(folder, d.SharedCopy!.Folder); Assert.True(d.SharedCopy.RegistrationMismatch); Assert.True(d.SharedCopy.NeedsAttention);
             Assert.Equal(before.Keys.Order(), Directory.GetFiles(folder).Order()); foreach (var pair in before) Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key));
             Assert.False(Directory.Exists(Folder(data.Share, d)));
             Assert.NotNull(await journal.Upload(id, d.Version, await Original(data.Root, "later", "new.bin", [3, 4])));
@@ -81,7 +81,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         Assert.Null(document.SharedCopy); Assert.Empty(Directory.GetFileSystemEntries(data.Share));
         Assert.Null(await journal.ConfirmSharedCopy(document.Id, document.Version, data.Share));
         document = await journal.GetDocument(document.Id);
-        Assert.Equal(2, document.SharedCopy!.Copied); Assert.False(document.SharedCopy.NeedsRetry);
+        Assert.Equal(2, document.SharedCopy!.Copied); Assert.False(document.SharedCopy.NeedsAttention);
         var folder = Folder(data.Share, document);
         Assert.Equal(new byte[] { 1, 2, 255 }, File.ReadAllBytes(Path.Combine(folder, "Письмо.txt")));
         Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(Path.Combine(folder, "письмо (1).TXT")));
@@ -127,7 +127,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         }
         Directory.CreateDirectory(data.Parent);
         Assert.Null(await restarted.ConfirmSharedCopy(id, version, data.Share));
-        var copied = await restarted.GetDocument(id); Assert.Equal(2, copied.SharedCopy!.Copied); Assert.False(copied.SharedCopy.NeedsRetry);
+        var copied = await restarted.GetDocument(id); Assert.Equal(2, copied.SharedCopy!.Copied); Assert.False(copied.SharedCopy.NeedsAttention);
         Assert.Equal(new byte[] { 5, 6 }, File.ReadAllBytes(Path.Combine(Folder(data.Share, copied), "Первое.bin")));
         Assert.Equal(new byte[] { 7, 8 }, File.ReadAllBytes(Path.Combine(Folder(data.Share, copied), "Второе.bin")));
         Assert.Equal(version, copied.Version); Assert.Equal(2, copied.Attachments.Count);
@@ -182,7 +182,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
             document = await journal.GetDocument(id);
             Assert.Equal(unreadableOldBlob, warning is not null);
             Assert.Equal(unreadableOldBlob ? 1 : 2, document.SharedCopy!.Copied);
-            Assert.Equal(unreadableOldBlob, document.SharedCopy.NeedsRetry);
+            Assert.Equal(unreadableOldBlob, document.SharedCopy.NeedsAttention);
             Assert.Equal(new byte[] { 3, 4 }, File.ReadAllBytes(Path.Combine(folder, "new.bin")));
             Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(folder + ".removed-test", "old.bin")));
             await using var db = data.Source.CreateDbContext();
@@ -190,7 +190,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
             Assert.Equal(!unreadableOldBlob, File.Exists(Path.Combine(folder, "old.bin")));
         }
         using var restarted = new LocalJournal(data.Config); await restarted.OpenLocal();
-        Assert.Equal(unreadableOldBlob, (await restarted.GetDocument(id)).SharedCopy!.NeedsRetry);
+        Assert.Equal(unreadableOldBlob, (await restarted.GetDocument(id)).SharedCopy!.NeedsAttention);
         Assert.Null(await restarted.RetrySharedCopy(id));
         Assert.Equal(new byte[] { 1, 2 }, File.ReadAllBytes(Path.Combine(folder, "old.bin")));
         Assert.Equal(2, (await restarted.GetDocument(id)).SharedCopy!.Copied);
@@ -245,7 +245,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
             Assert.Equal(0, (await journal.GetDocument(id)).SharedCopy!.Copied);
         }
         using var restarted = new LocalJournal(data.Config); await restarted.OpenLocal();
-        var pending = await restarted.GetDocument(id); Assert.Equal(0, pending.SharedCopy!.Copied); Assert.True(pending.SharedCopy.NeedsRetry);
+        var pending = await restarted.GetDocument(id); Assert.Equal(0, pending.SharedCopy!.Copied); Assert.True(pending.SharedCopy.NeedsAttention);
         Assert.Null(await restarted.RetrySharedCopy(id)); Assert.Equal(new byte[] { 8 }, File.ReadAllBytes(path));
     }
 
@@ -305,7 +305,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         var before = Directory.GetFiles(folder).ToDictionary(p => p, File.ReadAllBytes);
         Assert.NotNull(await journal.ConfirmSharedCopy(document.Id, document.Version, data.Share)); Assert.NotNull(await journal.RetrySharedCopy(document.Id));
         Assert.Equal(before.Keys.Order(), Directory.GetFiles(folder).Order()); foreach (var pair in before) Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key));
-        var loaded = await journal.GetDocument(document.Id); Assert.True(loaded.SharedCopy!.NeedsRetry); Assert.Equal(0, loaded.SharedCopy.Copied);
+        var loaded = await journal.GetDocument(document.Id); Assert.True(loaded.SharedCopy!.NeedsAttention); Assert.Equal(0, loaded.SharedCopy.Copied);
         Assert.NotNull(loaded.SharedCopy.LastError); Assert.True(File.Exists(file));
         Assert.Equal(document.Number, loaded.Number);
     }
@@ -346,7 +346,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         }
         using var restarted = new LocalJournal(data.Config); await restarted.OpenLocal();
         var names = Directory.GetFiles(folder).Order().ToArray(); Assert.Null(await restarted.RetrySharedCopy(id)); Assert.Equal(names, Directory.GetFiles(folder).Order());
-        Assert.False((await restarted.GetDocument(id)).SharedCopy!.NeedsRetry);
+        Assert.False((await restarted.GetDocument(id)).SharedCopy!.NeedsAttention);
         File.WriteAllBytes(Path.Combine(folder, "Документ.bin"), [99]); // External edits/partial copies are never replaced, even on retry.
         Assert.Null(await restarted.RetrySharedCopy(id));
         var loaded = await restarted.GetDocument(id); Assert.Equal("Документ (1).bin", Assert.Single(loaded.Attachments).CopyName);
@@ -492,7 +492,6 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         Assert.Equal(attachment, Assert.Single(loaded.Attachments).Id); Assert.Equal("Существующая карточка", loaded.Title);
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(storage, key)));
         await using var db = source.CreateDbContext(); Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Equal(hash, await db.Users.Where(u => u.Id == user).Select(u => u.PasswordHash).SingleAsync());
         Assert.Empty(await db.RegisteredMailFolders.ToListAsync()); Assert.Empty(await journal.RegisteredMailRoot());
         Assert.Contains((await journal.History(new() { DocumentId = doc })).Items, a => a.Action == "Прежняя история");
         Assert.Equal(21, (await journal.Save(null, new() { RegistrationDate = loaded.RegistrationDate })).Number);
@@ -525,7 +524,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         await journal.SetRegisteredMailRoot(@"\\aux.example.com\AUX.txt\");
         Assert.Equal(@"\\aux.example.com\AUX.txt", await journal.RegisteredMailParent());
         Assert.Equal(@"\\aux.example.com\AUX.txt\Зарегистрированная почта", await journal.RegisteredMailRoot());
-        Assert.Equal(@"\\aux.example.com\AUX.txt\Исходящая почта", await journal.RegisteredMailRoot(outgoing: true));
+        Assert.Equal(@"\\aux.example.com\AUX.txt\Исходящая почта", await journal.RegisteredMailRoot(JournalKind.Outgoing));
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.SetRegisteredMailRoot(@"\\server"))).Status);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.SetRegisteredMailRoot(@"\\server\Исходящая почта\"))).Status);
         Assert.Equal(@"\\aux.example.com\AUX.txt", await journal.RegisteredMailParent());
@@ -534,7 +533,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
     [Fact] public async Task Confirmation_rejects_a_resolved_category_alias_before_binding_and_accepts_corrected_settings()
     {
         var data = await NewJournal(); using var journal = data.Journal;
-        var doc = await journal.Save(null, new() { IsOutgoing = true, NomenclatureCode = "01" });
+        var doc = await journal.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "01" });
         var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
         var drive = Enumerable.Range('M', 'Z' - 'M' + 1).Select(c => (char)c).First(c => !used.Contains(c)) + ":";
         var target = @"\??\" + data.Share;
@@ -542,7 +541,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         try
         {
             await journal.SetRegisteredMailRoot(drive + @"\");
-            var root = await journal.RegisteredMailRoot(outgoing: true);
+            var root = await journal.RegisteredMailRoot(JournalKind.Outgoing);
             var error = await Assert.ThrowsAsync<ApiError>(() => journal.ConfirmSharedCopy(doc.Id, doc.Version, root));
             Assert.Equal(400, error.Status); Assert.Contains("родительскую папку", error.Message);
             Assert.Null((await journal.GetDocument(doc.Id)).SharedCopy);
@@ -552,7 +551,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         finally { Assert.True(DefineDosDevice(15, drive, target)); }
 
         await journal.SetRegisteredMailRoot(data.Parent);
-        Assert.Null(await journal.ConfirmSharedCopy(doc.Id, doc.Version, await journal.RegisteredMailRoot(outgoing: true)));
+        Assert.Null(await journal.ConfirmSharedCopy(doc.Id, doc.Version, await journal.RegisteredMailRoot(JournalKind.Outgoing)));
         Assert.True((await journal.GetDocument(doc.Id)).SharedCopy!.FolderReady);
     }
 
@@ -584,7 +583,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
             Assert.Empty(Directory.GetFileSystemEntries(parent));
         }
         var loaded = await journal.GetDocument(d.Id);
-        Assert.True(loaded.SharedCopy!.NeedsRetry);
+        Assert.True(loaded.SharedCopy!.NeedsAttention);
         Assert.False(loaded.SharedCopy.FolderReady);
         Assert.Equal(Folder(nested, d), loaded.SharedCopy.Folder);
         Assert.Single(loaded.Attachments);
@@ -600,7 +599,7 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         var oldIncoming = Path.Combine(oldParent, "Прежние входящие");
         Directory.CreateDirectory(oldIncoming);
         var oldRoot = outgoing ? Path.Combine(oldParent, "Исходящая почта") : oldIncoming;
-        var d = await journal.Save(null, new() { IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "" });
+        var d = await journal.Save(null, new() { Kind = outgoing ? JournalKind.Outgoing : JournalKind.Incoming, NomenclatureCode = outgoing ? "01" : "" });
         var original = await Original(data.Root, "source", "test.bin", [7]);
         Assert.Null(await journal.Upload(d.Id, d.Version, original));
         await using (var db = data.Source.CreateDbContext())
@@ -619,9 +618,9 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         var oldFolder = Path.Combine(oldRoot, d.Year.ToString(), outgoing ? "01-1" : "1");
         Assert.Equal(oldFolder, (await journal.GetDocument(d.Id)).SharedCopy!.Folder);
         Assert.Equal(new byte[] { 7 }, File.ReadAllBytes(Path.Combine(oldFolder, "test.bin")));
-        var newRoot = await journal.RegisteredMailRoot(outgoing);
+        var newRoot = await journal.RegisteredMailRoot(d.Kind);
         Assert.False(Directory.Exists(Path.Combine(newRoot, d.Year.ToString())));
-        var next = await journal.Save(null, new() { IsOutgoing = outgoing, NomenclatureCode = outgoing ? "01" : "" });
+        var next = await journal.Save(null, new() { Kind = outgoing ? JournalKind.Outgoing : JournalKind.Incoming, NomenclatureCode = outgoing ? "01" : "" });
         Assert.Null(await journal.ConfirmSharedCopy(next.Id, next.Version, newRoot));
         Assert.StartsWith(newRoot + "\\", (await journal.GetDocument(next.Id)).SharedCopy!.Folder);
         Assert.True(File.Exists(Path.Combine(oldFolder, RegisteredMailStore.OwnerFile)));
@@ -666,13 +665,12 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         await journal.SaveEmployee(null, new("Автор", true)); var author = Assert.Single(await journal.Employees()).Id;
         var d = await journal.Save(null, new()
         {
-            RegistrationDate = new(2025, 12, 31), Title = "Тест", IsOutgoing = kind == "outgoing", NomenclatureCode = kind == "outgoing" ? "04" : "",
-            IsMemo = kind == "memo", MemoType = kind == "memo" ? "report" : "", AuthorId = kind == "memo" ? author : null,
-            IsOrder = kind == "order", IsTripOrder = kind == "trip"
+            RegistrationDate = new(2025, 12, 31), Title = "Тест", Kind = Sections.From(kind), NomenclatureCode = kind == "outgoing" ? "04" : "",
+            MemoType = kind == "memo" ? "report" : "", AuthorId = kind == "memo" ? author : null,
         });
         var original = await Original(data.Root, "source", "test.bin", [1, 2]);
         Assert.Null(await journal.Upload(d.Id, d.Version, original)); d = await journal.GetDocument(d.Id);
-        var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder, d.IsTripOrder);
+        var root = await journal.RegisteredMailRoot(d.Kind);
         Assert.Equal(Path.Combine(data.Parent, category), root);
         Assert.Empty(Directory.GetFileSystemEntries(data.Parent));
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
@@ -733,14 +731,14 @@ public sealed class RegisteredMailTests(SqliteFixture f)
         {
             Assert.NotNull(await journal.Upload(document.Id, document.Version, next));
             document = await journal.GetDocument(document.Id);
-            Assert.True(document.SharedCopy!.NeedsRetry);
+            Assert.True(document.SharedCopy!.NeedsAttention);
             Assert.Equal(2, document.Attachments.Count);
         }
         finally { Directory.Move(moved, parent); }
 
         Assert.Null(await journal.RetrySharedCopy(document.Id));
         document = await journal.GetDocument(document.Id);
-        Assert.False(document.SharedCopy!.NeedsRetry);
+        Assert.False(document.SharedCopy!.NeedsAttention);
         Assert.Equal(2, document.SharedCopy.Copied);
         Assert.Equal(new byte[] { 9 }, await File.ReadAllBytesAsync(foreign));
         Assert.Equal(new byte[] { 3, 4 }, await File.ReadAllBytesAsync(Path.Combine(folder, "next (1).bin")));

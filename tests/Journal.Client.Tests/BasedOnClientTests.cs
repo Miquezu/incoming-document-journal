@@ -24,7 +24,7 @@ public sealed class BasedOnClientTests
         Assert.Null(await journal.Upload(source.Id, source.Version, path));
         source = await journal.GetDocument(source.Id);
         Assert.Null(await journal.ConfirmSharedCopy(source.Id, source.Version,
-            await journal.RegisteredMailRoot(source.IsOutgoing, source.IsMemo, source.IsOrder, source.IsTripOrder)));
+            await journal.RegisteredMailRoot(source.Kind)));
         await journal.Archive(source.Id, source.Version, true);
         source = await journal.GetDocument(source.Id);
         var snapshot = JsonSerializer.Serialize(source);
@@ -37,7 +37,8 @@ public sealed class BasedOnClientTests
         Assert.True(vm.CanEdit); Assert.True(vm.CanSave); Assert.True(vm.IsDirty);
         Assert.True(vm.CanEditRegistrationDate); Assert.False(vm.CanCorrectRegistration);
         Assert.Empty(vm.Attachments); Assert.False(vm.CanManageFiles); Assert.False(vm.CanCopy); Assert.False(vm.CanMoveFolder);
-        Assert.Contains("не сохранена", vm.RegistrationIdentity); Assert.False(vm.HasBasedOnWarning);
+        Assert.DoesNotContain("не сохранена", vm.RegistrationIdentity); Assert.Contains("не сохранена", vm.State);
+        Assert.False(vm.HasBasedOnWarning);
         expected.RegistrationDate = today; expected.RegistrationNumber = 42;
         Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(vm.ReadForm()));
 
@@ -50,7 +51,7 @@ public sealed class BasedOnClientTests
         Assert.Equal(snapshot, JsonSerializer.Serialize(source));
         Assert.Equal(snapshot, JsonSerializer.Serialize(await journal.GetDocument(source.Id)));
         Assert.Equal(history, JsonSerializer.Serialize(await journal.History(new() { DocumentId = source.Id })));
-        Assert.Equal(42, await journal.NextRegistrationNumber(today.Year, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder));
+        Assert.Equal(42, await journal.NextRegistrationNumber(today.Year, vm.Kind));
 
         await vm.SaveCommand.ExecuteAsync(null);
         var saved = vm.Current!;
@@ -158,17 +159,16 @@ public sealed class BasedOnClientTests
         return new()
         {
             RegistrationDate = date, RegistrationNumber = number,
-            IsOutgoing = kind == "outgoing", NomenclatureCode = kind == "outgoing" ? "07" : "",
+            Kind = Sections.From(kind), NomenclatureCode = kind == "outgoing" ? "07" : "",
             Recipient = kind == "outgoing" ? "Адресат" : "", Executor = kind == "outgoing" ? "Исполнитель" : "",
             IncomingDate = kind == "incoming" ? new(2020, 4, 5) : null,
             IncomingNumber = kind == "incoming" ? "ИСХ-123/А" : "", Sender = kind == "incoming" ? "Отправитель" : "",
             Title = kind == "payment" ? "" : "Исходная тема", Content = mail ? "Исходное содержание\nВторая строка" : "",
-            IsMemo = memo, MemoType = memo ? kind : "", AuthorId = memo ? staff[1].Id : null,
+            MemoType = memo ? kind : "", AuthorId = memo ? staff[1].Id : null,
             TransferredToId = memo ? staff[1].Id : null,
             PaymentRecipient = kind == "payment" ? "ООО Первое; ИП Второй" : "", AmountKopecks = kind == "payment" ? long.MaxValue : null,
-            IsOrder = kind == "order", DeveloperId = kind == "order" ? staff[1].Id : null,
+            DeveloperId = kind == "order" ? staff[1].Id : null,
             Employees = mail ? [new(staff[0].Id, new(2021, 6, 7)), new(staff[1].Id, null)] : [],
-            IsTripOrder = kind == "trip",
             Trips = kind == "trip"
                 ? [new(staff[0].Id, From: new(2022, 2, 3), City: "Тверь", Organization: "Первая организация"),
                     new(staff[1].Id, From: new(2023, 4, 5), To: new(2023, 6, 7), City: "Москва", Organization: "Вторая организация"),

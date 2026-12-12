@@ -27,26 +27,26 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
 
     private static DocumentWrite Draft(string kind, Guid author, long? number = null, int year = 2300) => new()
     {
-        IsOrder = kind == "order", IsTripOrder = kind == "trip",
-        IsOutgoing = kind == "outgoing", NomenclatureCode = kind == "outgoing" ? "07" : "",
-        IsMemo = kind is "payment" or "report", MemoType = kind is "payment" or "report" ? kind : "",
+        Kind = Sections.From(kind), NomenclatureCode = kind == "outgoing" ? "07" : "",
+        MemoType = kind is "payment" or "report" ? kind : "",
         AuthorId = kind is "payment" or "report" ? author : null,
         PaymentRecipient = kind == "payment" ? "ООО Тест" : "", AmountKopecks = kind == "payment" ? 123 : null,
         Title = kind == "report" ? "Докладная" : "", RegistrationDate = new(year, 1, 1), RegistrationNumber = number
     };
 
     private static Task<long> Next(LocalJournal journal, string kind, int year = 2300) =>
-        journal.NextRegistrationNumber(year, outgoing: kind == "outgoing", memo: kind is "payment" or "report", order: kind == "order", tripOrder: kind == "trip");
+        journal.NextRegistrationNumber(year, Sections.From(kind));
 
     [Fact] public async Task Suggestions_validate_year_section_and_open_local_state_without_writing()
     {
         var data = await NewData(); using var journal = data.Journal;
         foreach (var year in new[] { 0, 1899, 10000 })
             Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(year))).Status);
-        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, outgoing: true, memo: true))).Status);
-        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, order: true, memo: true))).Status);
-        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, order: true, outgoing: true))).Status);
-        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, tripOrder: true, order: true))).Status);
+        const JournalKind invalid = (JournalKind)99;
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.NextRegistrationNumber(2300, invalid))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.RegisteredMailRoot(invalid))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Save(null, new() { Kind = invalid }))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => journal.Search(new() { Kind = invalid }))).Status);
         using var unopened = new LocalJournal(data.Config);
         await Assert.ThrowsAsync<InvalidOperationException>(() => unopened.NextRegistrationNumber(2300));
         await using var db = data.Source.CreateDbContext();
@@ -107,9 +107,9 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         Assert.Equal(10, (await restarted.Save(null, Draft(kind, data.Author, 10))).Number);
         Assert.Equal(12, await Next(restarted, kind));
         Assert.Equal(4, (await restarted.History(new() { DocumentId = d.Id })).Total);
-        Assert.Equal(1, (await restarted.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = 2300 })).Total);
+        Assert.Equal(1, (await restarted.Search(new() { Kind = d.Kind, Year = 2300 })).Total);
         // The original seven-calendar-date correction policy remains available after manual creation.
-        var gap = Assert.Single((await restarted.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = 2300 })).Items);
+        var gap = Assert.Single((await restarted.Search(new() { Kind = d.Kind, Year = 2300 })).Items);
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiError>(() => restarted.CorrectRegistration(gap.Id,
             new(gap.RegistrationDate, gap.Year, 12, " ", gap.Version)))).Status);
     }
@@ -132,7 +132,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         }
         Assert.Single(await Task.WhenAll(Task.Run(() => Save(first, "01")), Task.Run(() => Save(second, "07"))), success => success);
         Assert.Equal(409, (await Assert.ThrowsAsync<ApiError>(() => second.Save(null, Draft(kind, data.Author, 10)))).Status);
-        var rows = (await first.Search(new() { IsOutgoing = kind == "outgoing", IsMemo = kind is "payment" or "report", IsOrder = kind == "order", IsTripOrder = kind == "trip", Year = 2300 })).Items;
+        var rows = (await first.Search(new() { Kind = Sections.From(kind), Year = 2300 })).Items;
         Assert.Equal(new long[] { 9, 10 }, rows.Select(r => r.Number).Order());
         Assert.Equal(2, (await first.History(new())).Total);
         Assert.Equal(11, await Next(first, kind));
@@ -154,7 +154,7 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
             Task.Run(() => Try(() => journal.Save(null, Draft(kind, data.Author, 10)))),
             Task.Run(() => Try(() => journal.CorrectRegistration(d.Id, new(d.RegistrationDate, d.Year, 10, "Опечатка", d.Version)))));
         Assert.Single(results, success => success);
-        Assert.Single((await journal.Search(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = d.Year, Number = 10 })).Items);
+        Assert.Single((await journal.Search(new() { Kind = d.Kind, Year = d.Year, Number = 10 })).Items);
         Assert.Equal(11, await Next(journal, kind)); Assert.Equal(2, (await journal.History(new())).Total);
     }
 
@@ -229,13 +229,13 @@ public sealed class RegistrationNumberTests(SqliteFixture f)
         Assert.Equal(1, await Next(journal, kind));
         var d = await journal.Save(null, Draft(kind, data.Author, 11));
         await journal.SetRegisteredMailRoot(data.Root);
-        var root = await journal.RegisteredMailRoot(d.IsOutgoing, d.IsMemo, d.IsOrder, d.IsTripOrder);
+        var root = await journal.RegisteredMailRoot(d.Kind);
         Assert.Null(await journal.ConfirmSharedCopy(d.Id, d.Version, root));
         var loaded = await journal.GetDocument(d.Id);
         Assert.Equal(Path.Combine(root, "2300", d.IsTripOrder ? "11-л" : d.IsOutgoing ? "07-11" : "11"), loaded.SharedCopy!.Folder);
-        Assert.True(Directory.Exists(loaded.SharedCopy.Folder)); Assert.False(loaded.SharedCopy.NeedsRetry);
+        Assert.True(Directory.Exists(loaded.SharedCopy.Folder)); Assert.False(loaded.SharedCopy.NeedsAttention);
         var file = Path.Combine(data.Root, "manual.xlsx");
-        await journal.Export(new() { IsOutgoing = d.IsOutgoing, IsMemo = d.IsMemo, IsOrder = d.IsOrder, IsTripOrder = d.IsTripOrder, Year = d.Year, Number = 11 }, file);
+        await journal.Export(new() { Kind = d.Kind, Year = d.Year, Number = 11 }, file);
         using var zip = ZipFile.OpenRead(file);
         using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
         Assert.Contains($">{d.DisplayNumber}<", await reader.ReadToEndAsync());

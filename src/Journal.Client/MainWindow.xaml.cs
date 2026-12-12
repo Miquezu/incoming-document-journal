@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using Journal.Contracts;
 using Journal.Data;
 using Journal.Update;
@@ -21,6 +22,7 @@ public partial class MainWindow : Window
     private int customerOrderPage = 1;
     internal const double QuickPreviewMinimumWidth = 1000;
     private int previewRequest;
+    private double previewWidth = 336;
     private string? networkRetryWarning;
 
     public MainWindow(LocalJournal journal)
@@ -29,9 +31,10 @@ public partial class MainWindow : Window
         UpdateSectionColumns();
         vm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(vm.IsOutgoing) or nameof(vm.IsMemo) or nameof(vm.IsOrder) or nameof(vm.IsTripOrder)) UpdateSectionColumns();
+            if (e.PropertyName == nameof(vm.Kind)) UpdateSectionColumns();
             if (e.PropertyName is nameof(vm.AppliedFilter) or nameof(vm.IsBusy)) UpdateSorting();
             if (e.PropertyName == nameof(vm.SelectedDocument) && QuickPreview.IsVisible) _ = LoadQuickPreview();
+            if (e.PropertyName == nameof(vm.AppliedSearchSummary)) UpdateConditions();
         };
         UpdateBackupReminder();
         Loaded += async (_, _) =>
@@ -46,8 +49,11 @@ public partial class MainWindow : Window
     {
         if (!e.WidthChanged || TripOrdersTab is null) return;
         var shortHeader = (DataTemplate)Tabs.FindResource("ShortSectionHeader");
-        foreach (var tab in new[] { JournalTab, OutgoingTab, MemoTab, OrdersTab, TripOrdersTab })
+        var padding = e.NewSize.Width >= 1000 ? 12 : e.NewSize.Width >= 700 ? 8 : 3;
+        foreach (var tab in new[] { JournalTab, OutgoingTab, MemoTab, OrdersTab, TripOrdersTab, CustomerOrdersTab })
         {
+            tab.Padding = new Thickness(padding, 8, padding, 8);
+            if (tab == CustomerOrdersTab) continue;
             var compactWidth = tab == JournalTab || tab == OutgoingTab ? 640 : 800;
             if (e.NewSize.Width < compactWidth) tab.HeaderTemplate = shortHeader;
             else tab.ClearValue(HeaderedContentControl.HeaderTemplateProperty);
@@ -119,7 +125,7 @@ public partial class MainWindow : Window
         {
             var document = id.HasValue ? await vm.Journal.GetDocument(id.Value) : null;
             var staff = await vm.Journal.Employees();
-            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.IsOutgoing, vm.IsMemo, vm.IsOrder, vm.IsTripOrder, createBasedOn);
+            var editor = new DocumentEditorViewModel(vm.Journal, document, staff, vm.Kind, createBasedOn);
             await editor.RegistrationSuggestionTask;
             var window = new DocumentEditorWindow(editor) { Owner = this };
             if (editor.IsNew) window.TrackDraft();
@@ -156,7 +162,7 @@ public partial class MainWindow : Window
                 var sources = state.Paths.Where(path => !string.IsNullOrWhiteSpace(path)).Take(128).ToArray();
                 var listed = await Task.Run(() => string.Join("\n", sources.Select(path => $"{path} — {DraftSourceStatus(path)}")));
                 var editor = new DocumentEditorViewModel(vm.Journal, null, await vm.Journal.Employees(),
-                    state.Outgoing, state.Memo, state.Order, state.TripOrder, viewOnly: state.SaveInterrupted);
+                    state.Kind, viewOnly: state.SaveInterrupted);
                 editor.RestoreDraft(state);
                 var window = new DocumentEditorWindow(editor) { Owner = this };
                 var summary = listed.Length == 0 ? null : "Проверьте исходники и добавьте нужные файлы заново.\n" + listed +
@@ -172,7 +178,7 @@ public partial class MainWindow : Window
 
     private static string DraftSourceStatus(string path)
     {
-        try { return File.Exists(Db.LocalPath(path, Environment.CurrentDirectory)) ? "найден" : "не найден"; }
+        try { return File.Exists(LocalJournal.LocalPath(path, Environment.CurrentDirectory)) ? "найден" : "не найден"; }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
         { return "не проверен"; }
     }
@@ -214,6 +220,90 @@ public partial class MainWindow : Window
     {
         if (vm.IsIdle) new SearchFiltersWindow(vm) { Owner = this }.ShowDialog();
     }
+
+    private void OnEmptyAction(object sender, RoutedEventArgs e)
+    {
+        if (vm.AppliedConditions.Count == 0) OnNewDocument(sender, e);
+        else OnFilters(sender, e);
+    }
+
+    private void OnConditionSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) UpdateConditions();
+    }
+
+    private void UpdateConditions()
+    {
+        var conditions = vm.AppliedConditions;
+        var shown = Math.Clamp((int)((ConditionBar.ActualWidth - 288) / 208), 0, Math.Min(3, conditions.Count));
+        ConditionChips.ItemsSource = conditions.Take(shown);
+        AppliedFiltersStatus.Visibility = shown == 0 ? Visibility.Visible : Visibility.Hidden;
+        var menu = MoreConditions.ContextMenu;
+        menu.Items.Clear();
+        foreach (var condition in conditions.Skip(shown))
+        {
+            var item = new MenuItem { Header = new TextBlock { Text = condition.Label, MaxWidth = 320, TextTrimming = TextTrimming.CharacterEllipsis },
+                ToolTip = condition.Label, DataContext = condition };
+            System.Windows.Automation.AutomationProperties.SetName(item, $"Снять условие: {condition.Label}");
+            item.Click += OnRemoveCondition;
+            menu.Items.Add(item);
+        }
+        MoreConditions.Content = shown == 0 ? $"Снять · {conditions.Count}" : $"Ещё {conditions.Count - shown}";
+        MoreConditions.Visibility = shown < conditions.Count ? Visibility.Visible : Visibility.Collapsed;
+        EmptyAction.Content = conditions.Count == 0 ? "Создать документ" : "Изменить условия";
+        EmptyAction.Tag = conditions.Count == 0 ? "Plus" : "FilterVariant";
+    }
+
+    private async void OnRemoveCondition(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: MainViewModel.Condition condition }) await vm.RemoveCondition(condition.Key);
+    }
+
+    private void OnRowMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (e.CursorLeft == -1 && e.CursorTop == -1)
+        {
+            e.Handled = !vm.IsIdle || vm.SelectedDocument is null;
+            return;
+        }
+        if (!vm.IsIdle || e.OriginalSource is not Visual source ||
+            FindParent<DataGridCell>(source) is not { DataContext: DocumentRow row } cell)
+        {
+            e.Handled = true;
+            return;
+        }
+        DocumentsGrid.SelectedItem = row;
+        DocumentsGrid.CurrentCell = new DataGridCellInfo(row, cell.Column);
+        cell.Focus();
+    }
+
+    private void OnCopyNumber(object sender, RoutedEventArgs e) => CopyText(vm.SelectedDocument?.DisplayNumber);
+
+    private void OnCopyCell(object sender, RoutedEventArgs e)
+    {
+        if (vm.SelectedDocument is not { } row || DocumentsGrid.CurrentCell.Column is not { } column) return;
+        CopyText(column == ArchiveColumn ? row.IsArchived ? "В архиве" : "Текущий"
+            : column.OnCopyingCellClipboardContent(row)?.ToString());
+    }
+
+    private static void CopyText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            MessageBox.Show("Ячейка пуста. Буфер обмена не изменён.", "Журнал");
+            return;
+        }
+        try { Clipboard.SetText(value); }
+        catch (System.Runtime.InteropServices.ExternalException) { MessageBox.Show("Буфер обмена занят. Повторите копирование.", "Журнал"); }
+    }
+
+    private void OnListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && QuickPreview.IsVisible) OnCloseQuickPreview(sender, e);
+        else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control && DocumentsGrid.IsKeyboardFocusWithin) OnCopyCell(sender, e);
+        else return;
+        e.Handled = true;
+    }
     private async void OnDocumentDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject source && FindParent<DataGridRow>(source) is not null && vm.SelectedDocument is { } row) await OpenDocument(row.Id);
@@ -223,25 +313,55 @@ public partial class MainWindow : Window
     {
         if (!vm.IsIdle || vm.SelectedDocument is not { } row) return;
         if (DocumentListPane.ActualWidth < QuickPreviewMinimumWidth) { await OpenDocument(row.Id); return; }
-        QuickPreview.Visibility = Visibility.Visible;
-        CloseQuickPreviewAction.Focus();
+        if (!QuickPreview.IsVisible)
+        {
+            PreviewColumn.MinWidth = 292;
+            PreviewColumn.Width = new GridLength(previewWidth);
+            QuickPreview.Visibility = Visibility.Visible;
+            if (SystemParameters.ClientAreaAnimation)
+                QuickPreview.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)) { FillBehavior = FillBehavior.Stop });
+        }
+        FocusRow();
         await LoadQuickPreview();
     }
 
     private void OnCloseQuickPreview(object sender, RoutedEventArgs e)
     {
         HideQuickPreview();
-        DocumentsGrid.Focus();
+        FocusRow();
+    }
+
+    private void FocusRow()
+    {
+        if (vm.SelectedDocument is not { } row) { DocumentsGrid.Focus(); return; }
+        var column = DocumentsGrid.CurrentColumn is { Visibility: Visibility.Visible } current ? current : DocumentsGrid.Columns[0];
+        DocumentsGrid.CurrentCell = new DataGridCellInfo(row, column);
+        DocumentsGrid.ScrollIntoView(row, column);
+        DocumentsGrid.UpdateLayout();
+        if (column.GetCellContent(row) is { } content && FindParent<DataGridCell>(content) is { } cell) cell.Focus();
+        else DocumentsGrid.Focus();
     }
 
     private void OnDocumentListSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (e.NewSize.Width < QuickPreviewMinimumWidth && QuickPreview is not null) HideQuickPreview();
+        if (!e.WidthChanged || QuickPreview is null) return;
+        var wide = e.NewSize.Width >= QuickPreviewMinimumWidth;
+        PreviewAction.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        if (!wide && QuickPreview.Visibility == Visibility.Visible)
+        {
+            var restore = QuickPreview.IsKeyboardFocusWithin;
+            HideQuickPreview();
+            if (restore) FocusRow();
+        }
+        PreviewColumn.MaxWidth = Math.Max(292, e.NewSize.Width - 652);
     }
 
     private void HideQuickPreview()
     {
         previewRequest++;
+        previewWidth = Math.Max(292, PreviewColumn.ActualWidth);
+        PreviewColumn.MinWidth = 0;
+        PreviewColumn.Width = new GridLength(0);
         QuickPreview.Visibility = Visibility.Collapsed;
         QuickPreviewBody.DataContext = null;
     }
@@ -249,6 +369,7 @@ public partial class MainWindow : Window
     private async Task LoadQuickPreview()
     {
         var request = ++previewRequest;
+        PreviewScroll.ScrollToHome();
         QuickPreviewBody.DataContext = null;
         if (vm.SelectedDocument is not { } row) { QuickPreviewStatus.Text = "Выберите документ в таблице."; return; }
         QuickPreviewStatus.Text = "Читаем карточку…";
@@ -259,16 +380,22 @@ public partial class MainWindow : Window
             string EmployeeName(Guid? id) => vm.Staff.FirstOrDefault(e => e.Id == id)?.FullName ?? "";
             QuickPreviewBody.DataContext = new
             {
-                Heading = string.IsNullOrWhiteSpace(detail.Title) ? $"№ {detail.DisplayNumber}" : detail.Title,
+                Identity = $"№ {detail.DisplayNumber} · {detail.RegistrationDate:dd.MM.yyyy} · {(detail.IsArchived ? "В архиве" : "Текущий")}",
+                Heading = !string.IsNullOrWhiteSpace(detail.Title) ? detail.Title
+                    : detail.IsMemo ? Memo.TypeName(detail.MemoType) : "Без названия",
+                CopyStatus = $"Общая копия: {row.SharedCopyStatus}",
                 Details = string.Join("\n", new[]
                 {
-                    $"№ {detail.DisplayNumber} · {detail.RegistrationDate:dd.MM.yyyy}",
                     Labeled("Отправитель", detail.Sender), Labeled("Кому", detail.Recipient), Labeled("Исполнитель", detail.Executor),
-                    Labeled("Автор", EmployeeName(detail.AuthorId)), Labeled("Разработчик", detail.Developer),
+                    Labeled("№ входящего", detail.IncomingNumber), Labeled("Дата входящего", detail.IncomingDate?.ToString("dd.MM.yyyy") ?? ""),
+                    Labeled("Автор", EmployeeName(detail.AuthorId)),
+                    Labeled("Кому передана", detail.TransferredToId.HasValue ? EmployeeName(detail.TransferredToId) : detail.TransferredTo),
+                    Labeled("Получатели платежа", detail.PaymentRecipient), Labeled("Сумма, руб.", Memo.Amount(detail.AmountKopecks)),
+                    Labeled("Разработчик", detail.DeveloperId.HasValue ? EmployeeName(detail.DeveloperId) : detail.Developer),
                      Labeled("Командируемые", string.Join(", ", detail.Trips
                          .Select(t => t.EmployeeId.HasValue ? EmployeeName(t.EmployeeId) : t.FullName).Where(n => n.Length > 0))),
                     Labeled("Сотрудники", string.Join(", ", detail.Employees.Select(e => EmployeeName(e.EmployeeId)).Where(n => n.Length > 0))),
-                    detail.IsArchived ? "В архиве" : ""
+                    row.IsTripOrder ? "Действия относятся ко всему приказу." : ""
                 }.Where(v => v.Length > 0)),
                 detail.Content,
                 FilesHeading = detail.Attachments.Count == 0 ? "Нет вложений" : $"Вложения: {detail.Attachments.Count}",

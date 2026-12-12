@@ -161,7 +161,7 @@ public sealed class SqliteRegressionTests(SqliteFixture f)
         Assert.Empty((await f.Documents.History(new AuditFilter { DocumentId = withoutDate.Id, Page = int.MaxValue })).Items);
     }
 
-    [Fact] public async Task Unknown_newer_schema_is_rejected_without_resetting_users_documents_or_history()
+    [Fact] public async Task Unknown_newer_schema_is_rejected_without_resetting_documents_or_history()
     {
         var source = new Db("Data Source=journal.db", Path.Combine(f.RunRoot, "future_" + Guid.NewGuid().ToString("N")));
         await source.Initialize();
@@ -172,7 +172,6 @@ public sealed class SqliteRegressionTests(SqliteFixture f)
         await db.Database.ExecuteSqlRawAsync("INSERT INTO \"__EFMigrationsHistory\" (\"MigrationId\",\"ProductVersion\") VALUES ('20990101000000_UnknownFutureSchema','99.0.0')");
         await Assert.ThrowsAsync<InvalidOperationException>(() => source.Initialize());
         Assert.Equal(document.Number, (await documents.Get(document.Id)).Number);
-        Assert.False(await db.Users.AnyAsync());
         Assert.Equal(count, await db.Audit.LongCountAsync());
     }
 

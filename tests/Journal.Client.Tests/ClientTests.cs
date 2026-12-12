@@ -95,6 +95,22 @@ public class ClientTests(ITestOutputHelper output)
                  VerifyRegistrationNumberFields(api, windows[0]);
                 VerifyPdfSelection(api, windows[0]);
                 VerifyWordSelection(windows[0]);
+                var queue = new NetworkQueueWindow(api, () => null, _ => { }) { Owner = windows[0], Width = 540, Height = 400 };
+                queue.Show();
+                try
+                {
+                    var refresh = (Button)queue.FindName("RefreshAction");
+                    WaitFor(() => refresh.IsEnabled);
+                    queue.UpdateLayout();
+                    Assert.Contains("Нет незавершённых", ((TextBlock)queue.FindName("Status")).Text);
+                    Assert.False(((Button)queue.FindName("RetryAction")).IsEnabled);
+                    AssertInViewport(refresh, (FrameworkElement)queue.Content);
+                    var close = (Button)queue.FindName("CloseAction");
+                    AssertInViewport(close, (FrameworkElement)queue.Content);
+                    Assert.Equal(refresh.TranslatePoint(new Point(), queue).Y, close.TranslatePoint(new Point(), queue).Y);
+                    Capture(queue, "NetworkQueue-compact");
+                }
+                finally { queue.Close(); }
                 var main = (MainWindow)windows[0];
                 var searchField = (TextBox)main.FindName("SearchBox");
                 Assert.Equal(48, searchField.ActualHeight, 1);
@@ -142,7 +158,7 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.DoesNotContain(fields.Children.OfType<TextBox>(), t => HintAssist.GetHint(t)?.ToString()?.Contains('*') == true);
                 var dates = new[] { (DatePicker)windows[5].FindName("RegistrationDatePicker"), (DatePicker)windows[5].FindName("IncomingDatePicker") };
                 var assignments = (ItemsControl)windows[5].FindName("Assignments");
-                Assert.Equal(new[] { "Реквизиты", "Передача", "Файлы" }, tabs.Items.OfType<TabItem>().Where(t => t.Visibility == Visibility.Visible).Select(t => t.Header));
+                Assert.Equal(new[] { "Реквизиты", "Передача", "Файлы · 1" }, tabs.Items.OfType<TabItem>().Where(t => t.Visibility == Visibility.Visible).Select(t => t.Header));
                 Assert.Same(ApplicationCommands.Save, ((Button)windows[5].FindName("SaveDocumentAction")).Command);
                 Assert.Equal("Карточка не сохранена", ((TextBlock)windows[5].FindName("LocalSaveStatus")).Text);
                 var registrationDetails = (Expander)windows[5].FindName("RegistrationDetails");
@@ -150,8 +166,9 @@ public class ClientTests(ITestOutputHelper output)
                 ChangeExpansionAndWait(registrationDetails, expanded: true);
                 Assert.True(((StackPanel)registrationDetails.Content).Children.OfType<TextBlock>().All(t => t.IsVisible));
                 ChangeExpansionAndWait(registrationDetails, expanded: false);
-                var pdfAction = (Button)windows[5].FindName("PdfSuggestionsAction");
-                Assert.Equal(pdfAction.ToolTip, new ButtonAutomationPeer(pdfAction).GetHelpText());
+                var import = (Button)windows[5].FindName("ImportAction");
+                Assert.True(import.IsVisible); Assert.Equal(2, import.ContextMenu.Items.Count);
+                Assert.Equal(import.ToolTip, new ButtonAutomationPeer(import).GetHelpText());
                 Assert.DoesNotContain(tabs.Items.OfType<TabItem>(), t => Equals(t.Header, "Видимость"));
                 windows[5].Width = windows[5].MinWidth; windows[5].Height = windows[5].MinHeight;
                 windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -183,16 +200,14 @@ public class ClientTests(ITestOutputHelper output)
                 var fileActions = (WrapPanel)windows[5].FindName("FileActions");
                 Assert.InRange(fileActions.Children.OfType<Button>().Count(), 1, 5);
                 var sharedDetails = (Expander)windows[5].FindName("SharedCopyDetails");
-                Assert.False(sharedDetails.IsExpanded);
-                ChangeExpansionAndWait(sharedDetails, expanded: true);
-                var detailsScroll = (ScrollViewer)windows[5].FindName("FileDetailsScroll");
+                Assert.False(sharedDetails.IsVisible);
+                Assert.True(files.AllowDrop);
+                Wait(((DocumentEditorWindow)windows[5]).DropFilesAsync(new DataObject(DataFormats.FileDrop, new[] { stagedPath, stagedPath })));
+                Assert.Single(editor.Attachments);
                 foreach (var action in new[] { "SharedCopyAction", "MoveFolderAction" })
                 {
                     var button = (Button)windows[5].FindName(action);
-                    Assert.True(button.IsVisible && button.Focusable); Assert.False(button.IsEnabled);
-                    button.BringIntoView();
-                    windows[5].Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-                    AssertInViewport(button, detailsScroll); AssertInViewport(button, files);
+                    Assert.False(button.IsVisible); Assert.False(button.IsEnabled);
                 }
                 var fileMenu = ((Button)windows[5].FindName("MoreFileActions")).ContextMenu;
                 ((Button)windows[5].FindName("MoreFileActions")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -205,11 +220,10 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.True(editor.CanDeleteAttachment); Assert.False(editor.CanReadAttachment);
                  Assert.False(downloadFile.IsEnabled); Assert.True(deleteFile.IsEnabled);
                 fileMenu.IsOpen = false;
-                ChangeExpansionAndWait(sharedDetails, expanded: false);
                  Assert.True(attachments.ActualHeight >= 90, $"Attachments height: {attachments.ActualHeight}");
                 Assert.Single(attachments.Items);
                 var attachmentScroll = Descendants<ScrollViewer>(attachments).First();
-                Assert.Equal(new[] { "Имя файла", "Размер, байт", "Общая копия" }, attachments.Columns.Select(c => c.Header));
+                Assert.Equal(new[] { "Имя файла", "Размер", "Общая копия" }, attachments.Columns.Select(c => c.Header));
                 Assert.Equal(0, attachmentScroll.ScrollableWidth, 1);
                 foreach (var column in attachments.Columns)
                 {
@@ -290,6 +304,7 @@ public class ClientTests(ITestOutputHelper output)
                     window.WindowState = WindowState.Normal;
                     window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 }
+                VerifyFileDrop(api, stagedPath);
                 editor.IsDirty = false;
                 app.Shutdown(); complete.SetResult();
             }
@@ -297,6 +312,31 @@ public class ClientTests(ITestOutputHelper output)
         });
         thread.SetApartmentState(ApartmentState.STA); thread.Start();
         await complete.Task;
+    }
+
+    private static void VerifyFileDrop(LocalJournal api, string first)
+    {
+        var folder = Path.GetDirectoryName(first)!;
+        var second = Path.Combine(folder, "Второе вложение.txt");
+        using (var file = File.Open(second, FileMode.CreateNew)) file.WriteByte(42);
+        Wait(Assert.ThrowsAsync<ArgumentException>(() => DocumentEditorViewModel.InspectFilesAsync([first, folder])));
+
+        var saved = api.Save(null, new() { Title = "Проверка добавления группы файлов" }).GetAwaiter().GetResult();
+        var vm = new DocumentEditorViewModel(api, saved, []);
+        var card = new DocumentEditorWindow(vm);
+        var files = new DataObject(DataFormats.FileDrop, new[] { first, second });
+        vm.IsDirty = true;
+        Wait(card.DropFilesAsync(files));
+        vm.IsDirty = false;
+        Wait(card.DropFilesAsync(new DataObject(DataFormats.Text, first)));
+        Assert.Empty(vm.Attachments);
+        Wait(card.DropFilesAsync(files));
+        Assert.Equal(saved.Version + 2, vm.Current!.Version);
+        Assert.Equal(2, vm.Attachments.Count);
+        Assert.False(vm.IsBusy); Assert.Null(vm.OperationProgress);
+        var result = api.Search(new DocumentFilter { Title = saved.Title }).GetAwaiter().GetResult();
+        Assert.Equal(2, Assert.Single(result.Items).AttachmentCount);
+        card.Close();
     }
 
     private static void VerifyBackupAccessibleName(LocalJournal api, Window owner)
@@ -323,7 +363,7 @@ public class ClientTests(ITestOutputHelper output)
     {
         foreach (var (outgoing, memo) in new[] { (false, false), (true, false), (false, true) })
         {
-            var vm = new DocumentEditorViewModel(api, null, [], outgoing: outgoing, memo: memo);
+            var vm = new DocumentEditorViewModel(api, null, [], outgoing ? JournalKind.Outgoing : memo ? JournalKind.Memo : JournalKind.Incoming);
             var window = new DocumentEditorWindow(vm) { Owner = owner, Width = 640, Height = 480 };
             try
             {
@@ -353,11 +393,18 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Contains(vm.RegistrationNumberError, ((TextBlock)window.FindName("LocalSaveStatus")).Text);
                 Wait(vm.SuggestRegistrationNumberCommand.ExecuteAsync(null));
                 Assert.Equal("1", number.Text); Assert.Contains("не бронь", notice.Text);
+                number.Text = "0";
+                ApplicationCommands.Save.Execute(null, window);
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var error = (TextBlock)window.FindName("FormNotice");
+                Assert.True(error.IsVisible); Assert.Contains("номер", error.Text);
+                Assert.True(number.IsKeyboardFocusWithin); Assert.Null(vm.Current);
+                number.Text = "1"; Assert.False(error.IsVisible);
                 vm.IsBusy = true; window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 Assert.False(number.IsEnabled); Assert.False(refresh.IsEnabled);
                 vm.IsBusy = false;
                 vm.Apply(new() { Id = Guid.NewGuid(), Number = 12, Year = 2301, RegistrationDate = new(2301, 1, 1),
-                    Version = 1, CreatedAt = DateTimeOffset.UtcNow, IsOutgoing = outgoing, IsMemo = memo, NomenclatureCode = outgoing ? "07" : "" });
+                    Version = 1, CreatedAt = DateTimeOffset.UtcNow, Kind = vm.Kind, NomenclatureCode = outgoing ? "07" : "" });
                 vm.IsDirty = false;
                 window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 Assert.Equal("12", number.Text); Assert.False(number.IsEnabled); Assert.False(refresh.IsVisible);
@@ -366,18 +413,13 @@ public class ClientTests(ITestOutputHelper output)
             finally { vm.IsDirty = false; vm.IsBusy = false; window.Close(); }
         }
 
-        static void Wait(Task task)
-        {
-            var frame = new DispatcherFrame(); var deadline = DateTime.UtcNow.AddSeconds(10);
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
-            timer.Tick += (_, _) => { if (task.IsCompleted || DateTime.UtcNow >= deadline) frame.Continue = false; };
-            timer.Start();
-            try { if (!task.IsCompleted) Dispatcher.PushFrame(frame); }
-            finally { timer.Stop(); }
-            Assert.True(task.IsCompleted, "Registration suggestion did not finish.");
-            task.GetAwaiter().GetResult();
-            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        }
+    }
+
+    private static void Wait(Task task)
+    {
+        if (!task.IsCompleted) WaitFor(() => task.IsCompleted);
+        task.GetAwaiter().GetResult();
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
     }
 
     private void VerifyHintAutomationBindings(LocalJournal api)
@@ -430,7 +472,7 @@ public class ClientTests(ITestOutputHelper output)
 
             foreach (var (outgoing, memo, title) in new[] { (false, false, "Название"), (true, false, "Тема"), (false, true, "Тема *") })
             {
-                var editor = new DocumentEditorViewModel(api, null, [], outgoing: outgoing, memo: memo);
+                var editor = new DocumentEditorViewModel(api, null, [], outgoing ? JournalKind.Outgoing : memo ? JournalKind.Memo : JournalKind.Incoming);
                 if (memo) editor.MemoType = "report";
                 var window = new DocumentEditorWindow(editor);
                 try
@@ -477,7 +519,7 @@ public class ClientTests(ITestOutputHelper output)
         var search = (TextBox)main.FindName("SearchBox");
         var filtersButton = (Button)main.FindName("FiltersAction");
         var buttons = Descendants<Button>(actions).Where(b => b.TemplatedParent is null).ToArray();
-        Assert.Equal(new[] { "Найти", "Фильтры", "Создать", "Ещё" }, buttons.Select(b => b.Content));
+        Assert.Equal(new[] { "Найти", "Фильтры", "Просмотр", "Создать", "Ещё" }, buttons.Select(b => b.Content));
         Assert.Equal("Создать", Assert.Single(buttons, b => b.Style == main.FindResource("PrimaryButton")).Content);
         Assert.Equal(new[] { "№", "Регистрация", "Название", "Отправитель", "Дата входящего" },
             grid.Columns.Where(c => c.Visibility == Visibility.Visible).Take(5).Select(c => c.Header));
@@ -496,7 +538,8 @@ public class ClientTests(ITestOutputHelper output)
             Assert.InRange(grid.ActualHeight / ((FrameworkElement)main.Content).ActualHeight, width == 760 ? .45 : .60, 1);
             Assert.True(grid.ActualHeight >= 142);
             Assert.Equal(48, search.ActualHeight, 1);
-            Assert.All(buttons, b =>
+            Assert.Equal(width == 1360, ((Button)main.FindName("PreviewAction")).IsVisible);
+            Assert.All(buttons.Where(b => b.Name != "PreviewAction" || width == 1360), b =>
             {
                 Assert.True(b.IsVisible && b.Focusable);
                 Assert.Equal(search.ActualHeight / 2 + search.TranslatePoint(new(), actions).Y,
@@ -519,9 +562,24 @@ public class ClientTests(ITestOutputHelper output)
                 var openPreview = moreActions.ContextMenu.Items.OfType<MenuItem>().Single(i => Equals(i.Header, "Быстрый просмотр"));
                 openPreview.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 var body = (FrameworkElement)main.FindName("QuickPreviewBody");
-                WaitFor(() => body.DataContext is not null);
+                WaitFor(() => body.DataContext is not null && preview.Opacity == 1);
                 Assert.True(preview.IsVisible);
                 Assert.Contains(Descendants<TextBlock>(body), block => block.Text == vm.Documents[0].Title);
+                var details = Assert.Single(Descendants<TextBlock>(body), block => block.Text.Contains("№ входящего: ИСХ-104"));
+                Assert.Equal(FontWeights.Normal, grid.FontWeight);
+                Assert.Equal(FontWeights.Normal, details.FontWeight);
+                Assert.Equal(main.FindResource("InkBrush"), details.Foreground);
+                Assert.True(grid.IsKeyboardFocusWithin);
+                Assert.True(grid.ActualWidth >= 640);
+                Capture(main, "Main-preview");
+                var escape = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(main), 0, Key.Escape)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                InputManager.Current.ProcessInput(escape);
+                Assert.True(escape.Handled);
+                Assert.False(preview.IsVisible);
+                Assert.True(grid.IsKeyboardFocusWithin);
+                ((Button)main.FindName("PreviewAction")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitFor(() => body.DataContext is not null);
                 vm.SelectedDocument = previous;
             }
             else Assert.False(preview.IsVisible);
@@ -533,26 +591,26 @@ public class ClientTests(ITestOutputHelper output)
         var menu = more.ContextMenu;
         Assert.True(menu.IsOpen); Assert.Same(vm, menu.DataContext);
         var items = menu.Items.OfType<MenuItem>().ToArray();
-          Assert.Equal(15, items.Length);
-          Assert.Equal("Создать на основе…", items[1].Header);
-         Assert.Equal("Проверить обновления приложения…", items[^2].Header);
+        Assert.Equal(16, items.Length);
+        Assert.Equal("Создать на основе…", items[1].Header);
+        Assert.Equal("Проверить обновления приложения…", items[^2].Header);
         Assert.Equal("Резервная копия…", items[^1].Header);
         Assert.All(items, item => Assert.True(item.IsVisible && item.Focusable));
-         Assert.Same(ApplicationCommands.Open, items[0].Command); Assert.Same(more, items[0].CommandTarget);
-         Assert.Same(vm.ArchiveCommand, items[3].Command); Assert.Same(vm.RestoreCommand, items[4].Command); Assert.Same(vm.DeleteCommand, items[5].Command);
-        Assert.Same(vm.RefreshCommand, items[6].Command);
+        Assert.Same(ApplicationCommands.Open, items[0].Command); Assert.Same(more, items[0].CommandTarget);
+        Assert.Same(vm.ArchiveCommand, items[5].Command); Assert.Same(vm.RestoreCommand, items[6].Command); Assert.Same(vm.DeleteCommand, items[7].Command);
+        Assert.Same(vm.RefreshCommand, items[8].Command);
         vm.SelectedDocument = null;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-        Assert.All(items.Take(6), item => Assert.False(item.IsEnabled));
+        Assert.All(items.Take(8), item => Assert.False(item.IsEnabled));
         vm.SelectedDocument = vm.Documents[0];
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-         Assert.All(items.Take(3), item => Assert.True(item.IsEnabled));
-         Assert.False(items[5].IsEnabled);
-         Assert.Contains("только из архива", items[5].Header.ToString());
+        Assert.All(items.Take(6), item => Assert.True(item.IsEnabled));
+        Assert.False(items[6].IsEnabled); Assert.False(items[7].IsEnabled);
+        Assert.Contains("только из архива", items[7].Header.ToString());
         var archived = vm.Documents[0] with { Id = Guid.NewGuid(), IsArchived = true };
         vm.Documents.Add(archived); vm.SelectedDocument = archived;
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-         Assert.True(items[5].IsEnabled);
+        Assert.False(items[5].IsEnabled); Assert.True(items[6].IsEnabled); Assert.True(items[7].IsEnabled);
         vm.Documents.Remove(archived); menu.IsOpen = false;
 
         var originalFilter = vm.AppliedFilter;
@@ -611,6 +669,8 @@ public class ClientTests(ITestOutputHelper output)
         Assert.Single(vm.Documents);
         Assert.Contains("3", filtersButton.Content.ToString());
         Assert.Contains("Все", ((TextBlock)main.FindName("AppliedFiltersStatus")).Text);
+        Assert.True(((Button)main.FindName("MoreConditions")).IsVisible);
+        Capture(main, "Main-conditions-compact");
         Assert.Contains("Отправитель: Администрация", vm.AppliedFilterSummary);
         Assert.Contains("Общая копия: Не подтверждена", vm.AppliedFilterSummary);
         vm.Sender = "Не применять";
@@ -736,7 +796,7 @@ public class ClientTests(ITestOutputHelper output)
              copyPresenter.Arrange(new Rect(0, 0, 165, 40));
              main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
              var copyCell = Descendants<TextBlock>(copyPresenter).Single();
-             Assert.Equal("Проверить", copyCell.Text);
+             Assert.Equal("Требует внимания", copyCell.Text);
              Assert.Equal("Требует внимания", AutomationProperties.GetName(copyCell));
              var tooltip = Assert.IsType<ToolTip>(copyCell.ToolTip);
              tooltip.PlacementTarget = copyCell;
@@ -791,12 +851,12 @@ public class ClientTests(ITestOutputHelper output)
             {
                 Id = Guid.NewGuid(), Number = 77, Version = 4, IsArchived = true,
                 RegistrationDate = new(DateTime.Today.Year - 1, 1, 2), Title = kind == "payment" ? "" : "Основа новой карточки",
-                IsOutgoing = kind == "outgoing", NomenclatureCode = kind == "outgoing" ? "07" : "",
-                IsMemo = memo, MemoType = memo ? kind : "", AuthorId = memo ? employee.Id : null,
+                Kind = Sections.From(kind), NomenclatureCode = kind == "outgoing" ? "07" : "",
+                MemoType = memo ? kind : "", AuthorId = memo ? employee.Id : null,
                 TransferredToId = memo ? employee.Id : null, PaymentRecipient = kind == "payment" ? "ООО Тест" : "",
-                AmountKopecks = kind == "payment" ? 123 : null, IsOrder = kind == "order", DeveloperId = kind == "order" ? employee.Id : null,
+                AmountKopecks = kind == "payment" ? 123 : null, DeveloperId = kind == "order" ? employee.Id : null,
                 Employees = kind is "incoming" or "outgoing" ? [new(employee.Id, new(2020, 3, 4))] : [],
-                IsTripOrder = kind == "trip", Trips = kind == "trip" ? [new(employee.Id, City: "Тверь"), new(FullName: "Внешний сотрудник")] : []
+                Trips = kind == "trip" ? [new(employee.Id, City: "Тверь"), new(FullName: "Внешний сотрудник")] : []
             };
             var editor = new DocumentEditorViewModel(api, source, [employee], createBasedOn: true);
             var suggestion = vm.Work(() => editor.RegistrationSuggestionTask); WaitUntilIdle(vm); suggestion.GetAwaiter().GetResult();
@@ -943,7 +1003,8 @@ public class ClientTests(ITestOutputHelper output)
             AssertSectionHeaders(main);
             var grid = (DataGrid)main.FindName("DocumentsGrid");
             var visibleColumns = grid.Columns.Where(c => c.Visibility == Visibility.Visible).ToArray();
-            Assert.Equal(vm.IsTripOrder ? 11 : vm.IsOrder ? 7 : vm.IsMemo ? 11 : vm.IsOutgoing ? 9 : 10, visibleColumns.Length);
+            Assert.Equal(vm.IsTripOrder ? 12 : vm.IsOrder ? 8 : vm.IsMemo ? 12 : vm.IsOutgoing ? 10 : 11, visibleColumns.Length);
+            Assert.Single(visibleColumns, c => Equals(c.Header, "Файлы"));
             Assert.All(visibleColumns, column => Assert.True(column.ActualWidth >= column.MinWidth));
             Assert.All(visibleColumns.OfType<DataGridTextColumn>().Where(c => c.Binding is Binding { Path.Path: "Title" or "Developer" or "Sender" or "Recipient" or "Executor" or "EmployeeNames" or "Author" or "TransferredTo" or "PaymentRecipient" }),
                 column => Assert.True(column.Width.IsStar));
@@ -1154,7 +1215,10 @@ public class ClientTests(ITestOutputHelper output)
                  var previousSize = new Size(card.Width, card.Height);
                  card.Width = card.MinWidth; card.Height = card.MinHeight;
                  card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-                  Assert.Equal(0, Grid.GetRow(materialKind));
+                Assert.Equal(0, Grid.GetRow(materialKind));
+                var reset = (Button)card.FindName("ResetMaterials");
+                Assert.True(reset.Focusable);
+                AssertInViewport(reset, projectScroll);
                   AssertInViewport(materialKind, projectScroll);
                   AssertInViewport(materials, projectScroll);
                   Assert.True(materials.ActualHeight >= 142, $"Compact project table: {materials.ActualHeight:F0} DIP");
@@ -1222,7 +1286,7 @@ public class ClientTests(ITestOutputHelper output)
                  card.Width = previousSize.Width; card.Height = previousSize.Height;
                 Assert.Equal("  мёта 100%_  ", materialSearch.Text);
                 Assert.Equal(fileRow, Assert.Single(materials.Items));
-                 ClickMaterialMenu("Сбросить");
+                reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.Empty(materialSearch.Text);
                 Assert.Equal(0, materialKind.SelectedIndex);
                 var docRow = Assert.Single(materials.Items.OfType<CustomerOrderWindow.MaterialRow>(), row => row.Document is not null);
@@ -1230,12 +1294,15 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.Equal(candidate.RegistrationDate, docRow.Date);
                 materials.SelectedItem = docRow;
                 Assert.True(((Button)card.FindName("OpenAction")).IsVisible);
+                Assert.Contains("2 из 2", ((TextBlock)card.FindName("MaterialsHeading")).Text);
+                Assert.Equal("Отвязать документ…", ((MenuItem)card.FindName("UnlinkAction")).Header);
+                Assert.Equal("Удалить файл…", ((MenuItem)card.FindName("DeleteAttachment")).Header);
                  Assert.Equal(Visibility.Collapsed, ((MenuItem)card.FindName("DateAttachment")).Visibility);
                 Assert.Equal(candidate, Assert.Single(api.CustomerOrderDocuments(card.Order.Id).GetAwaiter().GetResult()));
                 materialSearch.Text = candidate.Party.ToUpperInvariant();
                 Click(card, "Найти");
                 Assert.Equal(docRow, Assert.Single(materials.Items));
-                 ClickMaterialMenu("Сбросить");
+                reset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
                 var chosenDate = candidate.RegistrationDate.AddDays(1);
                 materials.SelectedItem = fileRow;
@@ -1352,7 +1419,7 @@ public class ClientTests(ITestOutputHelper output)
 
     private static void VerifyOutgoingWindows(LocalJournal api, MainWindow main)
     {
-        var saved = api.Save(null, new() { IsOutgoing = true, NomenclatureCode = "06", Recipient = "Синтетический адресат", Executor = "Синтетический исполнитель" }).GetAwaiter().GetResult();
+        var saved = api.Save(null, new() { Kind = JournalKind.Outgoing, NomenclatureCode = "06", Recipient = "Синтетический адресат", Executor = "Синтетический исполнитель" }).GetAwaiter().GetResult();
         var vm = (MainViewModel)main.DataContext;
         var tabs = (TabControl)main.FindName("Tabs");
         tabs.SelectedItem = main.FindName("OutgoingTab"); WaitUntilIdle(vm);
@@ -1394,7 +1461,7 @@ public class ClientTests(ITestOutputHelper output)
         var staff = api.Employees().GetAwaiter().GetResult(); var author = staff.Single(e => e.FullName == "Автор записки UI");
         var saved = api.Save(null, new()
         {
-            IsMemo = true, MemoType = "payment", AuthorId = author.Id, PaymentRecipient = "ООО А; ИП Б", AmountKopecks = 12345
+            Kind = JournalKind.Memo, MemoType = "payment", AuthorId = author.Id, PaymentRecipient = "ООО А; ИП Б", AmountKopecks = 12345
         }).GetAwaiter().GetResult();
         var vm = (MainViewModel)main.DataContext; var tabs = (TabControl)main.FindName("Tabs");
         tabs.SelectedItem = main.FindName("MemoTab"); WaitUntilIdle(vm);
@@ -1402,6 +1469,13 @@ public class ClientTests(ITestOutputHelper output)
         Assert.True(vm.IsMemo); Assert.Equal(saved.Id, Assert.Single(vm.Documents).Id);
         Assert.Same(main.FindName("JournalWorkspace"), ((TabItem)main.FindName("MemoTab")).Content);
         Assert.Equal(Visibility.Visible, ((DataGridColumn)main.FindName("AmountColumn")).Visibility);
+        vm.SelectedDocument = vm.Documents[0];
+        var preview = (FrameworkElement)main.FindName("QuickPreviewBody");
+        ((Button)main.FindName("PreviewAction")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(() => preview.DataContext is not null);
+        Assert.Contains(Descendants<TextBlock>(preview), block => block.Text == Memo.TypeName(saved.MemoType));
+        Assert.Contains(Descendants<TextBlock>(preview), block => block.Text.Contains("Сумма, руб.: 123,45") && block.Text.Contains(saved.PaymentRecipient));
+        ((Button)main.FindName("CloseQuickPreviewAction")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("EmployeesColumn")).Visibility);
         Assert.Equal(Visibility.Collapsed, ((DataGridColumn)main.FindName("SenderColumn")).Visibility);
         Assert.True(((TabItem)main.FindName("JournalTab")).IsVisible);
@@ -1419,7 +1493,15 @@ public class ClientTests(ITestOutputHelper output)
             card.Show(); card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.True(((ComboBox)card.FindName("MemoAuthorPicker")).IsVisible);
             Assert.Equal(author.Id, ((EmployeeInfo)((ComboBox)card.FindName("MemoAuthorPicker")).SelectedItem).Id);
-            Assert.True(((TextBox)card.FindName("AmountBox")).IsVisible); Assert.Equal("123,45", ((TextBox)card.FindName("AmountBox")).Text);
+            var amount = (TextBox)card.FindName("AmountBox");
+            Assert.True(amount.IsVisible); Assert.Equal("123,45", amount.Text);
+            amount.Text = "";
+            ApplicationCommands.Save.Execute(null, card);
+            card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal(nameof(editor.AmountText), editor.ErrorField);
+            Assert.True(amount.IsKeyboardFocusWithin);
+            amount.Text = "123,45";
+            Assert.False(((TextBlock)card.FindName("FormNotice")).IsVisible);
             Assert.False(((TextBox)card.FindName("TitleBox")).IsVisible); Assert.False(((Button)card.FindName("PdfSuggestionsAction")).IsVisible);
             var documentTabs = (TabControl)card.FindName("DocumentTabs"); documentTabs.SelectedItem = card.FindName("AssignmentsTab");
             card.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -1463,7 +1545,7 @@ public class ClientTests(ITestOutputHelper output)
     private static void VerifyOrderWindows(LocalJournal api, MainWindow main)
     {
         var staff = api.Employees().GetAwaiter().GetResult(); var developer = staff.First(e => e.IsActive);
-        var saved = api.Save(null, new() { IsOrder = true, Title = "Приказ UI", DeveloperId = developer.Id }).GetAwaiter().GetResult();
+        var saved = api.Save(null, new() { Kind = JournalKind.Order, Title = "Приказ UI", DeveloperId = developer.Id }).GetAwaiter().GetResult();
         var vm = (MainViewModel)main.DataContext; var tabs = (TabControl)main.FindName("Tabs");
         tabs.SelectedItem = main.FindName("OrdersTab"); WaitUntilIdle(vm);
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -1513,7 +1595,7 @@ public class ClientTests(ITestOutputHelper output)
     private static void VerifyTripOrderWindows(LocalJournal api, MainWindow main)
     {
         var staff = api.Employees().GetAwaiter().GetResult(); var employee = staff.First(e => e.IsActive);
-        var saved = api.Save(null, new() { IsTripOrder = true, Title = TripOrder.DefaultTitle, Trips = [new(employee.Id, City: "Тверь")] }).GetAwaiter().GetResult();
+        var saved = api.Save(null, new() { Kind = JournalKind.TripOrder, Title = TripOrder.DefaultTitle, Trips = [new(employee.Id, City: "Тверь")] }).GetAwaiter().GetResult();
         var vm = (MainViewModel)main.DataContext; var tabs = (TabControl)main.FindName("Tabs");
         tabs.SelectedItem = main.FindName("TripOrdersTab"); WaitUntilIdle(vm);
         main.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
@@ -1578,13 +1660,13 @@ public class ClientTests(ITestOutputHelper output)
     {
         foreach (var document in new DocumentDetail?[] { null, saved, new()
         {
-            Id = saved.Id, IsMemo = true, MemoType = saved.MemoType, AuthorId = saved.AuthorId,
+            Id = saved.Id, Kind = JournalKind.Memo, MemoType = saved.MemoType, AuthorId = saved.AuthorId,
             TransferredToId = saved.TransferredToId, TransferredTo = saved.TransferredTo,
             PaymentRecipient = saved.PaymentRecipient, AmountKopecks = saved.AmountKopecks,
             RegistrationDate = saved.RegistrationDate, Year = saved.Year, Number = saved.Number, Version = saved.Version, IsArchived = true
         } })
         {
-            var model = new DocumentEditorViewModel(api, document, staff, memo: true);
+            var model = new DocumentEditorViewModel(api, document, staff, JournalKind.Memo);
             var window = new DocumentEditorWindow(model) { Owner = owner };
             try
             {
@@ -1648,7 +1730,9 @@ public class ClientTests(ITestOutputHelper output)
             ((TabControl)window.FindName("DocumentTabs")).SelectedItem = window.FindName("FilesTab");
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             var details = (Expander)window.FindName("SharedCopyDetails");
-            var status = (TextBlock)window.FindName("SharedCopyStatus");
+            var status = (TextBox)window.FindName("SharedCopyStatus");
+            Assert.True(status.IsReadOnly);
+            var files = (Grid)window.FindName("FilesPane");
             var copyAction = (Button)window.FindName("SharedCopyAction");
             Assert.False(details.IsExpanded);
             Assert.Contains("не подтверждена", details.Header.ToString());
@@ -1659,17 +1743,18 @@ public class ClientTests(ITestOutputHelper output)
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.Contains("копирование завершено", details.Header.ToString());
             Assert.False(details.IsExpanded);
-            ChangeExpansionAndWait(details, expanded: true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
+            CheckDisclosure(true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
                 SharedCopy = copied with { FolderReady = false, LastError = "Синтетическая ошибка доступа" } }));
             Assert.Contains("копия не завершена", details.Header.ToString());
             Assert.Contains("Синтетическая ошибка доступа", status.Text);
             Assert.True(copyAction.IsEnabled);
+            AssertInViewport(copyAction, files);
             var header = Descendants<TextBlock>(details).Single(t => t.Text == details.Header.ToString());
             Assert.Equal(window.FindResource("DangerBrush"), header.Foreground);
             AssertLocalStatus("Сохранено локально");
-            ChangeExpansionAndWait(details, expanded: false, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied }));
+            CheckDisclosure(false, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied }));
             Assert.Contains("копирование завершено", details.Header.ToString());
-            ChangeExpansionAndWait(details, expanded: true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
+            CheckDisclosure(true, () => editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
                 SharedCopy = new SharedCopyInfo(@"D:\Synthetic\2025\1", true, 0, 1, "Синтетическая ошибка", DateTimeOffset.UtcNow)
                 { RegistrationMismatch = true, MoveTargetFolder = @"D:\Synthetic\2026\2" } }));
             Assert.True(details.IsExpanded); Assert.Contains("остановлено", details.Header.ToString());
@@ -1678,8 +1763,9 @@ public class ClientTests(ITestOutputHelper output)
             Assert.True(move.IsEnabled); Assert.False(((Button)window.FindName("SharedCopyAction")).IsEnabled);
             var scroll = (ScrollViewer)window.FindName("FileDetailsScroll");
             move.BringIntoView(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
-            AssertInViewport(move, scroll); Assert.True(move.Focus());
-            ChangeExpansionAndWait(details, expanded: false);
+            AssertInViewport(move, files); Assert.True(move.Focus());
+            CheckDisclosure(false, () => Assert.IsAssignableFrom<System.Windows.Automation.Provider.IExpandCollapseProvider>(
+                new ExpanderAutomationPeer(details).GetPattern(PatternInterface.ExpandCollapse)).Collapse());
             Assert.Contains("остановлено", details.Header.ToString());
             Capture(window, "Editor-copy-attention");
             editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
@@ -1695,7 +1781,9 @@ public class ClientTests(ITestOutputHelper output)
             Assert.False(attachmentDetails.IsVisible);
             var localFile = new AttachmentInfo(Guid.NewGuid(), "Пример.pdf", 4096, DateTimeOffset.UtcNow)
                 { CopyStatus = "Ошибка — повторите копирование", CopyError = new string('Ж', 1000) };
-            editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version, SharedCopy = copied, Attachments = [localFile] });
+            editor.ApplyCopyStatus(new DocumentDetail { Id = document.Id, Version = document.Version,
+                SharedCopy = copied with { Copied = 0, LastError = "Не удалось скопировать файл" }, Attachments = [localFile] });
+            CheckDisclosure(false, () => details.IsExpanded = false);
             ((DataGrid)window.FindName("AttachmentsGrid")).SelectedItem = localFile;
             attachmentDetails.BringIntoView(); window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.True(attachmentDetails.IsReadOnly);
@@ -1715,6 +1803,15 @@ public class ClientTests(ITestOutputHelper output)
             editor.SelectedAttachment = null;
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Assert.False(attachmentDetails.IsVisible);
+
+            void CheckDisclosure(bool expanded, Action change)
+            {
+                change();
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.Equal(expanded, details.IsExpanded);
+                Assert.Equal(expanded, status.IsVisible);
+                if (expanded) Assert.True(status.ActualHeight > 0);
+            }
 
             void AssertLocalStatus(string expected)
             {
@@ -2112,7 +2209,7 @@ public class ClientTests(ITestOutputHelper output)
     private static void VerifyWordSelection(Window owner)
     {
         const string sample = "Испытательная организация\r\nО согласовании\r\nпроекта";
-        var dialog = new WordSuggestionsWindow("Тест.docx", sample, canAttach: true) { Owner = owner };
+        var dialog = new WordSuggestionsWindow(new string('Я', 120) + ".docx", sample, canAttach: true) { Owner = owner, Width = 460, Height = 480 };
         Exception? failure = null;
         dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
         {
@@ -2133,6 +2230,7 @@ public class ClientTests(ITestOutputHelper output)
                 Assert.True(apply.IsEnabled);
                 attach.IsChecked = false;
                 Assert.False(apply.IsEnabled);
+                Capture(dialog, "Word-compact");
                 Assert.True(source.Focus());
                 source.Select(0, "Испытательная организация".Length);
                 Assert.True(selectSender.IsEnabled);
@@ -2146,6 +2244,9 @@ public class ClientTests(ITestOutputHelper output)
                 selectTitle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.True(apply.IsEnabled);
                 attach.IsChecked = true;
+                dialog.UpdateLayout();
+                AssertInViewport(apply, (FrameworkElement)dialog.Content);
+                AssertInViewport(source, (FrameworkElement)dialog.Content);
                 apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
             catch (Exception ex) { failure = ex; dialog.Close(); }

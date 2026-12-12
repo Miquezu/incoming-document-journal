@@ -1,0 +1,31 @@
+<Window x:Class="Journal.Client.RegisteredMailSettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Настройки общей папки" Style="{StaticResource AppWindow}"
+ Width="720" Height="490" MinWidth="400" MinHeight="320" WindowStartupLocation="CenterOwner" Closing="OnClosing">
+ <DockPanel Margin="16">
+    <Border DockPanel.Dock="Bottom" Style="{StaticResource FooterBar}"><StackPanel>
+    <TextBlock x:Name="SaveStatus" Text="Сохраняются настройки общей папки…" Style="{StaticResource HelpText}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+    <WrapPanel x:Name="Actions" HorizontalAlignment="Right">
+   <Button Content="Отмена" Tag="Close" IsCancel="True"/>
+   <Button x:Name="Save" Content="Сохранить" Tag="ContentSaveOutline" Click="OnSave" Style="{StaticResource PrimaryButton}" IsDefault="True"/>
+    </WrapPanel></StackPanel></Border>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Fields">
+    <TextBlock Text="Общая папка для копий" Style="{StaticResource WindowTitle}" Margin="4,0,4,4"/>
+     <TextBlock Text="Укажите существующую папку. Например: \\server\почта." Style="{StaticResource HelpText}"/>
+     <Label Content="Родительская папка (UNC или диск)" Target="{Binding ElementName=Root}" Margin="0,8,0,0"/>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBox x:Name="Root" AutomationProperties.Name="Общая родительская папка"/>
+      <Button Grid.Column="1" Content="Выбрать папку…" Tag="FolderOpenOutline" Click="OnBrowse" VerticalAlignment="Center"/>
+     </Grid>
+    <Border Style="{StaticResource Warning}"><TextBlock Text="Если очистить путь, новые копии журналов нельзя будет подтвердить, а сетевое копирование проектов приостановится. Существующие папки останутся на месте." TextWrapping="Wrap" Foreground="{StaticResource AttentionBrush}"/></Border>
+   <TextBlock Text="Не резервная копия БД. SQLite и основное хранилище должны оставаться локальными. Доступ к общим копиям определяется правами Windows, а не карточкой." TextWrapping="Wrap" Margin="4,8"/>
+   <Expander Header="Выбор пути и проверка сети" Margin="4,8">
+       <StackPanel>
+        <TextBlock Text="В общей папке создаются папки разделов журнала. Внутри каждого раздела — год регистрации и номер карточки." Style="{StaticResource HelpText}"/>
+       <TextBlock Text="Родительская папка должна уже существовать. В журналах папки создаются после явного подтверждения копирования. Исходники и локальные вложения остаются на месте." Style="{StaticResource HelpText}"/>
+        <TextBlock Text="В папку «Проекты» автоматически копируются новые файлы проектов и вложения связанных документов. При удалении сетевые копии остаются, если не выбрать их удаление. Отвязка документа не удаляет копии." Style="{StaticResource HelpText}"/>
+      </StackPanel>
+   </Expander>
+  </StackPanel></ScrollViewer>
+ </DockPanel>
+</Window>

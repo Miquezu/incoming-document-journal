@@ -7,7 +7,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Journal.Contracts", "src\Journal.Contracts\Journal.Contracts.csproj", "{73781BF8-CB13-4330-B461-F42DA2178F4E}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Journal.Data", "src\Journal.Server\Journal.Server.csproj", "{932931D2-C309-41C6-83F6-392913F4B902}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Journal.Data", "src\Journal.Data\Journal.Data.csproj", "{932931D2-C309-41C6-83F6-392913F4B902}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Journal.Client", "src\Journal.Client\Journal.Client.csproj", "{8F498B29-7742-4DD5-9C1B-31860DB512EF}"
 EndProject
